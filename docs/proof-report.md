@@ -103,7 +103,7 @@ Random problems, solved through the C API and by HiGHS 1.12.0: 32,000 in this ru
 
 The certificate checker also gets the answers of HiGHS to the linear programs, and accepts every one ("HiGHS answers certified").
 
-HiGHS does not settle every quadratic program. "Gave up" counts those that it does not solve in two attempts of two seconds, and "too high" those where it stops at a value above that of a point which is feasible in rational arithmetic. "Crashed" is about the quadratic solver of HiGHS 1.12: in a few small problems it writes outside its own memory and takes its process down, so the comparison gives it a process of its own. The answers of this library to all of these pass every other check.
+HiGHS does not settle every quadratic program. "Gave up" counts those that it does not solve in two attempts of two seconds, and "too high" those where it stops at a value above that of a point which is feasible in rational arithmetic. "Crashed" is about the quadratic solver of HiGHS 1.12: in a few small problems it writes outside its own memory and takes its process down, so the comparison gives it a process of its own. HiGHS 1.16.1, which CI uses, does not do this. The answers of this library to all of these pass every other check.
 
 `make diff-test DIFF_COUNT=<problems of each kind> DIFF_SEED=<number>` repeats it with other problems.
 

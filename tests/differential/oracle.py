@@ -128,8 +128,9 @@ def _serve(pipe):
 
 class QuadraticSolver:
     """The quadratic solver of HiGHS in a process of its own. That of HiGHS
-    1.12 writes outside its memory in some small problems, and the process
-    stops then or a few problems later. A problem gets a second process."""
+    1.12, which SciPy bundles, writes outside its memory in some small
+    problems, and the process stops then or a few problems later. A problem
+    gets a second process. HiGHS 1.16.1 does not do this."""
 
     def __init__(self):
         self.pipe = None
