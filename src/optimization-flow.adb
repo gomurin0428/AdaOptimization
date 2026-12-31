@@ -25,54 +25,70 @@ is
      (for some J in V'Range => V (J) = 0)
    with Ghost, Global => null;
 
-   procedure Lemma_Zero_Exists (V : Match_Vector)
-   with
-     Ghost,
-     Global => null,
-     Pre    => V'First = 1 and then V'Last in Dimension,
-     Post   => Has_Zero (V) = (Zeros (V, V'Last) > 0)
-   is
-   begin
-      for J in V'Range loop
-         pragma Loop_Invariant
-           ((for some K in 1 .. J => V (K) = 0) = (Zeros (V, J) > 0));
-      end loop;
-   end Lemma_Zero_Exists;
+   --  Lemmas about these numbers. They never run, unlike the functions
+   --  above, which the run-time checks of contracts call.
+   package Counting is
+      pragma Assertion_Policy (Ghost => Ignore);
 
-   --  After differs from Before in one element, which was zero.
-   procedure Lemma_Fill_Zero (Before, After : Match_Vector; At_J : Positive)
-   with
-     Ghost,
-     Global => null,
-     Pre    => Before'First = 1 and then After'First = 1
-       and then Before'Last = After'Last
-       and then At_J <= Before'Last
-       and then Before (At_J) = 0 and then After (At_J) /= 0
-       and then (for all K in Before'Range =>
-                   (if K /= At_J then (Before (K) = 0) = (After (K) = 0))),
-     Post   => Zeros (After, After'Last) = Zeros (Before, Before'Last) - 1
-   is
-   begin
-      for J in Before'Range loop
-         pragma Loop_Invariant
-           (Zeros (After, J)
-              = Zeros (Before, J) - (if At_J <= J then 1 else 0));
-      end loop;
-   end Lemma_Fill_Zero;
+      procedure Lemma_Zero_Exists (V : Match_Vector)
+      with
+        Ghost,
+        Global => null,
+        Pre    => V'First = 1 and then V'Last in Dimension,
+        Post   => Has_Zero (V) = (Zeros (V, V'Last) > 0);
 
-   procedure Lemma_All_Zero (V : Match_Vector)
-   with
-     Ghost,
-     Global => null,
-     Pre    => V'First = 1 and then V'Last in Dimension
-       and then (for all J in V'Range => V (J) = 0),
-     Post   => Zeros (V, V'Last) = V'Last
-   is
-   begin
-      for J in V'Range loop
-         pragma Loop_Invariant (Zeros (V, J) = J);
-      end loop;
-   end Lemma_All_Zero;
+      --  After differs from Before in one element, which was zero.
+      procedure Lemma_Fill_Zero
+        (Before, After : Match_Vector; At_J : Positive)
+      with
+        Ghost,
+        Global => null,
+        Pre    => Before'First = 1 and then After'First = 1
+          and then Before'Last = After'Last
+          and then At_J <= Before'Last
+          and then Before (At_J) = 0 and then After (At_J) /= 0
+          and then (for all K in Before'Range =>
+                      (if K /= At_J then (Before (K) = 0) = (After (K) = 0))),
+        Post   => Zeros (After, After'Last) = Zeros (Before, Before'Last) - 1;
+
+      procedure Lemma_All_Zero (V : Match_Vector)
+      with
+        Ghost,
+        Global => null,
+        Pre    => V'First = 1 and then V'Last in Dimension
+          and then (for all J in V'Range => V (J) = 0),
+        Post   => Zeros (V, V'Last) = V'Last;
+   end Counting;
+
+   package body Counting is
+      pragma Assertion_Policy (Ghost => Ignore);
+
+      procedure Lemma_Zero_Exists (V : Match_Vector) is
+      begin
+         for J in V'Range loop
+            pragma Loop_Invariant
+              ((for some K in 1 .. J => V (K) = 0) = (Zeros (V, J) > 0));
+         end loop;
+      end Lemma_Zero_Exists;
+
+      procedure Lemma_Fill_Zero
+        (Before, After : Match_Vector; At_J : Positive) is
+      begin
+         for J in Before'Range loop
+            pragma Loop_Invariant
+              (Zeros (After, J)
+                 = Zeros (Before, J) - (if At_J <= J then 1 else 0));
+         end loop;
+      end Lemma_Fill_Zero;
+
+      procedure Lemma_All_Zero (V : Match_Vector) is
+      begin
+         for J in V'Range loop
+            pragma Loop_Invariant (Zeros (V, J) = J);
+         end loop;
+      end Lemma_All_Zero;
+   end Counting;
+   use Counting;
 
    ----------------------
    -- Solve_Assignment --
