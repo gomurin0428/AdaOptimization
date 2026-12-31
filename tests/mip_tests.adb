@@ -135,7 +135,7 @@ package body MIP_Tests is
       Work   : MIP.Workspace (2, 1, Max_Nodes => 4);
       Result : Mixed_Solution (2);
    begin
-      --  Maximize 3 X (1) + 2 X (2), 2 X (1) + X (2) <= 7.5, X (1) whole
+      --  Maximize 3 X (1) + X (2), 2 X (1) + X (2) <= 7.5, X (1) whole
       Model.Is_Integer := [True, False];
       Model.Linear.Sense := Maximize;
       Model.Linear.Cost := [3.0, 1.0];

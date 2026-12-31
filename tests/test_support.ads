@@ -3,8 +3,12 @@ pragma Ada_2022;
 --  Checks that count, and random numbers that are the same on every platform
 package Test_Support is
 
-   --  Prints Message if Condition is False. The tests go on in any case.
+   --  Prints Message if Condition is False. The tests go on, or stop with
+   --  Test_Failed if Stop_At_Failure is set.
    procedure Check (Condition : Boolean; Message : String);
+
+   Stop_At_Failure : Boolean := False;
+   Test_Failed     : exception;
 
    --  A line about the checks since the last one
    procedure Report (Group : String);

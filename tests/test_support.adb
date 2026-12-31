@@ -14,6 +14,9 @@ package body Test_Support is
       if not Condition then
          All_Failures := All_Failures + 1;
          Ada.Text_IO.Put_Line ("FAILED: " & Message);
+         if Stop_At_Failure then
+            raise Test_Failed with Message;
+         end if;
       end if;
    end Check;
 

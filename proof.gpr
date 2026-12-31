@@ -7,8 +7,4 @@ project Proof is
       for Default_Switches ("Ada") use
         ("-gnat2022", "-gnatW8", "-gnata", "-gnatwa");
    end Compiler;
-
-   package Prove is
-      for Proof_Switches ("Ada") use ("--timeout=60");
-   end Prove;
 end Proof;

@@ -27,6 +27,14 @@ is
 
    procedure Lemma_Associates (A, B, C : Real) is null;
 
+   procedure Lemma_Same_Product (A, B, Factor : Real)
+   with
+     Global => null,
+     Pre    => A = B,
+     Post   => Factor * A = Factor * B;
+
+   procedure Lemma_Same_Product (A, B, Factor : Real) is null;
+
    procedure Lemma_Size_Of_Product (A, B : Real)
    with
      Global => null,
@@ -245,12 +253,16 @@ is
       if Has_Lower (Model.Lower (J)) and then Has_Upper (Model.Upper (J)) then
          pragma Assert (Slack * Own = 0.0);
       else
+         Lemma_Same_Product (Own, Scale * abs X (J), Slack);
          Lemma_Associates (Slack, Scale, abs X (J));
          pragma Assert (Slack * Own = (Slack * Scale) * abs X (J));
       end if;
       pragma Assert
         (D * X (J)
            >= Bound_Term (D, Model.Lower (J), Model.Upper (J)) - Slack * Own);
+      Lemma_Same_Product
+        (Unbounded_Size (Model, C, X, J),
+         Unbounded_Size (Model, C, X, J - 1) + Own, Slack);
       Lemma_Distributes (Unbounded_Size (Model, C, X, J - 1), Own, Slack);
       pragma Assert
         (Slack * Unbounded_Size (Model, C, X, J)
@@ -269,6 +281,9 @@ is
          Lemma_Term
            (Y (I), Row_Product (Model.A, I, X, N),
             Model.Row_Min (I), Model.Row_Max (I), 0.0);
+         pragma Assert
+           (Y (I) * Row_Product (Model.A, I, X, X'Last)
+              >= Bound_Term (Y (I), Model.Row_Min (I), Model.Row_Max (I)));
          pragma Loop_Invariant
            (Bilinear (Model.A, Y, X, I) >= Rows_Bound (Model, Y, I));
       end loop;
@@ -355,6 +370,12 @@ is
          Lemma_Associates (Step, C (J), Ray (J));
          Lemma_Associates (C (J), Step, Ray (J));
          Lemma_Distributes (Dot (C, Ray, J - 1), C (J) * Ray (J), Step);
+         pragma Assert
+           (C (J) * Along (X, Ray, Step) (J)
+              = C (J) * X (J) + Step * (C (J) * Ray (J)));
+         pragma Assert
+           (Step * Dot (C, Ray, J)
+              = Step * Dot (C, Ray, J - 1) + Step * (C (J) * Ray (J)));
          pragma Loop_Invariant
            (Dot (C, Along (X, Ray, Step), J)
               = Dot (C, X, J) + Step * Dot (C, Ray, J));
@@ -582,6 +603,8 @@ is
       for J in U'Range loop
          for I in U'Range loop
             pragma Assert (Q (I, J) = Q (J, I));
+            pragma Assert
+              (Exact (Q (I, J)) * U (I) = Exact (Q (J, I)) * U (I));
             pragma Loop_Invariant
               (Column_Product (Q, J, U, I) = Row_Product (Q, J, U, I));
          end loop;
@@ -740,25 +763,29 @@ is
       P    : constant Real_Vector := Along (X, Dir, Step);
       C    : constant Real_Vector := Oriented (Minimize, Model.Linear.Cost);
       Turn : constant Real := Bilinear (Model.Q, Dir, X, N);
+      Bend : constant Real := Step * Bilinear (Model.Q, Dir, Dir, N);
       Rise : constant Real := Dot (C, Dir, N);
+      Both : constant Real := Dot (Gradient (Model, X), Dir, N);
    begin
       Lemma_Bilinear_Along (Model.Q, X, Dir, P, Step);
       Lemma_Bilinear_Along (Model.Q, X, Dir, X, Step);
       Lemma_Bilinear_Along (Model.Q, X, Dir, Dir, Step);
       Lemma_Bilinear_Symmetric (Model.Q, X, Dir);
-      Lemma_Distributes
-        (Turn, Step * Bilinear (Model.Q, Dir, Dir, N), Step);
+      pragma Assert
+        (Bilinear (Model.Q, X, P, N) = Curvature (Model, X) + Step * Turn);
+      pragma Assert (Bilinear (Model.Q, Dir, P, N) = Turn + Bend);
+      Lemma_Same_Product
+        (Bilinear (Model.Q, Dir, P, N), Turn + Bend, Step);
+      Lemma_Distributes (Turn, Bend, Step);
       pragma Assert
         (Curvature (Model, P)
-           = Curvature (Model, X) + 2.0 * (Step * Turn)
-               + Step * (Step * Curvature (Model, Dir)));
+           = Curvature (Model, X) + 2.0 * (Step * Turn) + Step * Bend);
       Lemma_Dot_Along (C, X, Dir, Step);
       pragma Assert (Dot (C, P, N) = Dot (C, X, N) + Step * Rise);
       Lemma_Slope (Model, X, Dir);
+      pragma Assert (Both = Rise + Turn);
       Lemma_Distributes (Rise, Turn, Step);
-      pragma Assert
-        (Step * Dot (Gradient (Model, X), Dir, N)
-           = Step * Rise + Step * Turn);
+      pragma Assert (Step * Both = Step * Rise + Step * Turn);
       pragma Assert
         (Objective_Value (Model, P)
            = 0.5 * Curvature (Model, P) + Dot (C, P, N));

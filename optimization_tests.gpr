@@ -3,8 +3,9 @@
 --  library build leaves all but the public preconditions out (contracts.adc).
 --  What the sources mark as proof only is not run here either.
 project Optimization_Tests is
-   for Languages use ("Ada");
-   for Source_Dirs use ("tests", "src");
+   for Languages use ("Ada", "C");
+   for Source_Dirs use ("tests", "tests/c", "src", "src/c_api");
+   for Excluded_Source_Files use ("main.c");
    for Object_Dir use "build/test-obj";
    for Exec_Dir use "build/bin";
    for Main use ("test_suite.adb");
@@ -18,6 +19,9 @@ project Optimization_Tests is
       for Default_Switches ("Ada") use
         ("-O2", "-gnat2022", "-gnatW8", "-gnata", "-gnatwa", "-g",
          "-ffp-contract=off");
+      for Default_Switches ("C") use
+        ("-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-g",
+         "-DADAOPT_STATIC");
    end Compiler;
 
    package Binder is

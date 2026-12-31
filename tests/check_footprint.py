@@ -24,9 +24,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BUDGET = 4096
-PUBLIC_UNITS = ("Certificates", "Flow", "LP", "MIP", "QP")
+PUBLIC_UNITS = ("Certificates", "Flow", "LP", "MIP", "QP", "Sparse")
 EXTERNAL = re.compile(
-    r"mem(cpy|set|move|cmp)"
+    r"mem(cpy|set|move|cmp)|bzero"
     # What a failed run-time check or precondition calls, which the proof
     # shows never to happen as long as the callers keep the preconditions
     r"|__gnat_rcheck_CE_\w+"

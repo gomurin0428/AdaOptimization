@@ -224,6 +224,8 @@ is
            + (W (Net.From (A)) - W (Net.To (A))) * Big (Flow (A))
    is
       F       : constant Integer_Value := Big (Flow (A));
+      Out_Of  : constant Integer_Value := W (Net.From (A)) * F;
+      Into    : constant Integer_Value := W (Net.To (A)) * F;
       Leaves  : Integer_Value;
       Arrives : Integer_Value;
    begin
@@ -236,11 +238,20 @@ is
          Lemma_Distributes
            (Net_Flow (Net, Flow, V, A - 1) + Leaves, Arrives, W (V));
          Lemma_Distributes (Net_Flow (Net, Flow, V, A - 1), Leaves, W (V));
+         pragma Assert
+           (W (V) * Leaves = (if Net.From (A) = V then Out_Of else 0));
+         pragma Assert
+           (W (V) * Arrives = (if Net.To (A) = V then Into else 0));
+         pragma Assert
+           (W (V) * Net_Flow (Net, Flow, V, A)
+              = W (V) * Net_Flow (Net, Flow, V, A - 1)
+                  + (if Net.From (A) = V then Out_Of else 0)
+                  - (if Net.To (A) = V then Into else 0));
          pragma Loop_Invariant
            (Node_Sum (Net, Flow, W, A, V)
               = Node_Sum (Net, Flow, W, A - 1, V)
-                  + (if Net.From (A) <= V then W (Net.From (A)) * F else 0)
-                  - (if Net.To (A) <= V then W (Net.To (A)) * F else 0));
+                  + (if Net.From (A) <= V then Out_Of else 0)
+                  - (if Net.To (A) <= V then Into else 0));
       end loop;
       Lemma_Distributes (W (Net.From (A)), W (Net.To (A)), F);
    end Lemma_Add_Arc;
@@ -286,6 +297,10 @@ is
       Lemma_Exchange (Net, One, W);
       Lemma_Exchange (Net, Two, W);
       for V in 1 .. Net.Num_Nodes loop
+         pragma Assert
+           (Net_Flow (Net, One, V, Net.Num_Arcs) = Big (Net.Supply (V)));
+         pragma Assert
+           (Net_Flow (Net, Two, V, Net.Num_Arcs) = Big (Net.Supply (V)));
          pragma Loop_Invariant
            (Node_Sum (Net, One, W, Net.Num_Arcs, V)
               = Node_Sum (Net, Two, W, Net.Num_Arcs, V));
@@ -317,21 +332,20 @@ is
       W : constant Weight_Vector (1 .. Net.Num_Nodes) :=
         [for V in 1 .. Net.Num_Nodes => Big (Answer.Potential (V))];
       Before, After : Integer_Value;
+      Cost, Fall    : Integer_Value;
    begin
       Lemma_Same_Sum (Net, Answer.Flow, Other, W);
       for A in 1 .. M loop
          Before := Big (Answer.Flow (A));
          After := Big (Other (A));
+         Cost := Big (Net.Cost (A));
+         Fall := W (Net.From (A)) - W (Net.To (A));
          pragma Assert
            (Big (Spec.Flow.Reduced_Cost (Net, Answer.Potential, A))
-              = Big (Net.Cost (A)) + (W (Net.From (A)) - W (Net.To (A))));
-         Lemma_Product_Rises
-           (Big (Spec.Flow.Reduced_Cost (Net, Answer.Potential, A)),
-            Before, After);
-         Lemma_Distributes
-           (Big (Net.Cost (A)), W (Net.From (A)) - W (Net.To (A)), Before);
-         Lemma_Distributes
-           (Big (Net.Cost (A)), W (Net.From (A)) - W (Net.To (A)), After);
+              = Cost + Fall);
+         Lemma_Product_Rises (Cost + Fall, Before, After);
+         Lemma_Distributes (Cost, Fall, Before);
+         Lemma_Distributes (Cost, Fall, After);
          pragma Loop_Invariant
            (Flow_Cost (Net, Answer.Flow, A)
               + Arc_Sum (Net, Answer.Flow, W, A)

@@ -7,7 +7,7 @@ project Optimization_Examples is
    for Exec_Dir use "build/bin";
    for Main use
      ("vision_head_assignment.adb", "cutting_stock_1d.adb",
-      "actuator_mpc_step.adb");
+      "actuator_mpc_step.adb", "benchmark.adb");
 
    package Compiler is
       for Default_Switches ("Ada") use

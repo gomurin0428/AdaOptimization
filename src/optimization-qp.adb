@@ -202,6 +202,17 @@ is
       end loop;
    end Find_Bend;
 
+   --  An element of the scaled Q
+   function Scaled
+     (Model : Quadratic_Problem; Work : Workspace; I, J : Index) return Number
+   is
+     (Model.Q (I, J) * Work.Core.Col_Scale (I) * Work.Core.Col_Scale (J)
+        * Work.Core.Cost_Scale)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, Work)
+       and then I <= Work.Num_Vars and then J <= Work.Num_Vars;
+
    --  H for the basis at hand; uses L.
    procedure Set_Hessian (Model : Quadratic_Problem; Work : in out Workspace)
    with
@@ -212,12 +223,6 @@ is
       N      : constant Index := Work.Num_Vars;
       V      : Variable;
       Factor : Number;
-
-      --  An element of the scaled Q
-      function Scaled (I, J : Index) return Number is
-        (Model.Q (I, J) * Work.Core.Col_Scale (I) * Work.Core.Col_Scale (J)
-           * Work.Core.Cost_Scale)
-      with Pre => I <= N and then J <= N;
    begin
       Work.Num_Factored := 0;
 
@@ -227,13 +232,13 @@ is
          for J in 1 .. N loop
             V := Work.Core.N_Var (J);
             if not Is_Row (Work.Core, V) then
-               Work.L (I, J) := Scaled (I, V);
+               Work.L (I, J) := Scaled (Model, Work, I, V);
             end if;
          end loop;
          for K in 1 .. Work.Num_Rows loop
             V := Work.Core.B_Var (K);
             if not Is_Row (Work.Core, V) then
-               Factor := Scaled (I, V);
+               Factor := Scaled (Model, Work, I, V);
                if Factor /= 0.0 then
                   for J in 1 .. N loop
                      Work.L (I, J) := Plus_Product

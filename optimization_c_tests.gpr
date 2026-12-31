@@ -6,7 +6,11 @@ project Optimization_C_Tests is
    for Source_Dirs use ("tests/c", "src/c_api");
    for Object_Dir use "build/c-test-obj";
    for Exec_Dir use "build/bin";
-   for Main use ("test_c_api.c");
+   for Main use ("main.c");
+
+   package Builder is
+      for Executable ("main.c") use "test_c_api";
+   end Builder;
 
    package Compiler is
       for Default_Switches ("C") use

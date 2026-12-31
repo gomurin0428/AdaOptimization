@@ -401,7 +401,7 @@ is
      Pre    => Q'First (1) = 1 and then Q'First (2) = 1
        and then U'First = 1 and then V'First = 1
        and then Last <= Q'Last (1) and then Last <= U'Last
-       and then V'Last <= Q'Last (2),
+       and then V'Last in 0 .. Q'Last (2),
      Subprogram_Variant => (Decreases => Last);
 
    --  X * Q * X, twice the quadratic part of the objective at X

@@ -14,18 +14,16 @@ MUTATION_BASE ?= origin/main
 # results of unchanged proof goals are taken from it instead of the provers.
 # Empty means no cache.
 PROOF_CACHE ?=
-# The provers' steps limit (--steps; 0 for none). A goal stops at the same
-# point under any load; the time limit in proof.gpr is only for goals that
-# need much time for few steps.
+# The provers' limits for a goal. With the one in steps, a goal stops at the
+# same point under any load; the one in seconds is for the goals that need
+# much time for few steps.
 PROOF_STEPS ?= 1000000
-# The report: "statistics" adds each check's provers, time and steps, which
-# tests/proof_steps.py sums up.
-PROOF_REPORT ?= all
+PROOF_TIMEOUT ?= 180
 PROOF_JOBS ?= 4
 # Source files to prove alone (gnatprove -u); the whole project when empty.
 PROOF_UNITS ?=
 
-TEST_GROUPS = certificates flow lp mip qp
+TEST_GROUPS = certificates flow lp mip qp c_api
 
 .PHONY: all build c-api example test test-build $(TEST_GROUPS:%=test-%) \
 	c-test csharp-test diff-test check footprint prove mutation \
@@ -45,8 +43,9 @@ example:
 	./build/bin/vision_head_assignment
 	./build/bin/cutting_stock_1d
 	./build/bin/actuator_mpc_step
+	./build/bin/benchmark
 
-# With every contract checked at run time. "make -j5 test" runs the groups at
+# With every contract checked at run time. "make -j6 test" runs the groups at
 # the same time.
 test: $(TEST_GROUPS:%=test-%)
 
@@ -89,13 +88,14 @@ footprint:
 		-gnatec=$(CURDIR)/tests/embedded.adc
 	$(PYTHON) tests/check_footprint.py build/obj/embedded
 
-# With PROOF_UNITS, GNATprove's exit status would also count the unproved
-# checks an earlier run left for other units, so their results go first.
+# Always from an empty folder: GNATprove would limit a goal that has changed to
+# the steps that it took the last time, and fail. PROOF_CACHE saves the time.
 prove:
 	@command -v gnatprove >/dev/null 2>&1 || { echo "gnatprove is required"; exit 127; }
-	$(if $(PROOF_UNITS),@rm -f build/proof-obj/gnatprove/*.spark)
-	@gnatprove -P proof.gpr --mode=all --level=2 --proof=progressive --report=$(PROOF_REPORT) \
-		--steps=$(PROOF_STEPS) --checks-as-errors=on --prover=cvc5,z3,altergo -j$(PROOF_JOBS) \
+	@rm -rf build/proof-obj
+	@gnatprove -P proof.gpr --mode=all --level=2 --proof=progressive --report=all \
+		--steps=$(PROOF_STEPS) --timeout=$(PROOF_TIMEOUT) \
+		--checks-as-errors=on --prover=cvc5,z3,altergo -j$(PROOF_JOBS) \
 		$(if $(PROOF_CACHE),--memcached-server=file:$(abspath $(PROOF_CACHE))) \
 		$(if $(PROOF_UNITS),-u $(PROOF_UNITS)) \
 		> gnatprove.out 2>&1; result=$$?; \

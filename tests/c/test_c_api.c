@@ -1,6 +1,8 @@
 /* The C API from C: every function once, and what each of them answers to
  * wrong arguments. tests/differential does the same functions with thousands
- * of problems; this program shows that the header and the library agree. */
+ * of problems; these tests show that the header and the library agree. They
+ * run with the shared library (main.c), and as a part of test_suite.adb, with
+ * every contract checked. */
 
 #include <math.h>
 #include <stdio.h>
@@ -8,9 +10,11 @@
 #include <string.h>
 
 #include "ada_optimization.h"
+#include "test_c_api.h"
 
 static int checks = 0;
 static int failures = 0;
+static int stops = 0;
 
 #define CHECK(condition)                                                    \
     do {                                                                    \
@@ -18,6 +22,8 @@ static int failures = 0;
         if (!(condition)) {                                                 \
             ++failures;                                                     \
             printf("FAILED: line %d: %s\n", __LINE__, #condition);          \
+            if (stops)                                                      \
+                exit(EXIT_FAILURE);                                         \
         }                                                                   \
     } while (0)
 
@@ -473,8 +479,9 @@ static void test_flows(void)
     }
 }
 
-int main(void)
+int test_c_api(int stop_at_failure)
 {
+    stops = stop_at_failure;
     CHECK(adaopt_version() == ADAOPT_API_VERSION);
     test_lp();
     test_arguments();
@@ -482,5 +489,5 @@ int main(void)
     test_mip();
     test_flows();
     printf("C API: %d checks, %d failures\n", checks, failures);
-    return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    return failures;
 }

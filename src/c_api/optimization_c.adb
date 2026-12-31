@@ -22,6 +22,10 @@ is
    pragma Warnings (Off, "default initialization of * may modify *");
    pragma Warnings (Off, "use pragma Import for * to suppress *");
 
+   --  Values from C can be NaN or infinite. Copy_In looks for them, so
+   --  reading one must not raise an exception, whatever the switches are.
+   pragma Validity_Checks (Off);
+
    API_Version : constant := 1;
 
    ----------------
