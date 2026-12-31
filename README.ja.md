@@ -95,7 +95,7 @@ Alire を使わない場合は、プロジェクトファイルに `with "AdaOpt
 
 ## C などの言語から使う
 
-`gprbuild -P optimization_c.gpr` で、共有ライブラリ `adaoptimization` が `build/c-lib` にできます。必要な Ada ランタイムは中に入っています。ヘッダーは [ada_optimization.h](src/c_api/ada_optimization.h) です。
+`gprbuild -P optimization_c.gpr` で、共有ライブラリ `adaoptimization` が `build/c-lib` にできます。必要な Ada ランタイムは中に入っています。Apple シリコンの Mac では、コマンドに `--db src/c_api/gprconfig` を付けてください。ヘッダーは [ada_optimization.h](src/c_api/ada_optimization.h) です。
 
 ```c
 #include <stdio.h>

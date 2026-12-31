@@ -64,9 +64,9 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/ada-toolchain-14
-          key: ada-${{ runner.os }}-${{ runner.arch }}-alr2.1.1-gnat14.2.1-gprbuild24.0.1-v1
+          key: ada-${{ runner.os }}-${{ runner.arch }}-alr2.1.1-gnat14.2.1-gprbuild25.0.1-v1
       - name: Install Ada toolchain
-        run: bash .github/scripts/install-ada.sh "$HOME/ada-toolchain-14" gnat_native=14.2.1 gprbuild=24.0.1
+        run: bash .github/scripts/install-ada.sh "$HOME/ada-toolchain-14" gnat_native=14.2.1 gprbuild=25.0.1
       - name: Strict builds
         run: |
           for project in optimization.gpr optimization_c.gpr optimization_tests.gpr optimization_examples.gpr; do

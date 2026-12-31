@@ -95,7 +95,7 @@ Preconditions, which compare the sizes, are checked in every build. `-XADAOPT_CO
 
 ## Using it from C and other languages
 
-`gprbuild -P optimization_c.gpr` puts the shared library `adaoptimization` into `build/c-lib`. It holds the Ada runtime that it needs. The header is [ada_optimization.h](src/c_api/ada_optimization.h):
+`gprbuild -P optimization_c.gpr` puts the shared library `adaoptimization` into `build/c-lib`. It holds the Ada runtime that it needs. On a Mac with Apple silicon, add `--db src/c_api/gprconfig` to the command. The header is [ada_optimization.h](src/c_api/ada_optimization.h):
 
 ```c
 #include <stdio.h>

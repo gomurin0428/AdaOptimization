@@ -1,0 +1,14 @@
+<?xml version="1.0" ?>
+<!-- An addition to GPRbuild's knowledge base (gprbuild --db): GPRbuild 26
+     knows how to link a shared library that holds the Ada runtime on every
+     Mac, but its list of the platforms that can do this lacks Apple silicon. -->
+<gprconfig>
+  <configuration>
+    <targets>
+      <target name="^aarch64-.*darwin.*$" />
+    </targets>
+    <config>
+      for Library_Encapsulated_Supported use "true";
+    </config>
+  </configuration>
+</gprconfig>

@@ -34,9 +34,11 @@ all: build
 build:
 	$(GPRBUILD) -p -P optimization.gpr
 
-# The shared library with the C API, in build/c-lib
+# The shared library with the C API, in build/c-lib. The folder after --db
+# has what GPRbuild lacks for a Mac with Apple silicon.
+C_GPRBUILD = $(GPRBUILD) -p --db src/c_api/gprconfig
 c-api:
-	$(GPRBUILD) -p -P optimization_c.gpr
+	$(C_GPRBUILD) -P optimization_c.gpr
 
 example:
 	$(GPRBUILD) -p -P optimization_examples.gpr
@@ -56,7 +58,7 @@ $(TEST_GROUPS:%=test-%): test-%: test-build
 	./build/bin/test_suite $*
 
 c-test: c-api
-	$(GPRBUILD) -p -P optimization_c_tests.gpr
+	$(C_GPRBUILD) -P optimization_c_tests.gpr
 	LD_LIBRARY_PATH=build/c-lib DYLD_LIBRARY_PATH=build/c-lib ./build/bin/test_c_api
 
 csharp-test: c-api
@@ -76,7 +78,7 @@ check: footprint
 	$(PYTHON) tests/check_sources.py
 	$(GPRBUILD) -p -P optimization.gpr -XADAOPT_CONTRACT_CHECKS=all \
 		--subdirs=ada2012 -cargs:Ada -gnatwe -gnat2012
-	$(GPRBUILD) -p -P optimization_c.gpr -cargs:Ada -gnatwe
+	$(C_GPRBUILD) -P optimization_c.gpr -cargs:Ada -gnatwe
 	$(GPRBUILD) -p -P optimization_tests.gpr -cargs:Ada -gnatwe
 	$(GPRBUILD) -p -P optimization_examples.gpr -cargs:Ada -gnatwe
 
