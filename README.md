@@ -9,7 +9,7 @@ Optimization solvers in pure Ada 2022, for programs that have to trust the answe
 
 - **No wrong "optimal".** Every answer comes with a certificate, such as dual prices or a Farkas proof, and a separate checker has accepted it. GNATprove proves that the checker is right in exact real arithmetic, rounding errors included.
 - **Proved free of run-time errors.** The solvers are SPARK, and GNATprove proves the code that runs: no overflow, no index out of range, no NaN, and an end after a number of steps that you set. There is no `pragma Assume` and no justified message.
-- **Made for devices.** No heap, no recursion, less than 2 KiB of stack for any problem size. You declare all memory, and an unlucky problem ends with a status, not with an exception.
+- **Made for devices.** No heap, no recursion, about 2 KiB of stack for any problem size. You declare all memory, and an unlucky problem ends with a status, not with an exception.
 - **No dependencies** but the GNAT runtime. A C API comes as a shared library.
 
 AdaOptimization is meant for small and medium problems with dense matrices, up to some hundreds of variables, that a controller, an inspection machine or a scheduler solves again and again. For large sparse problems, use a solver such as [HiGHS](https://highs.dev), and let `Optimization.Certificates` check its answers if you like.
@@ -20,7 +20,7 @@ AdaOptimization is meant for small and medium problems with dense matrices, up t
 |---|---|---|---|
 | `Optimization.Flow` | Assignment, minimum-cost flow, transportation, in 64-bit integers | Successive shortest paths | No other solution is cheaper. Exact, without tolerances |
 | `Optimization.LP` | Linear programs with bounds on variables and rows | Two-phase simplex | No feasible point is better by more than the gap (1.0E-7 by default); or there is none; or the objective improves without limit |
-| `Optimization.MIP` | Linear programs with whole-number variables; builders for knapsack, lot assignment and cutting stock | Branch and bound over a node pool of fixed size | The same, with variables that are whole numbers exactly |
+| `Optimization.MIP` | Linear programs with whole-number variables; builders for knapsack, lot assignment and cutting stock | Branch and bound over a node pool of fixed size | The same, with variables that are whole numbers exactly. Each node has a certificate; that the search leaves none out is tested, not proved |
 | `Optimization.QP` | Convex quadratic programs, with warm starts for model predictive control | Primal active set | The KKT conditions hold, so that no feasible point is better by more than the gap |
 | `Optimization.Certificates` | Answers of these or any other solvers | Arithmetic with proved error bounds | What the checker accepts is true |
 
@@ -89,9 +89,11 @@ alr with optimization
 
 Without it, add `with "path/to/AdaOptimization/optimization.gpr";` to your project file. GNAT 14 or later is needed. Your own project can be Ada 2012; the library's units switch to Ada 2022 by themselves.
 
-Every solver takes a problem, a workspace and a place for the answer, all declared by you with the size of the problem. On a small target, put them into static memory: nothing else is used but the 2 KiB of stack.
+Every solver takes a problem, a workspace and a place for the answer, all declared by you with the size of the problem. On a small target, put them into static memory: nothing else is used but about 2 KiB of stack.
 
-Preconditions, which compare the sizes, are checked in every build. `-XADAOPT_CONTRACT_CHECKS=all` also runs all other contracts, in exact arithmetic: useful in tests, and slow.
+If your own code is in SPARK, you can prove more with the answers: [tests/proof/callers.ads](tests/proof/callers.ads) shows what follows from each status, such as that no other point is better.
+
+Preconditions, which compare the sizes, are checked in every build. `-XADAOPT_CONTRACT_CHECKS=all` also runs the other contracts, in exact arithmetic: useful in tests, and slow.
 
 ## Using it from C and other languages
 
@@ -122,7 +124,7 @@ int main(void)
 }
 ```
 
-The functions check their arguments (null pointers, sizes, NaN), allocate nothing and keep no state, so that several threads can solve at the same time. [tests/csharp/AdaOptimization.cs](tests/csharp/AdaOptimization.cs) declares them for C#, and [tests/differential/adaopt.py](tests/differential/adaopt.py) for Python.
+The functions check their arguments (null pointers, sizes, NaN), allocate nothing and use no memory but what you pass to them, so that several threads can solve at the same time. [tests/csharp/AdaOptimization.cs](tests/csharp/AdaOptimization.cs) declares them for C#, and [tests/differential/adaopt.py](tests/differential/adaopt.py) for Python.
 
 ## How fast
 
@@ -149,7 +151,7 @@ The time goes up with the product of variables and rows for each step, and there
 ## How it is checked
 
 - **Proof**: GNATprove 16.1 proves every check, thousands of them. [docs/proof-report.md](docs/proof-report.md) has the details, and the [Proof workflow](.github/workflows/proof.yml) repeats the proof for every change.
-- **Tests** with every contract checked at run time, on Linux, Windows and macOS.
+- **Tests** on Linux, Windows and macOS: with every contract checked at run time, and on tens of thousands of random problems without.
 - **Comparison with HiGHS**: thousands of random linear, mixed-integer and quadratic programs, assignments and flows, including degenerate, infeasible and unbounded ones.
 - **Built code**: no heap, no secondary stack, no recursion, fixed stack frames.
 - **Mutation testing** with [AdaMutant](https://github.com/gomurin0428/AdaMutant), on code and contracts.
@@ -159,7 +161,7 @@ The time goes up with the product of variables and rows for each step, and there
 ## Limits
 
 - Dense matrices: memory is about 8 bytes for each pair of a row and a variable, a few times over. `Optimization.Sparse` reads compressed columns, but makes them dense.
-- The certificates of the floating-point solvers have tolerances. Badly scaled problems, with coefficients from 1.0E-6 to 1.0E+6 for example, can end with `Numerical_Difficulties`.
+- The certificates of the floating-point solvers have tolerances. A point may violate a constraint by one part in 10⁷. If a variable has no bound, an answer is exact for your problem or for one that differs from it by at most one part in 10¹¹ in the coefficients. Badly scaled problems, with coefficients from 1.0E-6 to 1.0E+6 for example, can end with `Numerical_Difficulties`.
 - `Optimization.QP` relies on you for a positive semidefinite `Q`. It notices most others, but not all.
 - The search tree of `Optimization.MIP` can become large, as in any such solver. Set `Max_Solves`, and use the best point and the bound that you get.
 - The API can change before version 1.0.

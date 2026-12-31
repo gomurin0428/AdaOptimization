@@ -21,10 +21,12 @@ Lower   ≤   x ≤ Upper
 | Component | Default | Meaning |
 |---|---|---|
 | `Primal` | 1.0E-7 | How far a point may violate a bound `b` of a variable or a row: `Primal · max (1, abs b)` |
-| `Dual` | 1.0E-7 | How far the reduced cost of variable `j` may have the wrong sign where the bound that would justify it is absent: `Dual · max (1, abs Cost (j))`. Where the bound exists, no tolerance is needed: the reduced cost counts in the dual bound |
-| `Gap` | 1.0E-7 | How far the objective value may be from its proved bound: `Gap · max (1, abs Objective)` |
+| `Gap` | 1.0E-7 | How far apart the objective value and its proved bound may be: `Gap · max (1, abs Objective)`. `Objective` may be as far from the exact value at `X` |
+| `Dual` | 1.0E-11 | What counts as a rounding error in a sum that should cancel out: `Dual` times the sizes of its terms, added up. Only the proofs about variables that lack a bound need it |
 
 Each can be from 1.0E-14 to 1.0E-2. A check compares with these limits after adding a bound on its own rounding errors, so an answer that a check accepts is within them exactly.
+
+`Dual` is small because it is not for the solver's convenience: it says how much your problem may differ from the one that the proof is about, see below. Leave it as it is for the answers of these solvers. The answers of others can need as much as the tolerance they were computed with.
 
 ### An optimal answer
 
@@ -45,30 +47,34 @@ term (d, l, u) = d · l  if d ≥ 0
                  d · u  if d < 0
 ```
 
-A term that needs an absent bound counts as zero. For a row, its multiplier must not have that sign at all; for a variable, `d_j` may have it within the dual tolerance. A maximization is the minimization of `−Cost · x`, with the signs of the multipliers and of the bound changed back in the answer.
+A term that needs an absent bound counts as zero. For a row, its multiplier must not have that sign at all. For a variable, `d_j` may have it by up to `Dual · s_j`, where `s_j = abs Cost_j + Σ_i abs (A_ij · y_i)` are the sizes of the terms that `d_j` is made of. A maximization is the minimization of `−Cost · x`, with the signs of the multipliers and of the bound changed back in the answer.
 
-**What `Optimal_Verified` proves** (`Theorem_Optimal`). For every point `x` that satisfies all constraints,
+**What `Optimal_Verified` proves** (`Theorem_Optimal`). `X` satisfies the constraints within the primal tolerance, `Objective` and `Dual_Bound` are no further apart than the gap allows, and for every point `x` that satisfies all constraints,
 
 ```
-Cost · x ≥ Objective − Gap · max (1, abs Objective)
-                     − Dual · Σ_j max (1, abs Cost_j) · abs x_j
+Cost · x ≥ Dual_Bound − Dual · Σ_j s_j · abs x_j
 ```
 
-where the last sum is over the variables that lack a bound. If every variable has two bounds, it is zero, and the answer is optimal within the gap without any condition.
+where the sum is over the variables that lack a bound.
+
+- **If every variable has two bounds**, the sum is empty: no feasible point is better than the answer by more than the gap, without any condition.
+- **If a variable lacks a bound**, the same is true of your problem, or of one that differs from it by at most one part in 10¹¹ (`Dual`) in the coefficients of such variables: a change that small in `Cost_j` and `A_ij` is enough to make `d_j` zero. So the answer can only be wrong if the 11th digit of a coefficient decides it.
+
+**Exact points and tolerances.** The statement is about points that satisfy the constraints exactly. `X` need not: it can violate a bound within the primal tolerance, and so be better than every exact point. Usually the difference is as small as the tolerance. Where rows nearly contradict each other, it can be large, or there is no exact point at all: `x + 2y = 3` and `x + 2y = 3.0000002` have no solution, but (3, 0) satisfies both within the tolerance.
 
 **Bounds help, if they are real ones.** A bound of 1.0E6 that only means "no bound" is worse than none: the rounding error of a reduced cost, multiplied by 1.0E6, becomes a part of the dual bound, and the gap can become too large to verify. Give the range that a variable can really have, or leave the bound out.
 
 ### An infeasible problem
 
-`Farkas` has a multiplier for each row. Used as `y` with all costs zero, they prove a dual bound above zero for a problem whose objective is zero everywhere: a contradiction.
+`Farkas` has a multiplier for each row. Used as `y` with all costs zero, they prove a dual bound above zero for a problem whose objective is zero everywhere: a contradiction. The check asks for more: the contradiction has to remain if every bound `b` gives way by `Primal · max (1, abs b)`.
 
-**What `Infeasible_Verified` proves** (`Theorem_Infeasible`). No point satisfies the constraints, except perhaps one whose variables without a bound add up to `1 / Dual` (10 million by default) or more in size. If every variable has two bounds, there is none at all.
+**What `Infeasible_Verified` proves** (`Theorem_Infeasible`). No point satisfies the constraints, not even within the primal tolerance. If a variable lacks a bound, this is true of your problem, or of one that differs from it by at most one part in 10¹¹, as above.
 
 ### An unbounded problem
 
 `X` is a feasible point and `Ray` a direction.
 
-**What `Unbounded_Verified` proves** (`Theorem_Unbounded`). For every step `t ≥ 0`, the point `X + t · Ray` keeps every bound of a variable, its objective value is better by `t` times a positive rate, and each row moves towards a bound by at most `Dual` per unit of improvement.
+**What `Unbounded_Verified` proves** (`Theorem_Unbounded`). For every step `t ≥ 0`, the point `X + t · Ray` keeps the bounds of the variables as well as `X` does, and its objective value is better by `t` times a positive rate. No row moves towards one of its bounds, but for rounding errors: for each unit of `t`, at most `Dual` times the sizes of the terms `A_ij · Ray_j`, added up. As above, this is exact for a problem that differs from yours by at most one part in 10¹¹ in the coefficients: there, no row moves towards a bound at all.
 
 ### The other statuses
 
@@ -86,11 +92,11 @@ Dual_Bound ≤ dual bound of g with Row_Dual − ½ Xᵀ Q X
 
 An answer whose gap is closed satisfies the Karush-Kuhn-Tucker conditions within the tolerances.
 
-**What `Optimal_Verified` proves** (`Theorem_QP_Optimal`). The statement of `Theorem_Optimal`, with `abs g_j` in the place of `abs Cost_j`, for every feasible point `x` with `(x − X)ᵀ Q (x − X) ≥ 0`. For a positive semidefinite `Q` these are all feasible points.
+**What `Optimal_Verified` proves** (`Theorem_QP_Optimal`). The statement of `Theorem_Optimal`, with the sizes of all terms of `g_j` in the place of `abs Cost_j`, for every feasible point `x` with `(x − X)ᵀ Q (x − X) ≥ 0`. For a positive semidefinite `Q` these are all feasible points.
 
 **What `Nonconvex_Objective` proves.** `Ray` is a direction with `Rayᵀ Q Ray < 0`: `Q` is not positive semidefinite. The solver gives this status when it meets such a direction. It does not test every `Q` for it: a `Q` that is not positive semidefinite can also lead to `Optimal_Verified`, for a point that satisfies the KKT conditions but need not be the best one. That `Q` is positive semidefinite is for the caller to ensure; `Gᵀ G`, `diag (non-negative)` and sums of these are.
 
-**What `Unbounded_Verified` proves** (`Theorem_QP_Unbounded`). As for linear programs, except that rounding may leave some curvature along `Ray`: the objective falls by at least `1 / (2 · Dual)` (5 million by default).
+**What `Unbounded_Verified` proves** (`Theorem_QP_Unbounded`). As for linear programs. The objective has no curvature along `Ray`, or only as much as rounding errors leave: at most `Dual` times the sizes of the terms of `Rayᵀ Q Ray`, added up.
 
 ### Warm starts
 
@@ -100,11 +106,15 @@ An answer whose gap is closed satisfies the Karush-Kuhn-Tucker conditions within
 
 A linear program in which the variables that `Is_Integer` marks take whole numbers only. These variables need two bounds of at most 1.0E9 in size.
 
-- In an answer, they *are* whole numbers, exactly. The rows and the other variables satisfy their bounds within the primal tolerance.
+- In an answer, they *are* whole numbers, exactly, and within their bounds without any tolerance. The rows and the other variables satisfy their bounds within the primal tolerance.
 - `Dual_Bound` is the least of the bounds that certificates proved for the parts of the search tree.
 - `Optimal_Verified`: the objective value is within the gap of `Dual_Bound`.
-- `Feasible_Suboptimal`: the search ended early, since `Max_Solves` nodes were used up or the node pool was full, and the gap is larger. The point is feasible and `Dual_Bound` still says how much better another one could be.
+- `Feasible_Suboptimal`: the gap is larger, because a part of the tree was left undecided: `Max_Solves` nodes were used up, the node pool was full, or rounding errors got in the way. The point is feasible and `Dual_Bound` still says how much better another one could be.
 - `Infeasible_Verified`: a Farkas certificate was accepted for every part of the search tree.
+- `Unbounded_Verified`: `X` is feasible, and `Ray` leaves the whole numbers as they are.
+- `Iteration_Limit`: `Max_Solves` nodes were used up, or `Max_Iterations` in one of them, before there was a feasible point.
+
+What an answer says about its point is proved. That the parts of the tree together are the whole problem, on which `Dual_Bound` and `Infeasible_Verified` rest, is tested; see [assurance.md](assurance.md).
 
 The pool holds the *open* nodes. The search goes to the bottom first, so that for variables that are 0 or 1, one more than their number is enough. Variables with a larger range can need more; if the pool is full, the search leaves the node aside and says so in the status.
 
@@ -147,7 +157,7 @@ reduced cost ≤ 0    for an arc that is not empty
 
 **What `Infeasible_Verified` proves** (`Theorem_No_Flow`). There is no flow: the nodes in `Cut` together supply more than the arcs out of them can carry, or need more than the arcs into them can.
 
-A total cost beyond 4 · 10¹⁸ gives `Invalid_Model`.
+If the costs of the arcs, added up one after the other, get beyond 4 · 10¹⁸ in size, the status is `Invalid_Model`.
 
 ### Transportation
 

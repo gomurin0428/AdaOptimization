@@ -4,7 +4,7 @@ AdaOptimization rests on three kinds of evidence, in this order:
 
 1. **Proof.** GNATprove proves the contracts of all units in `src` for every input that meets the preconditions, at once for all sizes. It proves the code that runs, not a model of it.
 2. **Checks of the built code.** Scripts look at the sources and the object code for what is no matter of proof: assumptions, heap, recursion, stack.
-3. **Tests.** They run with every contract checked, and compare with HiGHS and with brute force. They are the only evidence for the C API, and for the few claims below that are marked "tested".
+3. **Tests.** They run with the contracts checked, and compare with HiGHS and with brute force. They are the only evidence for the C API, and for the few claims below that are marked "tested".
 
 [proof-report.md](proof-report.md) has the results and how to repeat them.
 
@@ -12,17 +12,23 @@ AdaOptimization rests on three kinds of evidence, in this order:
 
 "Run-time errors" are index, range and overflow errors, divisions by zero, reads of uninitialized data and failed preconditions. No NaN and no infinity can occur, since no floating-point type here has them as values.
 
+Every call ends: each package has the aspect `Always_Terminates`, so GNATprove proves it for every subprogram and every loop.
+
 | Unit | Proved | Not proved |
 |---|---|---|
-| `Certificates` | No run-time errors. A check that says `True` is right: the condition holds in exact real arithmetic, whatever the rounding errors of the check itself were | That a check accepts every answer that is right. It says `False` where rounding leaves the matter open (tested: it accepts the answers of HiGHS) |
+| `Certificates` | No run-time errors. A check that says `True` is right: the condition in [optimization-spec.ads](../src/optimization-spec.ads) holds in exact real arithmetic, whatever the rounding errors of the check itself were | That a check accepts every answer that is right. It says `False` where rounding leaves the matter open (tested: it accepts the answers of HiGHS but for a few, which need a wider `Dual` tolerance) |
 | `Spec.Lemmas`, `Spec.Flow.Lemmas` | The theorems in [formulations.md](formulations.md): what an accepted certificate says about *every* feasible point, and not only about those that the solver saw | |
-| `Flow`, assignments | No run-time errors, termination. Every call ends with an assignment of least total cost and the prices that prove it | |
-| `Flow`, networks | No run-time errors, termination. `Optimal_Verified` and `Infeasible_Verified` are right, exactly | That the search always gets to one of these two (tested; the other possibility would be `Numerical_Difficulties`, never a wrong answer) |
-| `LP` | No run-time errors, termination after `Max_Iterations` pivots at the latest. Each verified status comes with a certificate that was accepted | That the method gets to an answer: `Iteration_Limit` and `Numerical_Difficulties` are possible |
+| `Flow`, assignments | No run-time errors. Every call ends with an assignment of least total cost and the prices that prove it | |
+| `Flow`, networks | No run-time errors. `Optimal_Verified` and `Infeasible_Verified` are right, exactly. The network for a transportation problem has the arcs, costs, supplies and demands that it should have | That the search always gets to one of these two (tested; the other possibility would be `Numerical_Difficulties`, never a wrong answer) |
+| `LP` | No run-time errors, and an end after `Max_Iterations` pivots at the latest. Each verified status comes with a certificate that was accepted | That the method gets to an answer: `Iteration_Limit` and `Numerical_Difficulties` are possible |
 | `QP` | The same | The same; and that `Q` is positive semidefinite, which is for the caller to ensure. Without it, `Optimal_Verified` only says that the KKT conditions hold |
-| `MIP` | No run-time errors, termination after `Max_Solves` nodes at the latest, no access outside the node pool. The point in an answer has whole numbers where it must, exactly, satisfies the constraints within the primal tolerance, and has the objective value that the answer says; the gap between that and `Dual_Bound` is what the status says. A part of the search tree is only left out if a certificate for it was accepted | That the parts of the tree together are the whole problem, on which `Dual_Bound` and `Infeasible_Verified` rest (tested, against HiGHS and brute force) |
-| `Sparse` | No run-time errors, termination. The dense matrix has the entries of the sparse one, and zeros everywhere else | |
+| `MIP` | No run-time errors, an end after `Max_Solves` nodes at the latest, no access outside the node pool. The point in an answer has whole numbers where it must, exactly, satisfies the constraints within the primal tolerance, and has the objective value that the answer says; the gap between that and `Dual_Bound` is what the status says. The builders make the problems that their descriptions say | The bookkeeping of the search tree: that `Dual_Bound` is a bound, and an `Infeasible_Verified` problem infeasible. Every bound and every proof that a node is empty is a certificate that was accepted; that the nodes together are the whole problem is tested, against HiGHS and brute force. So is that `Make_Patterns` finds every pattern |
+| `Sparse` | No run-time errors. The dense matrix has the entries of the sparse one, and zeros everywhere else | |
 | `Optimization_C` | Nothing: it is not SPARK. It checks and copies all input before the solvers see it (tested from C, C# and Python) | That pointers are valid and arrays as long as the caller says, which no library can check |
+
+### From an answer to what it means
+
+A contract can be proved and still promise too little. So [tests/proof/callers.ads](../tests/proof/callers.ads) calls every operation as an application would, and states what the answer means for the problem itself. After `LP.Solve` with `Optimal_Verified`, for example: `X` satisfies the constraints, and no point that does so exactly is better by more than twice the gap. After `Infeasible_Verified`, no point satisfies them. GNATprove proves these statements from nothing but the contracts and the theorems, for any point that the answer is compared with. An application in SPARK can take the same steps.
 
 ## What the proofs assume
 
@@ -38,21 +44,21 @@ The solvers work in 64-bit floating point, and nothing is claimed about their in
 
 - `Optimization.Linalg` computes sums of products together with a bound on their rounding error. That the exact value lies within the bound is proved, down to the single operation: `abs (rounded − exact) ≤ error (rounded)`.
 - `Optimization.Certificates` compares using these bounds, on the safe side. So `True` is a statement about real numbers, without "up to rounding".
-- The tolerances (1.0E-7 by default) are not there for the check, but for the solver: a point in floating point usually misses a bound by a rounding error.
+- The tolerances are not there for the check, but for the solver: a point in floating point usually misses a bound by a rounding error, and a reduced cost that should be zero is not. [formulations.md](formulations.md) says what each of them means for an answer.
 
-A solver bug, or a rounding error that grows, can therefore make the status `Numerical_Difficulties`. It cannot make a wrong answer look verified.
+A solver bug, or a rounding error that grows, can therefore make the status `Numerical_Difficulties`. It cannot make a wrong answer look verified. In `MIP`, this holds for the point and for each node, but a bug in the bookkeeping of the search tree could.
 
 ## What runs in a normal build
 
 The contracts are for the proofs. In a normal build, most of them are switched off (`contracts.adc`), so that they cost nothing. The preconditions of the public operations stay on in every build: they compare a few sizes, and raise `Assertion_Error` for a caller that is not proved itself and gets them wrong.
 
-With `-XADAOPT_CONTRACT_CHECKS=all`, every contract runs, including those in exact arithmetic. The test suite is built this way.
+With `-XADAOPT_CONTRACT_CHECKS=all`, the others run too, in exact arithmetic where they need it. One of the two test programs is built this way. Only what helps the provers stays off: the lemmas, the steps that lead to them, and the postconditions of `Linalg` about each rounding error.
 
 ## Memory and time
 
 `tests/check_footprint.py` checks a build of the solvers under the restrictions in `tests/embedded.adc`, which the compiler enforces: no heap, no secondary stack, no recursion, no exception handlers, no tasking, no dispatching, no finalization, no elaboration code. It then reads the call graph and the object files:
 
-- Every stack frame has a fixed size, and there is no recursion, so the stack that a call needs is known. The limit for every public operation is 4 KiB; the deepest one needs less than 2 KiB with GNAT 16.1 on x86-64. This does not depend on the size of the problem.
+- Every stack frame has a fixed size, and there is no recursion, so the stack that a call needs is known. The limit for every public operation is 4 KiB; the deepest one needs about 2 KiB with GNAT 16.1 on x86-64. This does not depend on the size of the problem.
 - The code needs `memcpy` and `memset`, the functions behind `'Floor`, `'Ceiling` and `'Rounding`, and the routine that reports a failed check. Nothing else of the runtime is used.
 
 This is measured, not proved, and for one compiler and target; run the script for yours.
@@ -61,7 +67,9 @@ Every solver ends after a number of steps that the caller sets. The time of a st
 
 ## Tests
 
-- **Contracts at run time**: `tests/test_suite.adb` solves known, random and degenerate problems with every contract checked, and changes certificates in single places to see that the checker rejects them.
-- **HiGHS**: `tests/differential` solves random problems of 16 kinds with this library and with HiGHS and compares status and objective value: with and without degeneracy, infeasible, unbounded, tied costs, integer variables, singular `Q`. The checker also has to accept the answers of HiGHS.
+- **Known answers**: `tests/test_suite.adb` solves examples and tens of thousands of random problems, small and degenerate ones, infeasible and unbounded ones, and ones with numbers of very different sizes. Most of them are built around their answer; the others are compared with another method, for example with trying every whole number. On three of them, the simplex method would go round in circles without the rule that prevents this, or with only half of it. The suite also changes certificates in single places to see that the checker rejects them, and it fails if the solvers need more steps, or leave more problems without an answer, than today.
+- **Contracts at run time**: the same tests run with every contract checked, in exact arithmetic, on fewer problems.
+- **The contracts themselves**: every public operation is called with sizes that do not fit, one after the other, and has to refuse each of them. That the postconditions promise enough is a matter of proof, see [above](#from-an-answer-to-what-it-means).
+- **HiGHS**: `tests/differential` solves random problems of 16 kinds with this library and with HiGHS and compares status and objective value: with and without degeneracy, infeasible, unbounded, tied costs, integer variables, singular `Q`. The checker also gets the answers of HiGHS to the linear programs.
 - **The C API** from C and C#, including wrong arguments and calls from several threads.
 - **Mutation testing**: AdaMutant changes the code, the contracts and the ghost functions in thousands of single places. The tests or the proof have to notice. This also tests the definitions of the certificates: one that asks for too little no longer implies its theorem.
