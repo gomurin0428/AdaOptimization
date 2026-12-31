@@ -1,1 +1,173 @@
 # AdaOptimization
+
+[![CI](https://github.com/gomurin0428/AdaOptimization/actions/workflows/ci.yml/badge.svg)](https://github.com/gomurin0428/AdaOptimization/actions/workflows/ci.yml)
+[![Proof](https://github.com/gomurin0428/AdaOptimization/actions/workflows/proof.yml/badge.svg)](https://github.com/gomurin0428/AdaOptimization/actions/workflows/proof.yml)
+
+**English** | [日本語](README.ja.md)
+
+Optimization solvers in pure Ada 2022, for programs that have to trust the answer: assignments and network flows, linear programs, mixed-integer linear programs and convex quadratic programs.
+
+- **No wrong "optimal".** Every answer comes with a certificate, such as dual prices or a Farkas proof, and a separate checker has accepted it. GNATprove proves that the checker is right in exact real arithmetic, rounding errors included.
+- **Proved free of run-time errors.** The solvers are SPARK, and GNATprove proves the code that runs: no overflow, no index out of range, no NaN, and an end after a number of steps that you set. There is no `pragma Assume` and no justified message.
+- **Made for devices.** No heap, no recursion, less than 2 KiB of stack for any problem size. You declare all memory, and an unlucky problem ends with a status, not with an exception.
+- **No dependencies** but the GNAT runtime. A C API comes as a shared library.
+
+AdaOptimization is meant for small and medium problems with dense matrices, up to some hundreds of variables, that a controller, an inspection machine or a scheduler solves again and again. For large sparse problems, use a solver such as [HiGHS](https://highs.dev), and let `Optimization.Certificates` check its answers if you like.
+
+## What it solves
+
+| Package | Problem | Method | A verified answer means |
+|---|---|---|---|
+| `Optimization.Flow` | Assignment, minimum-cost flow, transportation, in 64-bit integers | Successive shortest paths | No other solution is cheaper. Exact, without tolerances |
+| `Optimization.LP` | Linear programs with bounds on variables and rows | Two-phase simplex | No feasible point is better by more than the gap (1.0E-7 by default); or there is none; or the objective improves without limit |
+| `Optimization.MIP` | Linear programs with whole-number variables; builders for knapsack, lot assignment and cutting stock | Branch and bound over a node pool of fixed size | The same, with variables that are whole numbers exactly |
+| `Optimization.QP` | Convex quadratic programs, with warm starts for model predictive control | Primal active set | The KKT conditions hold, so that no feasible point is better by more than the gap |
+| `Optimization.Certificates` | Answers of these or any other solvers | Arithmetic with proved error bounds | What the checker accepts is true |
+
+[docs/formulations.md](docs/formulations.md) defines the problems, the signs of the dual values and what each status proves. [docs/assurance.md](docs/assurance.md) says what is proved, what is only tested, and what the proofs assume.
+
+## Example
+
+Maximize 3x₁ + 2x₂ + 4x₃ subject to x₁ + x₂ + 2x₃ ≤ 8, 2x₁ + 3x₃ ≤ 12 and x ≥ 0:
+
+```ada
+pragma Ada_2022;
+
+with Ada.Text_IO;  use Ada.Text_IO;
+with Optimization; use Optimization;
+with Optimization.LP;
+
+procedure Solve_LP_Example is
+   Model  : constant LP.Dense_Problem (Num_Vars => 3, Num_Rows => 2) :=
+     (Num_Vars => 3,
+      Num_Rows => 2,
+      Sense    => Minimize,
+      Cost     => [-3.0, -2.0, -4.0],
+      Lower    => [0.0, 0.0, 0.0],
+      Upper    => [others => LP.Infinity_Bound],
+      A        => [[1.0, 1.0, 2.0],
+                   [2.0, 0.0, 3.0]],
+      Row_Min  => [others => -LP.Infinity_Bound],
+      Row_Max  => [8.0, 12.0]);
+
+   Work   : LP.Workspace (Num_Vars => 3, Num_Rows => 2);
+   Result : LP.Solve_Result (Num_Vars => 3, Num_Rows => 2);
+begin
+   LP.Solve (Model, Work, Result, Max_Iterations => 200);
+
+   case Result.Status is
+      when Optimal_Verified =>
+         Put_Line ("Minimum:" & Result.Objective'Image);
+      when Infeasible_Verified =>
+         Put_Line ("Infeasible, proved by a Farkas certificate");
+      when Unbounded_Verified =>
+         Put_Line ("Unbounded, proved by a ray");
+      when others =>
+         Put_Line ("No verified answer: " & Result.Status'Image);
+   end case;
+end Solve_LP_Example;
+```
+
+It prints a minimum of −22 at x = (6, 2, 0). Dual values are in `Result.Row_Dual`.
+
+There are complete programs in [examples](examples):
+
+- [vision_head_assignment.adb](examples/vision_head_assignment.adb): which of 64 nozzles picks which of 64 parts, for the least total travel. Exact, in about half a millisecond.
+- [cutting_stock_1d.adb](examples/cutting_stock_1d.adb): cutting aluminium profiles with the least waste, saw kerf included.
+- [actuator_mpc_step.adb](examples/actuator_mpc_step.adb): model predictive control of a linear axis with limits on force and speed, one quadratic program for each sampling instant.
+- [benchmark.adb](examples/benchmark.adb): how long the solvers take, see [below](#how-fast).
+
+`gprbuild -P optimization_examples.gpr` builds them into `build/bin`.
+
+## Using it from Ada
+
+With [Alire](https://alire.ada.dev), once version 0.1.0 is in its index:
+
+```sh
+alr with optimization
+```
+
+Without it, add `with "path/to/AdaOptimization/optimization.gpr";` to your project file. GNAT 14 or later is needed. Your own project can be Ada 2012; the library's units switch to Ada 2022 by themselves.
+
+Every solver takes a problem, a workspace and a place for the answer, all declared by you with the size of the problem. On a small target, put them into static memory: nothing else is used but the 2 KiB of stack.
+
+Preconditions, which compare the sizes, are checked in every build. `-XADAOPT_CONTRACT_CHECKS=all` also runs all other contracts, in exact arithmetic: useful in tests, and slow.
+
+## Using it from C and other languages
+
+`gprbuild -P optimization_c.gpr` puts the shared library `adaoptimization` into `build/c-lib`. It holds the Ada runtime that it needs. The header is [ada_optimization.h](src/c_api/ada_optimization.h):
+
+```c
+#include <stdio.h>
+#include "ada_optimization.h"
+
+int main(void)
+{
+    const double cost[] = {-3.0, -2.0, -4.0};
+    const double a[] = {1.0, 1.0, 2.0,
+                        2.0, 0.0, 3.0};
+    const double row_max[] = {8.0, 12.0};
+    const adaopt_problem problem = {
+        .num_vars = 3, .num_rows = 2,
+        .cost = cost, .a = a, .row_max = row_max};
+    unsigned char work[4096];  /* see adaopt_lp_workspace_size */
+    double x[3];
+    adaopt_solution solution = {.x = x};
+
+    if (adaopt_lp_solve(&problem, 200, NULL, work, sizeof work, &solution)
+            == ADAOPT_OK
+        && solution.status == ADAOPT_OPTIMAL_VERIFIED)
+        printf("%g at (%g, %g, %g)\n", solution.objective, x[0], x[1], x[2]);
+    return 0;
+}
+```
+
+The functions check their arguments (null pointers, sizes, NaN), allocate nothing and keep no state, so that several threads can solve at the same time. [tests/csharp/AdaOptimization.cs](tests/csharp/AdaOptimization.cs) declares them for C#, and [tests/differential/adaopt.py](tests/differential/adaopt.py) for Python.
+
+## How fast
+
+Averages over random problems, with the check of the certificates, on one core of an Intel Core i7-13700K (GNAT 16.1, `-O2`). [examples/benchmark.adb](examples/benchmark.adb) prints them for your machine.
+
+| Problem | Size | Time | Again with other costs |
+|---|---|---:|---:|
+| Assignment | 16 × 16 | 0.008 ms | |
+| | 64 × 64 | 0.16 ms | |
+| | 256 × 256 | 3.8 ms | |
+| Linear program | 10 variables, 10 rows | 0.011 ms | |
+| | 50 variables, 30 rows | 0.16 ms | |
+| | 100 variables, 100 rows | 1.4 ms | |
+| | 300 variables, 200 rows | 22 ms | |
+| Quadratic program | 10 variables, 10 rows | 0.033 ms | 0.015 ms |
+| | 30 variables, 30 rows | 0.47 ms | 0.16 ms |
+| | 100 variables, 50 rows | 7.5 ms | 2.4 ms |
+| 0-1 knapsack | 20 items, 2 limits | 0.8 ms | |
+| | 30 items, 5 limits | 7 ms | |
+| | 40 items, 5 limits | 27 ms | |
+
+The time goes up with the product of variables and rows for each step, and there is no sparse factorization: the library trades speed on large problems for simplicity and proof.
+
+## How it is checked
+
+- **Proof**: GNATprove 16.1 proves every check, thousands of them. [docs/proof-report.md](docs/proof-report.md) has the details, and the [Proof workflow](.github/workflows/proof.yml) repeats the proof for every change.
+- **Tests** with every contract checked at run time, on Linux, Windows and macOS.
+- **Comparison with HiGHS**: thousands of random linear, mixed-integer and quadratic programs, assignments and flows, including degenerate, infeasible and unbounded ones.
+- **Built code**: no heap, no secondary stack, no recursion, fixed stack frames.
+- **Mutation testing** with [AdaMutant](https://github.com/gomurin0428/AdaMutant), on code and contracts.
+
+`make test`, `make c-test`, `make diff-test`, `make check` and `make prove` run them; the [Makefile](Makefile) says what each one needs.
+
+## Limits
+
+- Dense matrices: memory is about 8 bytes for each pair of a row and a variable, a few times over. `Optimization.Sparse` reads compressed columns, but makes them dense.
+- The certificates of the floating-point solvers have tolerances. Badly scaled problems, with coefficients from 1.0E-6 to 1.0E+6 for example, can end with `Numerical_Difficulties`.
+- `Optimization.QP` relies on you for a positive semidefinite `Q`. It notices most others, but not all.
+- The search tree of `Optimization.MIP` can become large, as in any such solver. Set `Max_Solves`, and use the best point and the bound that you get.
+- The API can change before version 1.0.
+
+## Related projects
+
+[AdaSMB](https://github.com/gomurin0428/AdaSMB), an SMB client, and [AdaMachineVision](https://github.com/gomurin0428/AdaMachineVision), image processing, are made in the same way.
+
+## License
+
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), as you like.
