@@ -1,0 +1,4 @@
+--  Test build: every scalar the code leaves unset starts with a value that
+--  -gnatVa finds invalid where the type has one, and otherwise with an
+--  unlikely one.
+pragma Initialize_Scalars;

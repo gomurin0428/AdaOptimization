@@ -1,0 +1,34 @@
+--  The library, as a static library. A project that uses it names it in a
+--  with clause; Alire does that by itself (alire.toml).
+library project Optimization is
+   for Languages use ("Ada");
+   for Source_Dirs use ("src");
+   for Object_Dir use "build/obj";
+   for Library_Dir use "build/lib";
+   for Library_Name use "ada_optimization";
+   for Library_Kind use "static";
+
+   --  "proved", the default, checks the preconditions of the public packages
+   --  at run time and nothing else, since GNATprove proves the rest; "all"
+   --  checks every contract, as the test build does (see contracts.adc).
+   type Contract_Checks_Kind is ("proved", "all");
+   Contract_Checks : Contract_Checks_Kind :=
+     external ("ADAOPT_CONTRACT_CHECKS", "proved");
+
+   --  -ffp-contract=off: GNATprove proves the floating-point code with every
+   --  operation rounded on its own, and GCC must not fuse a multiplication
+   --  and an addition into one instruction that rounds once (it does at -O2
+   --  on arm64). Every project of this repository has it.
+   Switches := ("-O2", "-gnatn", "-gnat2022", "-gnatW8", "-gnatwa",
+                "-ffp-contract=off");
+
+   package Compiler is
+      for Default_Switches ("Ada") use Switches;
+      case Contract_Checks is
+         when "proved" =>
+            for Local_Configuration_Pragmas use "contracts.adc";
+         when "all" =>
+            for Default_Switches ("Ada") use Switches & ("-gnata");
+      end case;
+   end Compiler;
+end Optimization;

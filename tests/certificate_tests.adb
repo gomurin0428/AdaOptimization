@@ -1,0 +1,384 @@
+pragma Ada_2022;
+
+with Optimization.Certificates;
+with Optimization.Linalg;
+with Optimization.Spec;
+with Optimization.Types;
+with Sample_Problems;
+with Test_Support;
+
+--  The checker by itself: it accepts answers that are right and none in
+--  which a single number was changed. In this build the postconditions run,
+--  too: whatever it accepts is evaluated again in exact rational arithmetic.
+package body Certificate_Tests is
+   use Optimization;
+   use Optimization.Certificates;
+   use Optimization.Types;
+   use Sample_Problems;
+   use Test_Support;
+
+   No_Bound : constant := Infinity_Bound;
+
+   --  Changes one number after the other in an answer that proves its
+   --  problem solved.
+   generic
+      type Problem (<>) is private;
+      with function Has_Cost (Model : Problem; J : Index) return Boolean;
+      with function Verify (Model : Problem; Answer : Solution)
+        return Boolean;
+   procedure Tamper (Model : Problem; Answer : Solution; Name : String);
+
+   procedure Tamper (Model : Problem; Answer : Solution; Name : String) is
+      Changed : Solution := Answer;
+      Size    : constant Long_Float :=
+        Long_Float'Max (1.0, abs Answer.Objective);
+   begin
+      for Change in 1 .. 2 loop
+         declare
+            Step : constant Long_Float := (if Change = 1 then 1.0 else -1.0);
+         begin
+            for J in Answer.X'Range loop
+               if Has_Cost (Model, J) then
+                  Changed.X (J) := Answer.X (J) + Step;
+                  Check (not Verify (Model, Changed),
+                         Name & ": accepts another X" & J'Image);
+                  Changed.X (J) := Answer.X (J);
+               end if;
+            end loop;
+            for I in Answer.Row_Dual'Range loop
+               Changed.Row_Dual (I) := Answer.Row_Dual (I) + Step;
+               Check (not Verify (Model, Changed),
+                      Name & ": accepts another Row_Dual" & I'Image);
+               Changed.Row_Dual (I) := Answer.Row_Dual (I);
+            end loop;
+            Changed.Objective := Answer.Objective + Step * 1.0E-5 * Size;
+            Check (not Verify (Model, Changed),
+                   Name & ": accepts another objective");
+            Changed.Objective := Answer.Objective;
+            Changed.Dual_Bound := Answer.Dual_Bound + Step * 1.0E-5 * Size;
+            Check (not Verify (Model, Changed),
+                   Name & ": accepts another bound");
+            Changed.Dual_Bound := Answer.Dual_Bound;
+         end;
+      end loop;
+      Check (Verify (Model, Changed), Name & ": the answer is gone");
+   end Tamper;
+
+   function Has_Cost (Model : Dense_Problem; J : Index) return Boolean is
+     (Model.Cost (J) /= 0.0);
+
+   function Verify (Model : Dense_Problem; Answer : Solution) return Boolean
+   is
+     (Verify_LP_Optimal (Model, Answer));
+
+   procedure Tamper_LP is new Tamper (Dense_Problem, Has_Cost, Verify);
+
+   --  A step of one along X (J) changes the value of a quadratic objective by
+   --  its slope there plus or minus half of the curvature, which can be
+   --  nothing. It is something in every case if there is no curvature.
+   function Has_Cost (Model : Quadratic_Problem; J : Index) return Boolean is
+     (Model.Linear.Cost (J) /= 0.0
+      and then
+      (for all I in 1 .. Model.Num_Vars => Model.Q (I, J) = 0.0));
+
+   function Verify (Model : Quadratic_Problem; Answer : Solution)
+      return Boolean
+   is
+     (Verify_QP_Optimal (Model, Answer));
+
+   procedure Tamper_QP is new Tamper (Quadratic_Problem, Has_Cost, Verify);
+
+   -------------
+   -- Planted --
+   -------------
+
+   procedure Test_Planted is
+   begin
+      for Number in 1 .. 80 loop
+         declare
+            N      : constant Index := Int (1, 7);
+            M      : constant Dimension := Int (0, 6);
+            Name   : constant String := "planted LP" & Number'Image;
+            Model  : Dense_Problem (N, M);
+            Answer : Solution (N, M);
+            Copy   : Solution (N, M);
+         begin
+            Set_Planted (Model, Answer);
+            Certify (Model, Answer);
+            Check (Answer.Status = Optimal_Verified, Name & " not proved");
+            Check
+              (Verify_Feasible (Model, Answer.X)
+               and then Verify_Objective
+                          (Model, Answer.X, Answer.Objective, 1.0E-9)
+               and then Verify_Gap
+                          (Model.Sense, Answer.Objective, Answer.Dual_Bound,
+                           1.0E-9),
+               Name & ": a part of it not proved");
+            Tamper_LP (Model, Answer, Name);
+
+            --  Another problem: a little less cost for something in use
+            Copy := Answer;
+            Model.Cost (1) := Model.Cost (1) + 1.0;
+            Check (not Verify_LP_Optimal (Model, Copy),
+                   Name & ": accepted for other costs");
+         end;
+         declare
+            N      : constant Index := Int (1, 6);
+            M      : constant Dimension := Int (0, 5);
+            Name   : constant String := "planted QP" & Number'Image;
+            Model  : Quadratic_Problem (N, M);
+            Answer : Solution (N, M);
+         begin
+            Set_Planted (Model, Answer, Rank => Int (0, N));
+            Certify (Model, Answer);
+            Check (Answer.Status = Optimal_Verified, Name & " not proved");
+            Tamper_QP (Model, Answer, Name);
+         end;
+      end loop;
+   end Test_Planted;
+
+   procedure Test_Infeasible is
+   begin
+      for Number in 1 .. 100 loop
+         declare
+            N      : constant Index := Int (1, 7);
+            M      : constant Index := Int (1, 6);
+            Name   : constant String := "infeasible" & Number'Image;
+            Model  : Dense_Problem (N, M);
+            Answer : Solution (N, M);
+            Proof  : Vector (1 .. M);
+         begin
+            Set_Infeasible (Model, Answer);
+            Proof := Answer.Farkas;
+            Check (Verify_Infeasible (Model, Answer), Name & " not proved");
+            Answer.Farkas := [others => 0.0];
+            Check (not Verify_Infeasible (Model, Answer),
+                   Name & ": proved by nothing");
+            for I in Proof'Range loop
+               Answer.Farkas (I) := -Proof (I);
+            end loop;
+            Check (not Verify_Infeasible (Model, Answer),
+                   Name & ": proved by the opposite");
+            Answer.Farkas := Proof;
+
+            --  A multiplier for a bound that is not there
+            Model.Row_Max (M) := No_Bound;
+            Check (not Verify_Infeasible (Model, Answer),
+                   Name & ": proved without the bound of its last row");
+         end;
+      end loop;
+   end Test_Infeasible;
+
+   procedure Test_Unbounded is
+   begin
+      for Number in 1 .. 100 loop
+         declare
+            N      : constant Index := Int (1, 7);
+            M      : constant Dimension := Int (0, 6);
+            Name   : constant String := "unbounded" & Number'Image;
+            Model  : Dense_Problem (N, M);
+            Answer : Solution (N, M);
+            Ray, X : Vector (1 .. N);
+         begin
+            Set_Unbounded (Model, Answer);
+            Ray := Answer.Ray;
+            X := Answer.X;
+            Check (Verify_Unbounded (Model, Answer), Name & " not proved");
+            Answer.Ray := [others => 0.0];
+            Check (not Verify_Unbounded (Model, Answer),
+                   Name & ": proved by nothing");
+            for J in Ray'Range loop
+               Answer.Ray (J) := -Ray (J);
+            end loop;
+            Check (not Verify_Unbounded (Model, Answer),
+                   Name & ": proved by the opposite");
+            Answer.Ray := Ray;
+            Model.Upper (1) := X (1) + 1.0E6;
+            Check (not Verify_Unbounded (Model, Answer),
+                   Name & ": proved across a bound");
+            Model.Upper (1) := No_Bound;
+            Answer.X (1) :=
+              (if Has_Lower (Model.Lower (1)) then Model.Lower (1) - 1.0
+               else X (1));
+            Check
+              (not Has_Lower (Model.Lower (1))
+               or else not Verify_Unbounded (Model, Answer),
+               Name & ": proved from a point outside the bounds");
+         end;
+      end loop;
+   end Test_Unbounded;
+
+   ------------------
+   -- Small cases --
+   ------------------
+
+   --  Minimize X (1) + X (2) subject to X (1) + 2 X (2) >= 3: X = (0, 1.5)
+   procedure Test_Limits is
+      Model  : Dense_Problem (2, 1);
+      Answer : Solution (2, 1);
+      Bound  : Finite_Float;
+      Proved : Boolean;
+   begin
+      Model.Cost := [1.0, 1.0];
+      Model.A := [[1.0, 2.0]];
+      Model.Row_Min := [3.0];
+      Answer.X := [0.0, 1.5];
+      Answer.Row_Dual := [0.5];
+      Certify (Model, Answer);
+      Check (Answer.Status = Optimal_Verified
+             and then Answer.Objective = 1.5
+             and then Answer.Dual_Bound in 1.5 - 1.0E-13 .. 1.5,
+             "a problem with two variables");
+
+      --  Just inside of the tolerances, and just outside
+      Answer.X (2) := 1.5 - 1.4E-7;
+      Check (Verify_Feasible (Model, Answer.X), "a violation of 2.8E-7");
+      Answer.X (2) := 1.5 - 1.6E-7;
+      Check (not Verify_Feasible (Model, Answer.X), "a violation of 3.2E-7");
+      Answer.X (2) := 1.5;
+
+      --  A multiplier for a row that has no such bound
+      Get_Dual_Bound (Model, [0.5], 1.0E-7, Bound, Proved);
+      Check (Proved and then Bound in 1.5 - 1.0E-13 .. 1.5, "a dual bound");
+      Get_Dual_Bound (Model, [-0.5], 1.0E-7, Bound, Proved);
+      Check (not Proved, "a bound from an absent bound");
+      Get_Dual_Bound (Model, [0.75], 1.0E-7, Bound, Proved);
+      Check (not Proved, "a bound from prices that are too high");
+
+      --  Values that rounding decides about are not accepted: the sum
+      --  0.1 + 0.2 of the floating-point numbers is not 0.3.
+      Model.Cost := [1.0, 1.0];
+      Model.A := [[1.0, 1.0]];
+      Model.Row_Min := [-No_Bound];
+      Check (Verify_Objective (Model, [0.1, 0.2], 0.3, 1.0E-14),
+             "a sum within the tolerance");
+      Check (not Verify_Objective (Model, [0.1, 0.2], 0.3 + 1.0E-13, 1.0E-14),
+             "a sum outside of the tolerance");
+
+      --  The largest numbers there are do not overflow.
+      Model.Cost := [1.0E15, -1.0E15];
+      Model.A := [[1.0E15, 1.0E15]];
+      Answer.X := [1.0E150, 1.0E150];
+      Certify (Model, Answer);
+      Check (Answer.Status = Numerical_Difficulties, "huge numbers");
+   end Test_Limits;
+
+   procedure Test_Nonconvex is
+      Model : Quadratic_Problem (2, 0);
+   begin
+      Model.Q := [[1.0, 2.0], [2.0, 1.0]];
+      Check (Verify_Nonconvex (Model, [1.0, -1.0]), "a curve down");
+      Check (not Verify_Nonconvex (Model, [1.0, 1.0]), "a curve up");
+      Check (not Verify_Nonconvex (Model, [0.0, 0.0]), "no direction");
+
+      --  Convex, and flat along (1, 1)
+      Model.Q := [[1.0, -1.0], [-1.0, 1.0]];
+      Check (not Verify_Nonconvex (Model, [1.0, 1.0]), "a flat direction");
+      Model.Linear.Cost := [-1.0, -1.0];
+      Check (Verify_Unbounded (Model, [0.0, 0.0], [1.0, 1.0]),
+             "down a flat direction");
+      Check (not Verify_Unbounded (Model, [0.0, 0.0], [1.0, 0.0]),
+             "down a direction that curves up");
+      Model.Linear.Upper (2) := 5.0;
+      Check (not Verify_Unbounded (Model, [0.0, 0.0], [1.0, 1.0]),
+             "down to a bound");
+   end Test_Nonconvex;
+
+   --  The enclosures behind all of it. The test build does not run the
+   --  postconditions of Optimization.Linalg, so that they are repeated here.
+   procedure Test_Enclosures is
+      use Optimization.Linalg;
+      use type Spec.Real;
+
+      function Any return Finite_Float is
+        ((Real - 0.5) * 10.0 ** Int (-20, 20));
+
+      E, Before : Enclosure;
+      A, B      : Finite_Float;
+      R, Q      : Radius;
+      N         : constant := 5;
+      M         : Matrix (1 .. N, 1 .. N);
+      X         : Vector (1 .. N);
+      C         : Coeff_Vector (1 .. N);
+   begin
+      for Number in 1 .. 60 loop
+         E := Enclosure_Of (Any);
+         for K in 1 .. 5 loop
+            Before := E;
+            A := Any;
+            B := Any;
+            Add_Product (E, A, B);
+            Check (E.Valid, "a sum of products out of range");
+            pragma Assert
+              (Has_Added (E, Before, Spec.Exact (A) * Spec.Exact (B)));
+         end loop;
+         Check (E.Rad <= 1.0E-13 * 10.0 ** 41, "a radius without measure");
+         Check (Lower_End (E) <= E.Mid - E.Rad, "a lower end that is higher");
+         pragma Assert
+           (Spec.Exact (Lower_End (E))
+              <= Spec.Exact (E.Mid) - Spec.Exact (E.Rad));
+
+         Before := E;
+         R := abs Any;
+         Q := abs Any;
+         Widen (E, R, Q);
+         pragma Assert
+           (Spec.Exact (E.Rad)
+              >= Spec.Exact (Before.Rad) + Spec.Exact (R) * Spec.Exact (Q));
+         pragma Assert
+           (Spec.Exact (Product_Down (R, Q))
+              <= Spec.Exact (R) * Spec.Exact (Q));
+         Check (Product_Down (R, Q) >= R * Q * (1.0 - 1.0E-14),
+                "a product that is much too small");
+
+         E := Enclosure_Of (1.0);
+         Add_Scaled (E, A, Before);
+         pragma Assert
+           (abs (Spec.Exact (E.Mid) - 1.0
+                   - Spec.Exact (A) * Spec.Exact (Before.Mid))
+              + abs Spec.Exact (A) * Spec.Exact (Before.Rad)
+            <= Spec.Exact (E.Rad));
+
+         --  Sums of products of arrays
+         for I in 1 .. N loop
+            X (I) := Any;
+            C (I) := (Real - 0.5) * 10.0 ** Int (-10, 10);
+            for J in 1 .. N loop
+               M (I, J) := (Real - 0.5) * 10.0 ** Int (-10, 10);
+            end loop;
+         end loop;
+         E := Enclosure_Of (0.0);
+         Add_Dot (E, Maximize, C, X);
+         pragma Assert
+           (Encloses
+              (E, Spec.Dot (Spec.Oriented (Maximize, C), Spec.Exact (X), N)));
+         E := Enclosure_Of (0.0);
+         Add_Row_Product (E, M, 2, X);
+         pragma Assert
+           (Encloses (E, Spec.Row_Product (M, 2, Spec.Exact (X), N)));
+         E := Enclosure_Of (0.0);
+         Subtract_Column_Product (E, M, 3, Minimize, X);
+         pragma Assert
+           (Encloses
+              (E,
+               0.0 - Spec.Column_Product
+                       (M, 3, Spec.Oriented (Minimize, X), N)));
+      end loop;
+      E := Enclosure_Of (1.0E150);
+      Add_Product (E, 1.0E100, 1.0E100);
+      Check (not E.Valid, "a sum beyond the range");
+   end Test_Enclosures;
+
+   procedure Run is
+   begin
+      Seed (1);
+      Test_Limits;
+      Test_Nonconvex;
+      Test_Enclosures;
+      Test_Planted;
+      Test_Infeasible;
+      Test_Unbounded;
+      Report ("certificates");
+   end Run;
+
+end Certificate_Tests;
