@@ -155,10 +155,21 @@ package body MIP_Tests is
       Check (Result.Status = Unbounded_Verified, "an unbounded MIP: "
              & Result.Status'Image);
 
-      --  An integer without a bound
+      --  The largest bounds of an integer, and those beyond, one at a time
+      Model.Linear.Lower (1) := -Max_Integer;
+      Model.Linear.Upper (1) := Max_Integer;
+      Check (Is_Valid (Model), "the largest bounds of an integer");
       Model.Linear.Upper (1) := No_Bound;
       MIP.Solve (Model, Work, Result);
       Check (Result.Status = Invalid_Model, "an integer without a bound");
+      Model.Linear.Upper (1) := Max_Integer + 1.0;
+      Check (not Is_Valid (Model), "an integer that is too large");
+      Model.Linear.Upper (1) := Max_Integer;
+      Model.Linear.Lower (1) := -Max_Integer - 1.0;
+      Check (not Is_Valid (Model), "an integer that is too small");
+      Model.Linear.Lower (1) := 0.0;
+      Model.Linear.Upper (2) := -1.0;
+      Check (not Is_Valid (Model), "a linear program that is wrong");
    end Test_Mixed;
 
    procedure Test_Knapsack is
@@ -227,6 +238,28 @@ package body MIP_Tests is
             end if;
          end loop;
       end Go_On;
+
+      --  The answer as a table of lots and lines
+      procedure Check_Lots (Name : String) is
+         Used : Vector (1 .. Lines) := [others => 0.0];
+         Sum  : Long_Float := 0.0;
+         Here : Long_Float;
+      begin
+         for Lot in 1 .. Lots loop
+            Check ((for some Line in 1 .. Lines =>
+                      Result.X (MIP.Choice (Lines, Lot, Line)) = 1.0),
+                   Name & ": a lot without a line");
+            for Line in 1 .. Lines loop
+               Here := Result.X (MIP.Choice (Lines, Lot, Line));
+               Sum := Sum + Cost (Lot, Line) * Here;
+               Used (Line) := Used (Line) + Load (Lot, Line) * Here;
+            end loop;
+         end loop;
+         Check (abs (Sum - Result.Objective) <= 1.0E-6
+                and then (for all Line in 1 .. Lines =>
+                            Used (Line) <= Capacity (Line) + 1.0E-6),
+                Name & ": a line with too many lots, or another cost");
+      end Check_Lots;
    begin
       for Number in 1 .. 12 loop
          for Lot in 1 .. Lots loop
@@ -249,6 +282,9 @@ package body MIP_Tests is
              else Result.Status = Infeasible_Verified),
             "lots" & Number'Image & ": " & Result.Status'Image
             & Result.Objective'Image & ", not" & Best'Image);
+         if Result.Status = Optimal_Verified then
+            Check_Lots ("lots" & Number'Image);
+         end if;
       end loop;
    end Test_Lots;
 

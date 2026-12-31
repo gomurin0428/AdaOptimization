@@ -134,6 +134,19 @@ package body LP_Tests is
       Check (not Is_Well_Formed (Wrong), "an entry without a column");
       Wrong.Col_End := [1, 2, 3, 5];
       Check (not Is_Well_Formed (Wrong), "a first entry without a column");
+      declare
+         --  Only the order of the columns is wrong here: the rows increase
+         --  from entry to entry.
+         Back : constant Sparse_Matrix :=
+           (Num_Rows    => 5,
+            Num_Cols    => 3,
+            Num_Entries => 5,
+            Col_End     => [0, 3, 2, 5],
+            Row         => [1, 2, 3, 4, 5],
+            Value       => [others => 1.0]);
+      begin
+         Check (not Is_Well_Formed (Back), "a column that ends too early");
+      end;
 
       for Number in 1 .. 40 loop
          Check_Round_Trip (Int (1, 8), Int (1, 8), Int (0, 100));
@@ -198,6 +211,47 @@ package body LP_Tests is
       Expect ("Klee-Minty", Model, Optimal_Verified, 5.0 ** N);
    end Test_Klee_Minty;
 
+   --  Each condition of Is_Valid, broken by itself in the first and in the
+   --  last variable or row
+   procedure Test_Validity is
+      procedure Expect_Invalid (Name : String; Model : Dense_Problem) is
+      begin
+         Check (not Is_Valid (Model), Name);
+         Expect (Name, Model, Invalid_Model);
+      end Expect_Invalid;
+
+      Right : Dense_Problem (3, 3);  --  the problem that is only declared
+   begin
+      Expect ("nothing to do", Right, Optimal_Verified, 0.0);
+      for K in 1 .. 3 loop
+         if K /= 2 then
+            for Is_Row in Boolean loop
+               declare
+                  procedure Set (Name : String; Least, Most : Bound_Float) is
+                     Model : Dense_Problem := Right;
+                  begin
+                     if Is_Row then
+                        Model.Row_Min (K) := Least;
+                        Model.Row_Max (K) := Most;
+                     else
+                        Model.Lower (K) := Least;
+                        Model.Upper (K) := Most;
+                     end if;
+                     Expect_Invalid
+                       ((if Is_Row then "a row" else "a variable")
+                        & K'Image & " with " & Name, Model);
+                  end Set;
+               begin
+                  Set ("bounds that contradict each other", 2.0, 1.0);
+                  Set ("a lower bound that is infinite", No_Bound, No_Bound);
+                  Set ("an upper bound that is infinite", -No_Bound,
+                       -No_Bound);
+               end;
+            end loop;
+         end if;
+      end loop;
+   end Test_Validity;
+
    procedure Test_Shapes is
       One  : Dense_Problem (1, 0);
       Many : Dense_Problem (1, 40);
@@ -208,11 +262,6 @@ package body LP_Tests is
       Expect ("no rows, unbounded", One, Unbounded_Verified);
       One.Upper := [7.0];
       Expect ("no rows, bounded", One, Optimal_Verified, -7.0);
-      One.Lower := [8.0];
-      Expect ("contradictory bounds", One, Invalid_Model);
-      One.Lower := [No_Bound];
-      One.Upper := [No_Bound];
-      Expect ("no number so large", One, Invalid_Model);
 
       for I in 1 .. 40 loop
          Many.A (I, 1) := Coeff_Float (I);
@@ -317,6 +366,7 @@ package body LP_Tests is
       Test_Sparse;
       Test_Known;
       Test_Klee_Minty;
+      Test_Validity;
       Test_Shapes;
       Test_Limits;
       Test_Random;

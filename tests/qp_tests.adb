@@ -95,6 +95,19 @@ package body QP_Tests is
       Model.Q := [[1.0, 0.0], [0.0, 1.0]];
       Model.Linear.Sense := Maximize;
       Expect ("not a minimization", Model, Invalid_Model);
+      Model.Linear.Sense := Minimize;
+      Model.Linear.Upper (1) := -1.0;
+      Expect ("bounds that contradict each other", Model, Invalid_Model);
+      declare
+         Wide    : constant Matrix (1 .. 1, 1 .. 2) := [others => [1.0, 1.0]];
+         Shifted : constant Matrix (1 .. 1, 2 .. 2) := [others => [2 => 1.0]];
+         Low     : constant Matrix (1 .. 2, 2 .. 2) :=
+           [others => [2 => 1.0]];
+      begin
+         Check (not Is_Symmetric (Wide) and then not Is_Symmetric (Shifted)
+                and then not Is_Symmetric (Low),
+                "matrices that are not square");
+      end;
    end Test_Known;
 
    procedure Test_Random is

@@ -231,7 +231,7 @@ package body Flow_Tests is
       Check (Answer.Status = Optimal_Verified
              and then Answer.Total = 2 * 10 ** 18, "a very large total");
 
-      --  An arc to a node that is not there
+      --  An arc to a node that is not there, and one from there
       declare
          Wrong  : Network (2, 1);
          Memory : Flow.Flow_Workspace (2, 1);
@@ -240,6 +240,10 @@ package body Flow_Tests is
          Wrong.To := [3];
          Flow.Solve (Wrong, Memory, Result);
          Check (Result.Status = Invalid_Model, "an arc to nowhere");
+         Wrong.From := [3];
+         Wrong.To := [2];
+         Flow.Solve (Wrong, Memory, Result);
+         Check (Result.Status = Invalid_Model, "an arc from nowhere");
       end;
 
       --  Nothing at all
