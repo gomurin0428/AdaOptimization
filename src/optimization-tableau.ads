@@ -269,9 +269,9 @@ is
      Pre    => Is_Dictionary (D),
      Post   => Is_Dictionary (D);
 
-   ------------------------
+   -----------------------
    -- Steps and answers --
-   ------------------------
+   -----------------------
 
    --  The column whose change lowers the cost fastest per unit, or with
    --  Bland's rule the first variable that lowers it at all; 0 if none does.

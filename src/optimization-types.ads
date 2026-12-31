@@ -14,16 +14,18 @@ is
    subtype Dimension is Natural range 0 .. Max_Dimension;
    subtype Index is Positive range 1 .. Max_Dimension;
 
-   ---------------------
+   --------------------
    -- Floating point --
-   ---------------------
+   --------------------
 
    --  No infinity and no NaN: a product of two finite values and the sums
    --  that the solvers build stay far below Long_Float'Last.
    subtype Finite_Float is Long_Float range -1.0E150 .. 1.0E150;
 
    --  The coefficients of a problem
-   subtype Coeff_Float is Long_Float range -1.0E15 .. 1.0E15;
+   Max_Coefficient : constant := 1.0E15;
+   subtype Coeff_Float is
+     Long_Float range -Max_Coefficient .. Max_Coefficient;
 
    --  A bound of this size is no bound.
    Infinity_Bound : constant := 1.0E30;
@@ -58,9 +60,9 @@ is
    type Matrix is
      array (Positive range <>, Positive range <>) of Coeff_Float;
 
-   ----------------------
+   ---------------------
    -- Linear programs --
-   ----------------------
+   ---------------------
 
    --  Minimize (or maximize) Cost * X subject to
    --    Row_Min <= A * X <= Row_Max and Lower <= X <= Upper.
@@ -119,9 +121,9 @@ is
      (Answer.Num_Vars = Model.Num_Vars
       and then Answer.Num_Rows = Model.Num_Rows);
 
-   -------------------------
+   ------------------------
    -- Quadratic programs --
-   -------------------------
+   ------------------------
 
    --  Minimize X * Q * X / 2 + Linear.Cost * X subject to the constraints of
    --  Linear, whose Sense must be Minimize. Q must be symmetric and positive
@@ -143,9 +145,9 @@ is
       and then Is_Valid (Model.Linear)
       and then Is_Symmetric (Model.Q));
 
-   -----------------------------
+   ----------------------------
    -- Mixed-integer programs --
-   -----------------------------
+   ----------------------------
 
    type Flag_Vector is array (Positive range <>) of Boolean;
 
@@ -198,29 +200,31 @@ is
       Ray        : Vector (1 .. Num_Vars) := [others => 0.0];
    end record;
 
-   ----------------------
+   ---------------------
    -- Sparse matrices --
-   ----------------------
+   ---------------------
 
    subtype Entry_Count is Natural range 0 .. 2 ** 28;
    type Offset_Vector is array (Natural range <>) of Entry_Count;
    type Index_Vector is array (Positive range <>) of Index;
 
    --  Compressed sparse columns: column J has the entries
-   --  Col_End (J - 1) + 1 .. Col_End (J), by increasing row.
+   --  Col_End (J - 1) + 1 .. Col_End (J), by increasing row. Everything else
+   --  is zero. Optimization.Sparse makes a dense matrix of it.
    type Sparse_Matrix
      (Num_Rows, Num_Cols : Dimension; Num_Entries : Entry_Count) is
    record
-      Col_End : Offset_Vector (0 .. Num_Cols);
-      Row     : Index_Vector (1 .. Num_Entries);
-      Value   : Coeff_Vector (1 .. Num_Entries);
+      Col_End : Offset_Vector (0 .. Num_Cols) := [others => 0];
+      Row     : Index_Vector (1 .. Num_Entries) := [others => 1];
+      Value   : Coeff_Vector (1 .. Num_Entries) := [others => 0.0];
    end record;
 
    function Is_Well_Formed (S : Sparse_Matrix) return Boolean is
      (S.Col_End (0) = 0
       and then S.Col_End (S.Num_Cols) = S.Num_Entries
       and then (for all J in 1 .. S.Num_Cols =>
-                  S.Col_End (J - 1) <= S.Col_End (J))
+                  S.Col_End (J - 1) <= S.Col_End (J)
+                  and then S.Col_End (J) <= S.Num_Entries)
       and then (for all K in 1 .. S.Num_Entries => S.Row (K) <= S.Num_Rows)
       and then (for all J in 1 .. S.Num_Cols =>
                   (for all K in S.Col_End (J - 1) + 2 .. S.Col_End (J) =>

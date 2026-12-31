@@ -161,9 +161,9 @@ is
       end loop;
    end Theorem_Least_Assignment;
 
-   --------------------
+   -------------------
    -- Network flows --
-   --------------------
+   -------------------
 
    --  A weight for each node: its price, or whether it belongs to a cut
    type Weight_Vector is array (Positive range <>) of Integer_Value;

@@ -41,7 +41,8 @@ is
      Post   => Result.Iterations <= Max_Iterations
        and then Is_Proved (Model, Result, Slack)
    is
-      Sign   : constant Number := (if Model.Sense = Minimize then 1.0 else -1.0);
+      Sign   : constant Number :=
+        (if Model.Sense = Minimize then 1.0 else -1.0);
       Ending : Outcome;
       Count  : Natural := 0;
    begin

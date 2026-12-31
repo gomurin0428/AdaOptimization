@@ -5,9 +5,9 @@ package body Optimization.Flow
 is
    use Optimization.Spec.Flow;
 
-   ----------------------
+   --------------------
    -- Counting zeros --
-   ----------------------
+   --------------------
 
    --  Free columns are zeros of Row_Of, and columns outside the tree zeros of
    --  Rank: their number says that there is a next column to go to.
@@ -74,9 +74,9 @@ is
       end loop;
    end Lemma_All_Zero;
 
-   -----------------------
+   ----------------------
    -- Solve_Assignment --
-   -----------------------
+   ----------------------
 
    --  Rows are added one by one. The tree of a new row Added holds the
    --  columns that it reaches at the least cost above the prices: it goes to
@@ -595,9 +595,9 @@ is
       end loop;
    end Solve_Assignment;
 
-   ------------------------------
+   --------------------------
    -- The checks of a flow --
-   ------------------------------
+   --------------------------
 
    --  What the flow leaves of each supply
    procedure Get_Balance
@@ -786,9 +786,9 @@ is
       Good := True;
    end Check_Least;
 
-   ----------------------------
+   ---------------------------
    -- The search for a flow --
-   ----------------------------
+   ---------------------------
 
    --  The search has no other claim to being right than the checks above:
    --  what is proved of it is that it ends and stays within its arrays. The
@@ -1148,9 +1148,9 @@ is
       end if;
    end Verify;
 
-   ---------------------
+   --------------------
    -- Transportation --
-   ---------------------
+   --------------------
 
    --  The arcs of source I, which follow those of the sources before it
    procedure Set_Routes

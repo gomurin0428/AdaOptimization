@@ -1,0 +1,13 @@
+--  What the library does without. "make check" builds it with these
+--  restrictions, so that a program for a small target can have them too.
+pragma Restrictions (No_Allocators);
+pragma Restrictions (No_Implicit_Heap_Allocations);
+pragma Restrictions (No_Secondary_Stack);
+pragma Restrictions (No_Recursion);
+pragma Restrictions (No_Finalization);
+pragma Restrictions (No_Dispatching_Calls);
+pragma Restrictions (No_Tasking);
+pragma Restrictions (No_Elaboration_Code);
+pragma Restrictions (No_IO);
+pragma Restrictions (No_Exception_Handlers);
+pragma Restrictions (No_Access_Subprograms);

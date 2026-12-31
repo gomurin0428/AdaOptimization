@@ -30,9 +30,9 @@ is
       (for all K in 1 .. Work.Num_Vars => Work.Free (K) <= Work.Num_Vars))
    with Global => null;
 
-   -------------------------
+   -----------------------
    -- Loading a problem --
-   -------------------------
+   -----------------------
 
    --  A variable with curvature of its own gets the scale that brings this
    --  close to one, the others that of their columns in A.
@@ -292,9 +292,9 @@ is
       end loop;
    end Set_Free;
 
-   ------------------------
+   ----------------------
    -- The free columns --
-   ------------------------
+   ----------------------
 
    procedure Join (Work : in out Workspace; Q : Index)
    with
@@ -416,9 +416,9 @@ is
       Work.Num_Factored := Work.Num_Free;
    end Factor_Free;
 
-   -------------
+   -----------
    -- Steps --
-   -------------
+   -----------
 
    --  The point that the values make, and the slopes of the objective there.
    --  Noise is how large the rounding errors of these can be.
@@ -648,9 +648,9 @@ is
       end loop;
    end Choose_Partner;
 
-   -----------------------------
+   ---------------------------
    -- The active-set method --
-   -----------------------------
+   ---------------------------
 
    --  The objective for the basis at hand
    procedure Load
@@ -680,10 +680,10 @@ is
      Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
      Post   => Is_Workspace (Work)
    is
-      Is_Flat    : Boolean;
-      R, K       : Dimension;
-      Reach      : Number;
-      Stop, Step : Number;
+      Is_Flat            : Boolean;
+      Unused_R, Unused_K : Dimension;
+      Unused_Stop        : Number;
+      Reach, Step        : Number;
    begin
       Set_Values (Work.Core);
       Set_Slopes (Model, Work, Noise);
@@ -691,12 +691,82 @@ is
       Set_Direction
         (Work, Long_Float'Max (Slack, Noise), Is_Flat, Reach);
       Set_Basic_Way (Work.Core);
-      Choose_Stop (Work.Core, False, Slack, R, K, Stop, Step);
+      Choose_Stop
+        (Work.Core, False, Slack, Unused_R, Unused_K, Unused_Stop, Step);
       if not Is_Flat and then Reach <= Step then
          Take_Step (Work, Reach);
          Set_Slopes (Model, Work, Noise);
       end if;
    end Polish;
+
+   --  Frees the column outside the basis that improves the objective most;
+   --  Is_Done if there is none.
+   procedure Free_Best_Column
+     (Work    : in out Workspace;
+      Bland   : Boolean;
+      Slack   : Slack_Size;
+      Is_Done : out Boolean)
+   with
+     Global => null,
+     Pre    => Is_Workspace (Work),
+     Post   => Is_Workspace (Work)
+   is
+      Q            : Dimension;
+      Unused_Rises : Boolean;
+   begin
+      for I in 1 .. Work.Num_Free loop
+         Work.Core.Price (Work.Free (I)) := 0.0;
+      end loop;
+      Choose_Column (Work.Core, Bland, Slack, Q, Unused_Rises);
+      Is_Done := Q = 0;
+      if not Is_Done then
+         Join (Work, Q);
+      end if;
+   end Free_Best_Column;
+
+   --  Ends a step at the bound Stop of column K or of the variable of row R:
+   --  this column is not free any more, or a free one takes the place of the
+   --  row. Is_Stuck if no free column has a pivot for that. Is_Fresh if all
+   --  was computed anew.
+   procedure End_Step
+     (Model    : Quadratic_Problem;
+      Work     : in out Workspace;
+      R, K     : Dimension;
+      Stop     : Number;
+      Noise    : in out Slack_Size;
+      Is_Fresh : in out Boolean;
+      Is_Stuck : out Boolean)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, Work) and then Is_Workspace (Work)
+       and then R <= Work.Num_Rows and then K <= Work.Num_Vars,
+     Post   => Is_Workspace (Work)
+   is
+      Q : Dimension;
+   begin
+      Is_Stuck := False;
+      if K /= 0 then
+         Stop_Column (Work.Core, K, Stop);
+         Drop (Work, K);
+      elsif R /= 0 then
+         Choose_Partner (Work, R, Q);
+         if Q = 0 then
+            Is_Stuck := True;
+            return;
+         end if;
+         Swap (Work.Core, R, Q, Stop);
+         Exchange_Hessian (Work, R, Q);
+         Drop (Work, Q);
+         if Work.Core.Pivots >= Refresh_Interval then
+            Keep_Values (Work.Core);
+            Refactor (Model.Linear, Work.Core);
+            Set_Bounds (Model.Linear, Work.Core);
+            Set_Values (Work.Core);
+            Load (Model, Work, Noise);
+            Is_Fresh := True;
+         end if;
+      end if;
+   end End_Step;
 
    --  Goes to a feasible point with the simplex method, and from there to the
    --  lowest point that the free variables can reach, again and again: a
@@ -728,8 +798,8 @@ is
       Is_Done    : Boolean;
       Is_Flat    : Boolean;
       Is_Outside : Boolean;
-      Rises      : Boolean;
-      Q, R, K    : Dimension;
+      Is_Stuck   : Boolean;
+      R, K       : Dimension;
       Reach      : Number;
       Stop, Step : Number;
    begin
@@ -749,16 +819,8 @@ is
          Here := Long_Float'Max (Slack, Noise);
          Is_Done := False;
          if Full_Steps = Enough or else Is_Settled (Work, Here) then
-            for I in 1 .. Work.Num_Free loop
-               Work.Core.Price (Work.Free (I)) := 0.0;
-            end loop;
             Full_Steps := 0;
-            Choose_Column (Work.Core, Idle > Patience, Here, Q, Rises);
-            if Q = 0 then
-               Is_Done := True;
-            else
-               Join (Work, Q);
-            end if;
+            Free_Best_Column (Work, Idle > Patience, Here, Is_Done);
          end if;
 
          if Is_Done and then Is_Fresh then
@@ -802,26 +864,10 @@ is
               (if Step > 1.0E-12 then 0
                else Natural'Min (Idle, Patience) + 1);
             Take_Step (Work, Step);
-            if K /= 0 then
-               Stop_Column (Work.Core, K, Stop);
-               Drop (Work, K);
-            elsif R /= 0 then
-               Choose_Partner (Work, R, Q);
-               if Q = 0 then
-                  Ending := Failed;
-                  return;
-               end if;
-               Swap (Work.Core, R, Q, Stop);
-               Exchange_Hessian (Work, R, Q);
-               Drop (Work, Q);
-               if Work.Core.Pivots >= Refresh_Interval then
-                  Keep_Values (Work.Core);
-                  Refactor (Model.Linear, Work.Core);
-                  Set_Bounds (Model.Linear, Work.Core);
-                  Set_Values (Work.Core);
-                  Load (Model, Work, Noise);
-                  Is_Fresh := True;
-               end if;
+            End_Step (Model, Work, R, K, Stop, Noise, Is_Fresh, Is_Stuck);
+            if Is_Stuck then
+               Ending := Failed;
+               return;
             end if;
          end if;
       end loop;
@@ -845,10 +891,10 @@ is
      Post   => Result.Iterations <= Max_Iterations
        and then Is_Proved (Model, Result, Slack)
    is
-      Is_Bent : Boolean;
-      Noise   : Slack_Size;
-      Ending  : Outcome;
-      Count   : Natural := 0;
+      Is_Bent      : Boolean;
+      Unused_Noise : Slack_Size;
+      Ending       : Outcome;
+      Count        : Natural := 0;
    begin
       Find_Bend
         (Model.Q, Work.Core.Col_Scale, Work.L, Work.Free, Work.Part,
@@ -874,7 +920,7 @@ is
          Clear (Result, Numerical_Difficulties, Count);
          case Ending is
             when Optimal =>
-               Set_Slopes (Model, Work, Noise);
+               Set_Slopes (Model, Work, Unused_Noise);
                Result.X := Work.X;
                Get_Multipliers
                  (Model.Linear, Work.Core, 1.0 / Work.Core.Cost_Scale,

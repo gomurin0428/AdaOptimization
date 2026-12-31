@@ -1,0 +1,15 @@
+--  A C program that uses the C API as the callers of the shared library do.
+with "optimization_c.gpr";
+
+project Optimization_C_Tests is
+   for Languages use ("C");
+   for Source_Dirs use ("tests/c", "src/c_api");
+   for Object_Dir use "build/c-test-obj";
+   for Exec_Dir use "build/bin";
+   for Main use ("test_c_api.c");
+
+   package Compiler is
+      for Default_Switches ("C") use
+        ("-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-O2");
+   end Compiler;
+end Optimization_C_Tests;

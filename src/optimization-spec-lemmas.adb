@@ -4,9 +4,9 @@ pragma Assertion_Policy (Ghost => Ignore);
 package body Optimization.Spec.Lemmas
   with SPARK_Mode
 is
-   ------------------------
+   -----------------------
    -- Products of reals --
-   ------------------------
+   -----------------------
 
    procedure Lemma_Times_Monotonic (A, B, Factor : Real) is null;
 
@@ -75,9 +75,9 @@ is
       end if;
    end Lemma_Bound_Term_Lipschitz;
 
-   ---------------------------
+   --------------------------
    -- Exchange of the sums --
-   ---------------------------
+   --------------------------
 
    --  Over rows 1 .. Rows, the products of columns 1 .. Last of A with Y,
    --  each times the element of X for its column
@@ -400,20 +400,25 @@ is
       end loop;
    end Lemma_Row_Along;
 
-   procedure Theorem_Unbounded
-     (Model  : Dense_Problem;
-      X, Ray : Vector;
-      Slack  : Tolerances;
-      Step   : Real)
+   --  A step along a ray that Stays_Inside
+   procedure Lemma_Step_Inside
+     (Model               : Dense_Problem;
+      X, Ray              : Vector;
+      Primal, Drift, Step : Real)
+   with
+     Global => null,
+     Pre    => X'First = 1 and then X'Last = Model.Num_Vars
+       and then Ray'First = 1 and then Ray'Last = Model.Num_Vars
+       and then Is_Feasible (Model, Exact (X), Primal)
+       and then Stays_Inside (Model, Ray, Drift)
+       and then Step >= 0.0,
+     Post   => Is_Near_Feasible
+       (Model, Along (Exact (X), Exact (Ray), Step), Primal, Step * Drift)
    is
       From   : constant Real_Vector := Exact (X);
       Dir    : constant Real_Vector := Exact (Ray);
-      Rate   : constant Real := Descent (Model, Ray);
       Change : Real;
    begin
-      Lemma_Dot_Along (Min_Cost (Model), From, Dir, Step);
-      Lemma_Distributes
-        (0.0, Dot (Min_Cost (Model), Dir, Model.Num_Vars), Step);
       for J in 1 .. Model.Num_Vars loop
          if Ray (J) >= 0.0 then
             Lemma_Times_Monotonic (0.0, Dir (J), Step);
@@ -424,30 +429,25 @@ is
          pragma Loop_Invariant
            (for all K in 1 .. J =>
               Within (Along (From, Dir, Step) (K),
-                      Model.Lower (K), Model.Upper (K), Exact (Slack.Primal)));
+                      Model.Lower (K), Model.Upper (K), Primal));
       end loop;
+      Lemma_Distributes (0.0, Drift, Step);
       for I in 1 .. Model.Num_Rows loop
          Change := Row_Product (Model.A, I, Dir, Model.Num_Vars);
          Lemma_Row_Along (Model.A, I, From, Dir, Step);
-         Lemma_Associates (Exact (Slack.Dual), Step, Rate);
-         Lemma_Associates (Step, Exact (Slack.Dual), Rate);
          if Has_Lower (Model.Row_Min (I)) then
-            Lemma_Times_Monotonic
-              (0.0 - Exact (Slack.Dual) * Rate, Change, Step);
-            Lemma_Distributes (0.0, Exact (Slack.Dual) * Rate, Step);
-            pragma Assert
-              (Step * Change >= 0.0 - Exact (Slack.Dual) * (Step * Rate));
+            Lemma_Times_Monotonic (0.0 - Drift, Change, Step);
+            pragma Assert (Step * Change >= 0.0 - Step * Drift);
             pragma Assert
               (Row_Product (Model.A, I, From, Model.Num_Vars)
-                 >= Lower_Limit (Model.Row_Min (I), Exact (Slack.Primal)));
+                 >= Lower_Limit (Model.Row_Min (I), Primal));
          end if;
          if Has_Upper (Model.Row_Max (I)) then
-            Lemma_Times_Monotonic (Change, Exact (Slack.Dual) * Rate, Step);
-            pragma Assert
-              (Step * Change <= Exact (Slack.Dual) * (Step * Rate));
+            Lemma_Times_Monotonic (Change, Drift, Step);
+            pragma Assert (Step * Change <= Step * Drift);
             pragma Assert
               (Row_Product (Model.A, I, From, Model.Num_Vars)
-                 <= Upper_Limit (Model.Row_Max (I), Exact (Slack.Primal)));
+                 <= Upper_Limit (Model.Row_Max (I), Primal));
          end if;
          pragma Assert
            (Row_Product
@@ -459,15 +459,35 @@ is
               (if Has_Lower (Model.Row_Min (K))
                then Row_Product
                       (Model.A, K, Along (From, Dir, Step), Model.Num_Vars)
-                    >= Lower_Limit (Model.Row_Min (K), Exact (Slack.Primal))
-                         - Exact (Slack.Dual) * (Step * Rate))
+                    >= Lower_Limit (Model.Row_Min (K), Primal)
+                         - Step * Drift)
               and then
               (if Has_Upper (Model.Row_Max (K))
                then Row_Product
                       (Model.A, K, Along (From, Dir, Step), Model.Num_Vars)
-                    <= Upper_Limit (Model.Row_Max (K), Exact (Slack.Primal))
-                         + Exact (Slack.Dual) * (Step * Rate)));
+                    <= Upper_Limit (Model.Row_Max (K), Primal)
+                         + Step * Drift));
       end loop;
+   end Lemma_Step_Inside;
+
+   procedure Theorem_Unbounded
+     (Model  : Dense_Problem;
+      X, Ray : Vector;
+      Slack  : Tolerances;
+      Step   : Real)
+   is
+      Rate : constant Real := Descent (Model, Ray);
+   begin
+      Lemma_Dot_Along (Min_Cost (Model), Exact (X), Exact (Ray), Step);
+      Lemma_Distributes
+        (0.0, Dot (Min_Cost (Model), Exact (Ray), Model.Num_Vars), Step);
+      Lemma_Step_Inside
+        (Model, X, Ray, Exact (Slack.Primal), Exact (Slack.Dual) * Rate,
+         Step);
+      Lemma_Associates (Step, Exact (Slack.Dual), Rate);
+      pragma Assert
+        (Step * (Exact (Slack.Dual) * Rate)
+           = Exact (Slack.Dual) * (Step * Rate));
    end Theorem_Unbounded;
 
    ------------------------
@@ -615,5 +635,174 @@ is
         (Model.Linear, G, Oriented (Minimize, Answer.Row_Dual), Other,
          Exact (Slack.Dual));
    end Theorem_QP_Optimal;
+
+   --------------------------
+   -- Theorem_QP_Unbounded --
+   --------------------------
+
+   procedure Lemma_Bilinear_Along
+     (Q : Matrix; X, Ray, W : Real_Vector; Step : Real)
+   with
+     Global => null,
+     Pre    => Q'First (1) = 1 and then Q'First (2) = 1
+       and then Q'Last (1) = X'Last and then Q'Last (2) = X'Last
+       and then X'First = 1 and then Ray'First = 1 and then W'First = 1
+       and then Ray'Last = X'Last and then W'Last = X'Last
+       and then X'Last in Dimension,
+     Post   =>
+       Bilinear (Q, Along (X, Ray, Step), W, X'Last)
+         = Bilinear (Q, X, W, X'Last) + Step * Bilinear (Q, Ray, W, X'Last)
+       and then
+       Bilinear (Q, W, Along (X, Ray, Step), X'Last)
+         = Bilinear (Q, W, X, X'Last) + Step * Bilinear (Q, W, Ray, X'Last)
+   is
+      P    : constant Real_Vector := Along (X, Ray, Step);
+      R, S : Real;
+   begin
+      for I in X'Range loop
+         R := Row_Product (Q, I, W, W'Last);
+         Lemma_Distributes (X (I), Step * Ray (I), R);
+         Lemma_Associates (Step, Ray (I), R);
+         Lemma_Distributes (Bilinear (Q, Ray, W, I - 1), Ray (I) * R, Step);
+         pragma Assert (P (I) * R = X (I) * R + Step * (Ray (I) * R));
+         pragma Assert
+           (Step * Bilinear (Q, Ray, W, I)
+              = Step * Bilinear (Q, Ray, W, I - 1) + Step * (Ray (I) * R));
+         pragma Loop_Invariant
+           (Bilinear (Q, P, W, I)
+              = Bilinear (Q, X, W, I) + Step * Bilinear (Q, Ray, W, I));
+      end loop;
+      for I in X'Range loop
+         R := Row_Product (Q, I, X, X'Last);
+         S := Row_Product (Q, I, Ray, Ray'Last);
+         Lemma_Row_Along (Q, I, X, Ray, Step);
+         pragma Assert (Row_Product (Q, I, P, P'Last) = R + Step * S);
+         Lemma_Distributes (R, Step * S, W (I));
+         Lemma_Associates (Step, W (I), S);
+         Lemma_Associates (W (I), Step, S);
+         Lemma_Distributes (Bilinear (Q, W, Ray, I - 1), W (I) * S, Step);
+         pragma Assert
+           (W (I) * Row_Product (Q, I, P, P'Last)
+              = W (I) * R + Step * (W (I) * S));
+         pragma Assert
+           (Bilinear (Q, W, Ray, I)
+              = Bilinear (Q, W, Ray, I - 1) + W (I) * S);
+         pragma Assert
+           (Step * Bilinear (Q, W, Ray, I)
+              = Step * Bilinear (Q, W, Ray, I - 1) + Step * (W (I) * S));
+         pragma Loop_Invariant
+           (Bilinear (Q, W, P, I)
+              = Bilinear (Q, W, X, I) + Step * Bilinear (Q, W, Ray, I));
+      end loop;
+   end Lemma_Bilinear_Along;
+
+   --  The slope of the objective at X along Dir
+   procedure Lemma_Slope
+     (Model : Quadratic_Problem; X, Dir : Real_Vector)
+   with
+     Global => null,
+     Pre    => X'First = 1 and then X'Last = Model.Num_Vars
+       and then Dir'First = 1 and then Dir'Last = Model.Num_Vars,
+     Post   => Dot (Gradient (Model, X), Dir, Model.Num_Vars)
+       = Dot (Oriented (Minimize, Model.Linear.Cost), Dir, Model.Num_Vars)
+           + Bilinear (Model.Q, Dir, X, Model.Num_Vars)
+   is
+      G : constant Real_Vector := Gradient (Model, X);
+      C : constant Real_Vector := Oriented (Minimize, Model.Linear.Cost);
+   begin
+      for J in 1 .. Model.Num_Vars loop
+         Lemma_Distributes
+           (C (J), Row_Product (Model.Q, J, X, X'Last), Dir (J));
+         pragma Assert
+           (G (J) * Dir (J)
+              = C (J) * Dir (J)
+                  + Dir (J) * Row_Product (Model.Q, J, X, X'Last));
+         pragma Loop_Invariant
+           (Dot (G, Dir, J)
+              = Dot (C, Dir, J) + Bilinear (Model.Q, Dir, X, J));
+      end loop;
+   end Lemma_Slope;
+
+   --  The objective along a line is a parabola.
+   procedure Lemma_Objective_Along
+     (Model : Quadratic_Problem; X, Dir : Real_Vector; Step : Real)
+   with
+     Global => null,
+     Pre    => X'First = 1 and then X'Last = Model.Num_Vars
+       and then Dir'First = 1 and then Dir'Last = Model.Num_Vars
+       and then Is_Symmetric (Model.Q),
+     Post   => Objective_Value (Model, Along (X, Dir, Step))
+       = Objective_Value (Model, X)
+           + Step * Dot (Gradient (Model, X), Dir, Model.Num_Vars)
+           + 0.5 * (Step * (Step * Curvature (Model, Dir)))
+   is
+      N    : constant Index := Model.Num_Vars;
+      P    : constant Real_Vector := Along (X, Dir, Step);
+      C    : constant Real_Vector := Oriented (Minimize, Model.Linear.Cost);
+      Turn : constant Real := Bilinear (Model.Q, Dir, X, N);
+      Rise : constant Real := Dot (C, Dir, N);
+   begin
+      Lemma_Bilinear_Along (Model.Q, X, Dir, P, Step);
+      Lemma_Bilinear_Along (Model.Q, X, Dir, X, Step);
+      Lemma_Bilinear_Along (Model.Q, X, Dir, Dir, Step);
+      Lemma_Bilinear_Symmetric (Model.Q, X, Dir);
+      Lemma_Distributes
+        (Turn, Step * Bilinear (Model.Q, Dir, Dir, N), Step);
+      pragma Assert
+        (Curvature (Model, P)
+           = Curvature (Model, X) + 2.0 * (Step * Turn)
+               + Step * (Step * Curvature (Model, Dir)));
+      Lemma_Dot_Along (C, X, Dir, Step);
+      pragma Assert (Dot (C, P, N) = Dot (C, X, N) + Step * Rise);
+      Lemma_Slope (Model, X, Dir);
+      Lemma_Distributes (Rise, Turn, Step);
+      pragma Assert
+        (Step * Dot (Gradient (Model, X), Dir, N)
+           = Step * Rise + Step * Turn);
+      pragma Assert
+        (Objective_Value (Model, P)
+           = 0.5 * Curvature (Model, P) + Dot (C, P, N));
+      pragma Assert
+        (Objective_Value (Model, X)
+           = 0.5 * Curvature (Model, X) + Dot (C, X, N));
+   end Lemma_Objective_Along;
+
+   procedure Theorem_QP_Unbounded
+     (Model  : Quadratic_Problem;
+      X, Ray : Vector;
+      Slack  : Tolerances;
+      Step   : Real)
+   is
+      Rate  : constant Real := Descent (Model, X, Ray);
+      Share : constant Real := Exact (Slack.Dual);
+      Fall  : constant Real := Step * Rate;
+      Bend  : constant Real := Curvature (Model, Exact (Ray));
+   begin
+      Lemma_Objective_Along (Model, Exact (X), Exact (Ray), Step);
+      Lemma_Distributes
+        (0.0,
+         Dot (Gradient (Model, Exact (X)), Exact (Ray), Model.Num_Vars),
+         Step);
+      pragma Assert
+        (Step * Dot (Gradient (Model, Exact (X)), Exact (Ray),
+                     Model.Num_Vars)
+           = 0.0 - Fall);
+
+      --  Step * (Step * Bend) <= Share * Fall * Fall
+      Lemma_Times_Monotonic (Bend, Share * Rate * Rate, Step);
+      Lemma_Times_Monotonic
+        (Step * Bend, Step * (Share * Rate * Rate), Step);
+      Lemma_Associates (Step, Share * Rate, Rate);
+      Lemma_Associates (Step, Share * Rate, Fall);
+      Lemma_Associates (Share, Rate, Step);
+      Lemma_Associates (Step, Share, Rate);
+      pragma Assert (Step * (Share * Rate * Rate) = Share * Rate * Fall);
+      pragma Assert (Step * (Share * Rate * Fall) = Share * Fall * Fall);
+      pragma Assert (Step * (Step * Bend) <= Share * Fall * Fall);
+
+      Lemma_Step_Inside
+        (Model.Linear, X, Ray, Exact (Slack.Primal), Share * Rate, Step);
+      pragma Assert (Step * (Share * Rate) = Share * Fall);
+   end Theorem_QP_Unbounded;
 
 end Optimization.Spec.Lemmas;

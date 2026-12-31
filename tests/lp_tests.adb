@@ -1,6 +1,7 @@
 pragma Ada_2022;
 
 with Optimization.LP;
+with Optimization.Sparse;
 with Optimization.Types;
 with Sample_Problems;
 with Test_Support;
@@ -62,6 +63,82 @@ package body LP_Tests is
              and then abs Result.X (3) <= 1.0E-9,
              "the example of the README");
    end Test_Example;
+
+   --  Matrices by their entries
+   procedure Test_Sparse is
+      --  The matrix of the example above
+      Example : constant Sparse_Matrix :=
+        (Num_Rows    => 2,
+         Num_Cols    => 3,
+         Num_Entries => 5,
+         Col_End     => [0, 2, 3, 5],
+         Row         => [1, 2, 1, 1, 2],
+         Value       => [1.0, 2.0, 1.0, 2.0, 3.0]);
+      Wrong   : Sparse_Matrix := Example;
+      A       : Matrix (1 .. 2, 1 .. 3);
+      Empty   : Sparse_Matrix (0, 0, 0);
+      Nothing : Matrix (1 .. 0, 1 .. 0);
+
+      --  A matrix with this share of entries, there and back again
+      procedure Check_Round_Trip (Rows, Cols : Index; Percent : Natural) is
+         From, To : Matrix (1 .. Rows, 1 .. Cols) :=
+           [others => [others => 0.0]];
+         Last     : Entry_Count := 0;
+      begin
+         for J in 1 .. Cols loop
+            for I in 1 .. Rows loop
+               if Chance (Percent) then
+                  From (I, J) := Coeff_Float (Int (1, 9));
+                  Last := Last + 1;
+               end if;
+            end loop;
+         end loop;
+         declare
+            S : Sparse_Matrix (Rows, Cols, Last);
+            K : Entry_Count := 0;
+         begin
+            for J in 1 .. Cols loop
+               for I in 1 .. Rows loop
+                  if From (I, J) /= 0.0 then
+                     K := K + 1;
+                     S.Row (K) := I;
+                     S.Value (K) := From (I, J);
+                  end if;
+               end loop;
+               S.Col_End (J) := K;
+            end loop;
+            Check (Is_Well_Formed (S), "a sparse matrix that is wrong");
+            To := [others => [others => 7.0]];
+            Sparse.Unpack (S, To);
+            Check (To = From, "a sparse matrix that becomes another one");
+         end;
+      end Check_Round_Trip;
+   begin
+      Check (Is_Well_Formed (Example) and then Is_Well_Formed (Empty),
+             "a sparse matrix that is right");
+      Sparse.Unpack (Example, A);
+      Check (A = [[1.0, 1.0, 2.0], [2.0, 0.0, 3.0]],
+             "the sparse matrix of the example");
+      Sparse.Unpack (Empty, Nothing);
+
+      Wrong.Row (2) := 3;
+      Check (not Is_Well_Formed (Wrong), "a row that does not exist");
+      Wrong.Row (1 .. 2) := [2, 1];
+      Check (not Is_Well_Formed (Wrong), "rows that do not increase");
+      Wrong.Row (1 .. 2) := [1, 1];
+      Check (not Is_Well_Formed (Wrong), "an entry that is there twice");
+      Wrong := Example;
+      Wrong.Col_End := [0, 3, 2, 5];
+      Check (not Is_Well_Formed (Wrong), "columns that overlap");
+      Wrong.Col_End := [0, 2, 3, 4];
+      Check (not Is_Well_Formed (Wrong), "an entry without a column");
+      Wrong.Col_End := [1, 2, 3, 5];
+      Check (not Is_Well_Formed (Wrong), "a first entry without a column");
+
+      for Number in 1 .. 40 loop
+         Check_Round_Trip (Int (1, 8), Int (1, 8), Int (0, 100));
+      end loop;
+   end Test_Sparse;
 
    procedure Test_Known is
       Model : Dense_Problem (4, 3);
@@ -237,6 +314,7 @@ package body LP_Tests is
    begin
       Seed (2);
       Test_Example;
+      Test_Sparse;
       Test_Known;
       Test_Klee_Minty;
       Test_Shapes;

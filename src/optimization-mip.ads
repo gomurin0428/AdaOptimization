@@ -102,9 +102,9 @@ is
      Global => null,
      Pre    => Result.Num_Vars = Model.Num_Vars;
 
-   ---------------
+   --------------
    -- Knapsack --
-   ---------------
+   --------------
 
    --  Which items to take for the most value within Capacity: variable J is
    --  how many of item J, from 0 to Copies (J).
@@ -120,9 +120,9 @@ is
        and then Weight'First = 1 and then Weight'Last = Model.Num_Vars
        and then Copies'First = 1 and then Copies'Last = Model.Num_Vars;
 
-   ---------------------
+   --------------------
    -- Lot assignment --
-   ---------------------
+   --------------------
 
    --  Each lot goes to one line; a line takes lots up to its capacity.
    --  Variable Choice (Num_Lines, Lot, Line) is 1 if Lot goes to Line.
@@ -151,9 +151,9 @@ is
        and then Model.Num_Vars = Cost'Last (1) * Cost'Last (2)
        and then Model.Num_Rows = Cost'Last (1) + Cost'Last (2);
 
-   --------------------
+   -------------------
    -- Cutting stock --
-   --------------------
+   -------------------
 
    --  Pieces of several lengths are cut from stock of one length. A pattern
    --  says how many of each piece to cut from one stock length; the model

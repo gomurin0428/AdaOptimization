@@ -44,9 +44,9 @@ is
      Post   => Spec.Flow.Is_Assignment (Answer.Col_Of, Answer.Num_Cols)
        and then Spec.Flow.Proves_Least (Cost, Answer);
 
-   --------------------
+   -------------------
    -- Network flows --
-   --------------------
+   -------------------
 
    --  Memory for Solve and Verify
    type Flow_Workspace (Num_Nodes, Num_Arcs : Dimension) is private;
@@ -109,9 +109,9 @@ is
                Spec.Flow.Proves_No_Flow (Net, Answer.Cut),
              when others              => False));
 
-   ---------------------
+   --------------------
    -- Transportation --
-   ---------------------
+   --------------------
 
    --  Goods go from sources, each with a supply of them, to destinations,
    --  each with a demand, at a cost per unit for each pair. In the network

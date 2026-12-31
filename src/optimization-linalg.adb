@@ -28,6 +28,17 @@ is
       return -Value;
    end Signed;
 
+   function Magnitude (X : Finite_Float) return Radius is
+   begin
+      if X >= 0.0 then
+         pragma Assert (Exact (X) >= 0.0);
+         return X;
+      end if;
+      pragma Assert (Exact (X) <= 0.0);
+      pragma Assert (Exact (-X) = 0.0 - Exact (X));
+      return -X;
+   end Magnitude;
+
    --  How far a rounded result can be from the exact one
    function Error (Computed : Long_Float) return Real is
      (Exact (Unit) * abs Exact (Computed) + Exact (Tiny))

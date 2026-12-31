@@ -33,7 +33,7 @@ is
 
    subtype Radius is Long_Float range 0.0 .. Finite_Float'Last;
 
-   function Magnitude (X : Finite_Float) return Radius is (abs X)
+   function Magnitude (X : Finite_Float) return Radius
    with
      Global => null,
      Post   => Spec.Exact (Magnitude'Result) = abs Spec.Exact (X);

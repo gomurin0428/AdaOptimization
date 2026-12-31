@@ -141,9 +141,9 @@ is
      Global => null,
      Pre    => Same_Shape (Cost, Answer);
 
-   --------------------
+   -------------------
    -- Network flows --
-   --------------------
+   -------------------
 
    --  What leaves node V along the arcs 1 .. Last, less what arrives
    function Net_Flow

@@ -73,9 +73,9 @@ is
       Result.Ray := [others => 0.0];
    end Clear;
 
-   ------------------------
+   -----------------------
    -- The pool of nodes --
-   ------------------------
+   -----------------------
 
    --  Node K is the box of the problem at hand, but with Low .. High for
    --  variable J.
@@ -166,9 +166,9 @@ is
            else Model.Linear.Cost (J) = 0.0))
    with Global => null;
 
-   ------------------------
+   -----------------------
    -- Points and bounds --
-   ------------------------
+   -----------------------
 
    --  A point no better than Bound does not improve on Best by more than half
    --  of what Verify_Gap accepts. So the gap at the end, where Best may be
@@ -356,9 +356,9 @@ is
       State.Open := State.Open + 2;
    end Branch;
 
-   ------------
+   -----------
    -- Solve --
-   ------------
+   -----------
 
    --  Uses the answer to the linear program of the node at hand, for which
    --  Floor was known to be a bound.

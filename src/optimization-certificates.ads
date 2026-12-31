@@ -124,9 +124,9 @@ is
         then Spec.Oriented (Sense, Objective) - Spec.Oriented (Sense, Bound)
                <= Spec.Relative (Slack, Objective));
 
-   -------------------------
+   ------------------------
    -- Quadratic programs --
-   -------------------------
+   ------------------------
 
    function Objective_Of (Model : Quadratic_Problem; X : Vector)
       return Finite_Float
@@ -187,9 +187,9 @@ is
        (if Verify_Nonconvex'Result
         then Spec.Proves_Nonconvex (Model, Ray));
 
-   ---------------------------
+   --------------------------
    -- Completing an answer --
-   ---------------------------
+   --------------------------
 
    --  From Answer.X and Answer.Row_Dual, sets Objective, Dual_Bound and
    --  Status: Optimal_Verified if the answer passes Verify_LP_Optimal (or
@@ -224,9 +224,9 @@ is
         else Answer.Status = Numerical_Difficulties)
        and then Answer.Iterations = Answer.Iterations'Old;
 
-   ------------------
+   -----------------
    -- Dual bounds --
-   ------------------
+   -----------------
 
    --  The best bound on the objective that Row_Dual proves, a
    --  value that Verify_LP_Optimal accepts as the Dual_Bound of the same

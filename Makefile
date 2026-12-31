@@ -1,0 +1,123 @@
+GPRBUILD ?= gprbuild
+PYTHON ?= python3
+DOTNET ?= dotnet
+ADAMUTANT ?= adamutant
+
+# How many random problems of each kind "make diff-test" compares with HiGHS,
+# and with how many processes
+DIFF_COUNT ?= 200
+DIFF_JOBS ?= 4
+DIFF_SEED ?= 1
+
+MUTATION_BASE ?= origin/main
+# A directory for GNATprove's proof cache (--memcached-server=file:...):
+# results of unchanged proof goals are taken from it instead of the provers.
+# Empty means no cache.
+PROOF_CACHE ?=
+# The provers' steps limit (--steps; 0 for none). A goal stops at the same
+# point under any load; the time limit in proof.gpr is only for goals that
+# need much time for few steps.
+PROOF_STEPS ?= 1000000
+# The report: "statistics" adds each check's provers, time and steps, which
+# tests/proof_steps.py sums up.
+PROOF_REPORT ?= all
+PROOF_JOBS ?= 4
+# Source files to prove alone (gnatprove -u); the whole project when empty.
+PROOF_UNITS ?=
+
+TEST_GROUPS = certificates flow lp mip qp
+
+.PHONY: all build c-api example test test-build $(TEST_GROUPS:%=test-%) \
+	c-test csharp-test diff-test check footprint prove mutation \
+	mutation-diff clean
+
+all: build
+
+build:
+	$(GPRBUILD) -p -P optimization.gpr
+
+# The shared library with the C API, in build/c-lib
+c-api:
+	$(GPRBUILD) -p -P optimization_c.gpr
+
+example:
+	$(GPRBUILD) -p -P optimization_examples.gpr
+	./build/bin/vision_head_assignment
+	./build/bin/cutting_stock_1d
+	./build/bin/actuator_mpc_step
+
+# With every contract checked at run time. "make -j5 test" runs the groups at
+# the same time.
+test: $(TEST_GROUPS:%=test-%)
+
+test-build:
+	$(GPRBUILD) -p -P optimization_tests.gpr
+
+$(TEST_GROUPS:%=test-%): test-%: test-build
+	./build/bin/test_suite $*
+
+c-test: c-api
+	$(GPRBUILD) -p -P optimization_c_tests.gpr
+	LD_LIBRARY_PATH=build/c-lib DYLD_LIBRARY_PATH=build/c-lib ./build/bin/test_c_api
+
+csharp-test: c-api
+	LD_LIBRARY_PATH=$(CURDIR)/build/c-lib DYLD_LIBRARY_PATH=$(CURDIR)/build/c-lib \
+	$(DOTNET) run --project tests/csharp/test_csharp.csproj -c Release
+
+# Random problems, solved here through the C API and by HiGHS. Needs the
+# Python packages in tests/differential/requirements.txt.
+diff-test: c-api
+	$(PYTHON) tests/differential/run_highs_oracle.py \
+		--count $(DIFF_COUNT) --seed $(DIFF_SEED) --jobs $(DIFF_JOBS)
+
+# The second build is Ada 2012, as a caller's project is by default: the
+# compiler then reads the library's specs, and with -cargs its bodies, in
+# that mode, so a unit that uses Ada 2022 has to say so itself.
+check: footprint
+	$(PYTHON) tests/check_sources.py
+	$(GPRBUILD) -p -P optimization.gpr -XADAOPT_CONTRACT_CHECKS=all \
+		--subdirs=ada2012 -cargs:Ada -gnatwe -gnat2012
+	$(GPRBUILD) -p -P optimization_c.gpr -cargs:Ada -gnatwe
+	$(GPRBUILD) -p -P optimization_tests.gpr -cargs:Ada -gnatwe
+	$(GPRBUILD) -p -P optimization_examples.gpr -cargs:Ada -gnatwe
+
+# Under the restrictions of tests/embedded.adc: no heap, no secondary stack,
+# no recursion and more; then the stack frames and external symbols.
+footprint:
+	$(GPRBUILD) -p -P optimization.gpr --subdirs=embedded \
+		-cargs:Ada -gnatwe -fcallgraph-info=su \
+		-gnatec=$(CURDIR)/tests/embedded.adc
+	$(PYTHON) tests/check_footprint.py build/obj/embedded
+
+# With PROOF_UNITS, GNATprove's exit status would also count the unproved
+# checks an earlier run left for other units, so their results go first.
+prove:
+	@command -v gnatprove >/dev/null 2>&1 || { echo "gnatprove is required"; exit 127; }
+	$(if $(PROOF_UNITS),@rm -f build/proof-obj/gnatprove/*.spark)
+	@gnatprove -P proof.gpr --mode=all --level=2 --proof=progressive --report=$(PROOF_REPORT) \
+		--steps=$(PROOF_STEPS) --checks-as-errors=on --prover=cvc5,z3,altergo -j$(PROOF_JOBS) \
+		$(if $(PROOF_CACHE),--memcached-server=file:$(abspath $(PROOF_CACHE))) \
+		$(if $(PROOF_UNITS),-u $(PROOF_UNITS)) \
+		> gnatprove.out 2>&1; result=$$?; \
+		cat gnatprove.out; exit $$result
+
+# With PROOF_CACHE, the whole project is proved into the cache first, so that
+# the proof of each mutant (tests/mutant_prove.py) proves only the goals the
+# mutant changes. The undetected mutants are listed, not failed: a person
+# judges them.
+mutation:
+	$(if $(PROOF_CACHE),$(MAKE) prove PROOF_CACHE=$(PROOF_CACHE))
+	units=$$($(PYTHON) tests/mutation_units.py --all) && \
+	ADAOPT_MUTATION_UNITS="$$units" ADAMUTANT=$(ADAMUTANT) \
+	PROOF_CACHE=$(if $(PROOF_CACHE),$(abspath $(PROOF_CACHE))) sh tests/adamutant_run.sh
+	$(PYTHON) tests/mutation_survivors.py
+
+mutation-diff:
+	$(if $(PROOF_CACHE),$(MAKE) prove PROOF_CACHE=$(PROOF_CACHE))
+	units=$$($(PYTHON) tests/mutation_units.py --since $(MUTATION_BASE)) && \
+	ADAOPT_MUTATION_UNITS="$$units" ADAMUTANT=$(ADAMUTANT) \
+	PROOF_CACHE=$(if $(PROOF_CACHE),$(abspath $(PROOF_CACHE))) sh tests/adamutant_run.sh --since $(MUTATION_BASE)
+	$(PYTHON) tests/mutation_survivors.py
+
+clean:
+	rm -rf build

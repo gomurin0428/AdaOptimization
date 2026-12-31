@@ -17,9 +17,9 @@ is
    function Size (Value : Finite_Float) return Finite_Float is
      (Long_Float'Max (1.0, abs Value));
 
-   ------------------
+   -----------------
    -- Comparisons --
-   ------------------
+   -----------------
 
    --  Every value that E encloses is Within Slack of the bounds.
    function Surely_Within
@@ -158,9 +158,9 @@ is
       return True;
    end Verify_Feasible;
 
-   ------------------
+   -----------------
    -- Dual bounds --
-   ------------------
+   -----------------
 
    function Larger (A, B : Radius) return Radius is
      (if A >= B then A else B)
@@ -310,9 +310,9 @@ is
       end loop;
    end Add_Rows;
 
-   ----------------------
+   ---------------------
    -- Linear programs --
-   ----------------------
+   ---------------------
 
    function LP_Reduced_Cost
      (Model : Dense_Problem; Y : Vector; J : Index) return Enclosure
@@ -392,9 +392,9 @@ is
       end loop;
    end Bound_LP;
 
-   ------------------------
+   -----------------------
    -- Verify_LP_Optimal --
-   ------------------------
+   -----------------------
 
    function Objective_Of (Model : Dense_Problem; X : Vector)
       return Finite_Float
@@ -470,9 +470,9 @@ is
       end if;
    end Get_Dual_Bound;
 
-   --------------------
+   -------------------
    -- Infeasibility --
-   --------------------
+   -------------------
 
    function Farkas_Reduced_Cost
      (Model : Dense_Problem; Y : Vector; J : Index) return Enclosure
@@ -646,9 +646,9 @@ is
       return Stays_Within (Model, Ray, Limit);
    end Verify_Unbounded;
 
-   -------------------------
+   ------------------------
    -- Quadratic programs --
-   -------------------------
+   ------------------------
 
    --  X * Q * X
    procedure Get_Curvature

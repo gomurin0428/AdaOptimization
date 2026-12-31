@@ -80,6 +80,27 @@ is
        and then (for all J in X'Range =>
                    Along'Result (J) = X (J) + Step * Ray (J));
 
+   --  P satisfies the constraints within Slack, the rows give or take Drift
+   --  more.
+   function Is_Near_Feasible
+     (Model : Dense_Problem; P : Real_Vector; Slack, Drift : Real)
+      return Boolean
+   is
+     ((for all J in 1 .. Model.Num_Vars =>
+         Within (P (J), Model.Lower (J), Model.Upper (J), Slack))
+      and then
+      (for all I in 1 .. Model.Num_Rows =>
+         (if Has_Lower (Model.Row_Min (I))
+          then Row_Product (Model.A, I, P, Model.Num_Vars)
+                 >= Lower_Limit (Model.Row_Min (I), Slack) - Drift)
+         and then
+         (if Has_Upper (Model.Row_Max (I))
+          then Row_Product (Model.A, I, P, Model.Num_Vars)
+                 <= Upper_Limit (Model.Row_Max (I), Slack) + Drift)))
+   with
+     Global => null,
+     Pre    => Is_Point (Model, P);
+
    --  Along a ray that Proves_Unbounded, a step of any size improves the
    --  objective by Step * Descent, keeps the variables within their bounds
    --  and moves the rows by at most Slack.Dual per unit of improvement.
@@ -100,24 +121,9 @@ is
          = Dot (Min_Cost (Model), Exact (X), Model.Num_Vars)
              - Step * Descent (Model, Ray)
        and then
-       (for all J in 1 .. Model.Num_Vars =>
-          Within (Along (Exact (X), Exact (Ray), Step) (J),
-                  Model.Lower (J), Model.Upper (J), Exact (Slack.Primal)))
-       and then
-       (for all I in 1 .. Model.Num_Rows =>
-          (if Has_Lower (Model.Row_Min (I))
-           then Row_Product
-                  (Model.A, I, Along (Exact (X), Exact (Ray), Step),
-                   Model.Num_Vars)
-                >= Lower_Limit (Model.Row_Min (I), Exact (Slack.Primal))
-                     - Exact (Slack.Dual) * (Step * Descent (Model, Ray)))
-          and then
-          (if Has_Upper (Model.Row_Max (I))
-           then Row_Product
-                  (Model.A, I, Along (Exact (X), Exact (Ray), Step),
-                   Model.Num_Vars)
-                <= Upper_Limit (Model.Row_Max (I), Exact (Slack.Primal))
-                     + Exact (Slack.Dual) * (Step * Descent (Model, Ray))));
+       Is_Near_Feasible
+         (Model, Along (Exact (X), Exact (Ray), Step), Exact (Slack.Primal),
+          Exact (Slack.Dual) * (Step * Descent (Model, Ray)));
 
    ------------------------
    -- Quadratic programs --
@@ -159,9 +165,39 @@ is
                     (Model.Linear, Gradient (Model, Exact (Answer.X)), Other,
                      Model.Num_Vars);
 
-   ----------------------------------------
+   --  Along a ray that Proves_Unbounded, a step with Step * Descent = Fall
+   --  lowers the objective by at least Fall - Slack.Dual / 2 * Fall ** 2,
+   --  which grows to 1 / (2 * Slack.Dual) for Fall = 1 / Slack.Dual. The
+   --  constraints hold as in Theorem_Unbounded. Q need not be positive
+   --  semidefinite.
+   procedure Theorem_QP_Unbounded
+     (Model  : Quadratic_Problem;
+      X, Ray : Vector;
+      Slack  : Tolerances;
+      Step   : Real)
+   with
+     Global => null,
+     Pre    => X'First = 1 and then X'Last = Model.Num_Vars
+       and then Ray'First = 1 and then Ray'Last = Model.Num_Vars
+       and then Is_Symmetric (Model.Q)
+       and then Proves_Unbounded (Model, X, Ray, Slack)
+       and then Step >= 0.0,
+     Post   =>
+       Objective_Value (Model, Along (Exact (X), Exact (Ray), Step))
+         <= Objective_Value (Model, Exact (X))
+              - Step * Descent (Model, X, Ray)
+              + 0.5 * (Exact (Slack.Dual)
+                         * (Step * Descent (Model, X, Ray))
+                         * (Step * Descent (Model, X, Ray)))
+       and then
+       Is_Near_Feasible
+         (Model.Linear, Along (Exact (X), Exact (Ray), Step),
+          Exact (Slack.Primal),
+          Exact (Slack.Dual) * (Step * Descent (Model, X, Ray)));
+
+   ---------------------------------------
    -- For the code that computes bounds --
-   ----------------------------------------
+   ---------------------------------------
 
    procedure Lemma_Times_Monotonic (A, B, Factor : Real)
    with

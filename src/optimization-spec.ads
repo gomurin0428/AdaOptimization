@@ -76,9 +76,9 @@ is
        and then Last <= A'Last (1) and then Last <= Y'Last,
      Subprogram_Variant => (Decreases => Last);
 
-   ---------------------------------
+   --------------------------------
    -- Problems, for minimization --
-   ---------------------------------
+   --------------------------------
 
    function Oriented
      (Sense : Objective_Sense; C : Coeff_Vector) return Real_Vector
@@ -165,9 +165,9 @@ is
      Global => null,
      Pre    => Is_Point (Model, X);
 
-   -------------------
+   -----------------
    -- Dual bounds --
-   -------------------
+   -----------------
 
    --  The least value of D * V for V in Lower .. Upper, as far as that is
    --  finite: a term that an absent bound would make infinite counts as zero.
@@ -385,9 +385,9 @@ is
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars
        and then Ray'First = 1 and then Ray'Last = Model.Num_Vars;
 
-   -------------------------
+   ------------------------
    -- Quadratic programs --
-   -------------------------
+   ------------------------
 
    --  U (1) * (row 1 of Q * V) + ... + U (Last) * (row Last of Q * V)
    function Bilinear

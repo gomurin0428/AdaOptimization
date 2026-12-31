@@ -208,9 +208,9 @@ package body Certificate_Tests is
       end loop;
    end Test_Unbounded;
 
-   ------------------
+   -----------------
    -- Small cases --
-   ------------------
+   -----------------
 
    --  Minimize X (1) + X (2) subject to X (1) + 2 X (2) >= 3: X = (0, 1.5)
    procedure Test_Limits is
