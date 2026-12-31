@@ -12,7 +12,7 @@ mutate = [
   "src/optimization-*.adb", "src/optimization-*.ads", "src/c_api/*.adb",
 ]
 exclude = ["src/optimization-spec*.adb", "src/optimization-spec*lemmas.ads"]
-build = "gprbuild -q -p -P optimization_tests.gpr"
+build = "gprbuild -q -p -P optimization_tests.gpr -XADAOPT_CONTRACT_CHECKS=proved && gprbuild -q -p -P optimization_tests.gpr"
 # GNATprove on what the mutant can change, with counterexamples and, when
 # PROOF_CACHE is set, the proof cache (see tests/mutant_prove.py). AdaMutant's
 # switches (ADAMUTANT_PROVE_SWITCHES) let it look for where the proof proves
@@ -22,11 +22,12 @@ prove = "python tests/mutant_prove.py $ADAMUTANT_PROVE_SWITCHES"
 equivalence_build = "gprbuild -q -p -c -P optimization_c.gpr -cargs -O2 -g0"
 # AdaMutant gives the tests of a mutant the time they took without a
 # mutant, times 1.5, plus timeout_ms.
-timeout_ms = 60000
+timeout_ms = 30000
 # A proof that does not finish counts the mutant as undetected, "(proof timed
-# out)" in the summary. The longest one, of Bound_QP, takes about ten minutes
-# with one prover at a time.
-prove_timeout_ms = 1800000
+# out)" in the summary. The longest ones are those of mutants that break
+# nothing, in a declaration that most subprograms rely on: each of these is
+# proved, one after the other.
+prove_timeout_ms = 3600000
 test_memory_limit_mb = 2048
 sandbox_exclude = [".git", "build", "alire", "config", "proof-cache"]
 
@@ -36,11 +37,19 @@ low = 60
 break = 0
 
 # A mutant runs through the tests that execute its place, in this order and up
-# to the first one that fails: the group of the C API is the fastest.
+# to the first one that fails. The fast ones find nearly every wrong result
+# (see optimization_tests.gpr); the others also run the contracts.
 [tests]
-c_api = "build/bin/test_suite --stop c_api"
+fast_c_api = "build/bin/test_suite_fast --stop c_api"
+fast_certificates = "build/bin/test_suite_fast --stop certificates"
+fast_flow = "build/bin/test_suite_fast --stop flow"
+fast_mip = "build/bin/test_suite_fast --stop mip"
+fast_lp = "build/bin/test_suite_fast --stop lp"
+fast_qp = "build/bin/test_suite_fast --stop qp"
+contracts = "build/bin/test_suite --stop contracts"
 certificates = "build/bin/test_suite --stop certificates"
 flow = "build/bin/test_suite --stop flow"
 lp = "build/bin/test_suite --stop lp"
 mip = "build/bin/test_suite --stop mip"
 qp = "build/bin/test_suite --stop qp"
+c_api = "build/bin/test_suite --stop c_api"

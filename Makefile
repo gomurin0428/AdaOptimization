@@ -26,8 +26,8 @@ PROOF_UNITS ?=
 TEST_GROUPS = contracts certificates flow lp mip qp c_api
 
 .PHONY: all build c-api example test test-build $(TEST_GROUPS:%=test-%) \
-	test-fast c-test csharp-test diff-test check footprint prove mutation \
-	mutation-diff clean
+	test-fast c-test csharp-test diff-test check footprint prove prove-singly \
+	mutation mutation-diff clean
 
 all: build
 
@@ -110,19 +110,25 @@ prove:
 		> gnatprove.out 2>&1; result=$$?; \
 		cat gnatprove.out; exit $$result
 
-# With PROOF_CACHE, the whole project is proved into the cache first, so that
-# the proof of each mutant (tests/mutant_prove.py) proves only the goals the
-# mutant changes. The undetected mutants are listed, not failed: a person
-# judges them.
+# Each subprogram alone, with its steps limit in tests/proof_limits.txt, as the
+# proof of a mutant does it.
+prove-singly:
+	PROOF_CACHE=$(PROOF_CACHE) $(PYTHON) tests/prove_singly.py \
+		--jobs $(PROOF_JOBS) $(PROOF_UNITS)
+
+# With PROOF_CACHE, the whole project is proved into the cache first, in both
+# ways, so that the proof of each mutant (tests/mutant_prove.py) proves only
+# the goals the mutant changes. The undetected mutants are listed, not failed:
+# a person judges them.
 mutation:
-	$(if $(PROOF_CACHE),$(MAKE) prove PROOF_CACHE=$(PROOF_CACHE))
+	$(if $(PROOF_CACHE),$(MAKE) prove prove-singly PROOF_CACHE=$(PROOF_CACHE))
 	units=$$($(PYTHON) tests/mutation_units.py --all) && \
 	ADAOPT_MUTATION_UNITS="$$units" ADAMUTANT=$(ADAMUTANT) \
 	PROOF_CACHE=$(if $(PROOF_CACHE),$(abspath $(PROOF_CACHE))) sh tests/adamutant_run.sh
 	$(PYTHON) tests/mutation_survivors.py
 
 mutation-diff:
-	$(if $(PROOF_CACHE),$(MAKE) prove PROOF_CACHE=$(PROOF_CACHE))
+	$(if $(PROOF_CACHE),$(MAKE) prove prove-singly PROOF_CACHE=$(PROOF_CACHE))
 	units=$$($(PYTHON) tests/mutation_units.py --since $(MUTATION_BASE)) && \
 	ADAOPT_MUTATION_UNITS="$$units" ADAMUTANT=$(ADAMUTANT) \
 	PROOF_CACHE=$(if $(PROOF_CACHE),$(abspath $(PROOF_CACHE))) sh tests/adamutant_run.sh --since $(MUTATION_BASE)

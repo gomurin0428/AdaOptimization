@@ -11,10 +11,9 @@ numbers differ a little from run to run.
 tests/proof_limits.txt has lower steps limits for the proofs of mutants
 (tests/mutant_prove.py), because a goal that a mutant breaks fails sooner at a
 lower limit. Every line is a unit, a subprogram and the lowest of LIMITS that
-leaves half of its steps to spare. A subprogram is not listed if it needs more
-steps than that, or more than LONGEST seconds in all: its mutants are proved
-with the switches of `make prove`, whose proof cache then has the goals that
-the mutant does not change.
+leaves half of its steps to spare. tests/prove_singly.py checks that they
+suffice. A subprogram that needs more steps is not listed: its mutants are
+proved with the switches of `make prove`.
 
 Usage: proof_steps.py                  the summary
        proof_steps.py --write-limits   writes tests/proof_limits.txt
@@ -31,8 +30,7 @@ from typing import NamedTuple
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "build" / "proof-obj" / "gnatprove"
 LIMITS_FILE = ROOT / "tests" / "proof_limits.txt"
-LIMITS = [10000, 20000, 50000, 100000]
-LONGEST = 100
+LIMITS = [10000, 20000, 50000, 100000, 200000, 400000]
 
 
 class Proof(NamedTuple):
@@ -88,7 +86,7 @@ def limits_of(unit: Unit) -> dict[str, int]:
     found = {}
     for subprogram, most in unit.steps.items():
         enough = [limit for limit in LIMITS if 2 * most.amount <= limit]
-        if enough and unit.spent[subprogram] <= LONGEST:
+        if enough:
             found[subprogram] = enough[0]
     return found
 

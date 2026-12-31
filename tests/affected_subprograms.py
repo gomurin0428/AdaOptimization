@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Which subprograms GNATprove has to prove again after a change in a package
-specification.
+"""Which subprograms GNATprove has to prove again after a change in a
+declaration, of a package specification or of a body.
 
 A proof sees of another subprogram its contract, and of an expression
 function its expression too, but no body. So a change in a declaration
 matters to every subprogram that names it, and to those that name a
 declaration which others see change with it: Dual_Value sums Bound_Term,
 Proves_Optimal compares with Dual_Value, and Verify_LP_Optimal promises
-Proves_Optimal. affected gives these subprograms, the nearest first, with the
-place that --limit-subp wants.
+Proves_Optimal. A subprogram without a contract counts as such a declaration:
+GNATprove proves it in its callers too. affected gives these subprograms, the
+nearest first, with the place that --limit-subp wants.
+
+The default value of a record component is another matter: it is part of the
+proof of a subprogram only if that declares an object of the type.
 
 The sources are read as this project writes them: the declarations of a
 package start in column 4, those of a package inside in column 7, and a body
@@ -24,9 +28,9 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from mutation_units import unit_file
+from mutation_units import proved_files, unit_file
 
-SOURCES = Path(__file__).resolve().parents[1] / "src"
+FILES = {path.name: path for path in proved_files()}
 SUBPROGRAM = re.compile(r"(?:overriding )?(?:procedure|function) (\w+)")
 PACKAGE = re.compile(r"package (?:body )?(\w+)")
 OTHER = re.compile(r"(?:type|subtype) (\w+)|(\w+(?:, \w+)*) :(?!=)")
@@ -44,6 +48,8 @@ class Declaration:
     first: int                 # its lines, from 1
     last: int
     subprogram: bool
+    type: bool
+    profile: str = ""          # its parameters, as they are written
     contract: bool = False
     seen: set[str] = field(default_factory=set)    # by who uses it
     hidden: set[str] = field(default_factory=set)  # in the body
@@ -71,6 +77,12 @@ def _head(lines: list[str], first: int, last: int) -> int:
                 rest = " ".join([text[token.end():], *lines[index:last]])
                 return last if rest.lstrip().startswith("(") else index
     return last
+
+
+def _profile(text: str) -> str:
+    """The parameters of the subprogram that is declared here"""
+    found = re.match(r"[^(;]*?\w+ \w+\s*\(([^)]*)\)", text)
+    return "".join(found[1].split()) if found else ""
 
 
 def declarations(path: Path) -> list[Declaration]:
@@ -115,6 +127,7 @@ def declarations(path: Path) -> list[Declaration]:
         seen = "\n".join(lines[first - 1:head])
         found.append(Declaration(
             path.name, names, first, last, bool(subprogram),
+            bool(re.match(r"(?:sub)?type\b", text)), _profile(seen),
             bool(re.search(r"\b(?:Pre|Post)\s*=>", seen)),
             set(WORD.findall(seen)),
             set(WORD.findall("\n".join(lines[head:last])))))
@@ -122,13 +135,13 @@ def declarations(path: Path) -> list[Declaration]:
     return found
 
 
-def _named(path: Path) -> set[str]:
+def _named(file: str) -> set[str]:
     """The units that the file names in its context clauses, their parents
     and its own, as file names without extension"""
-    if not path.is_file():
+    if file not in FILES:
         return set()
     found = set()
-    for name in CONTEXT.findall(path.read_text(encoding="utf-8")):
+    for name in CONTEXT.findall(FILES[file].read_text(encoding="utf-8")):
         parts = name.lower().split(".")
         found |= {"-".join(parts[:n]) for n in range(1, len(parts) + 1)}
     return found
@@ -137,26 +150,64 @@ def _named(path: Path) -> set[str]:
 def _sees(unit: str, other: str) -> bool:
     """Whether the body or the specification of a unit sees another one:
     through its own context clauses, and those of specifications after that"""
-    reached = _named(SOURCES / f"{unit}.ads") | _named(
-        SOURCES / f"{unit}.adb") | {unit}
+    reached = _named(f"{unit}.ads") | _named(f"{unit}.adb") | {unit}
     waiting = list(reached)
     while waiting:
-        for name in _named(SOURCES / f"{waiting.pop()}.ads") - reached:
+        for name in _named(f"{waiting.pop()}.ads") - reached:
             reached.add(name)
             waiting.append(name)
     return other in reached
 
 
-def affected(source: Path, line: int) -> list[tuple[str, str, str]]:
-    """The unit to prove, the place for --limit-subp and the name of each"""
-    paths = sorted(SOURCES.glob("optimization*.ad[sb]"))
+def _is_default(source: Path, line: int) -> bool:
+    """Whether the line has a default value: the := of a component, or what
+    follows it on the next lines"""
+    before = "\n".join(_code(text) for text in source.read_text(
+        encoding="utf-8").splitlines()[:line])
+    return ":=" in before.rstrip().rstrip(";").rsplit(";", 1)[-1]
+
+
+def _users_of_default(types: set[str],
+                      everything: list[Declaration]) -> list[Declaration]:
+    """What declares an object of these types, or of one with a component of
+    them"""
+    while more := [d for d in everything if d.type and d.seen & types
+                   and not set(d.names) <= types]:
+        types |= {name for d in more for name in d.names}
+    return [d for d in everything if not d.type
+            and (d.hidden if d.subprogram else d.seen) & types]
+
+
+def region(source: Path, line: int) -> str:
+    """What --limit-region wants for the declaration that has the line, if it
+    is not a subprogram, which --limit-subp is for"""
+    for d in declarations(source):
+        if d.first <= line <= d.last:
+            return "" if d.subprogram else f"{d.file}:{d.first}:{d.last}"
+    return f"{source.name}:{line}:{line}"
+
+
+def affected(source: Path, line: int,
+             steps: dict[tuple[str, str], int] | None = None
+             ) -> list[tuple[str, str, str]]:
+    """The unit to prove, the place for --limit-subp and the name of each.
+    steps has the steps that the proof of a unit and a name takes: of those
+    that are equally near, the easy ones come first."""
+    paths = list(FILES.values())
+    # No other unit sees what is in a body.
     seers = {stem for stem in {path.stem for path in paths}
-             if _sees(stem, source.stem)}
+             if _sees(stem, source.stem)
+             and (source.suffix == ".ads" or stem == source.stem)}
     everything = [d for path in paths if path.stem in seers
                   for d in declarations(path)]
     start = [d for d in everything
              if d.file == source.name and d.first <= line <= d.last]
     changed = {name for d in start for name in d.names}
+    if any(d.type for d in start) and _is_default(source, line):
+        start = _users_of_default(changed, everything)
+        # Their callers see nothing of it, unless they have no contract.
+        changed = {name for d in start if not has_contract(d, everything)
+                   for name in d.names}
     order: list[Declaration] = list(start)
     known = {id(d) for d in start}
     while True:
@@ -171,8 +222,12 @@ def affected(source: Path, line: int) -> list[tuple[str, str, str]]:
                     d, everything):
                 changed |= set(d.names)
             known.add(id(d))
-        # The theorems first: they say what a certificate means.
-        order += sorted(near, key=lambda d: "lemmas" not in d.file)
+        # First the theorems, which say what a certificate means, and the
+        # callers, which say what a contract is for
+        order += sorted(near, key=lambda d: (
+            "lemmas" not in d.file and "callers" not in d.file,
+            max([(steps or {}).get((Path(d.file).stem, name), 0)
+                 for name in d.names], default=0)))
     result = []
     for d in order:
         if not d.subprogram:
@@ -185,16 +240,30 @@ def affected(source: Path, line: int) -> list[tuple[str, str, str]]:
     return result
 
 
+def subprograms(unit: str) -> list[tuple[str, str]]:
+    """The name of each subprogram of a unit, and the place that --limit-subp
+    wants: where it is declared first"""
+    everything = [d for path in FILES.values() if path.stem == Path(unit).stem
+                  for d in declarations(path)]
+    found = [(place.names[0], f"{place.file}:{place.first}")
+             for d in everything if d.subprogram
+             for place in places(d, everything)]
+    return list(dict.fromkeys(found))
+
+
 def places(d: Declaration,
            everything: list[Declaration]) -> list[Declaration]:
-    """Where the subprogram d, or each one with its name in this unit, is
-    declared first: in the specification if it is there"""
-    same = [e for e in everything if e.names == d.names and e.subprogram
-            and Path(e.file).stem == Path(d.file).stem]
-    visible = [e for e in same if e.file.endswith(".ads")]
+    """Where the subprogram d is declared first: in the specification if it is
+    there. If its parameters are written differently there, these are all
+    with its name."""
     if d.file.endswith(".ads"):
         return [d]
-    return visible or [min(same, key=lambda e: e.first)]
+    same = [e for e in everything if e.names == d.names and e.subprogram
+            and Path(e.file).stem == Path(d.file).stem]
+    alike = [e for e in same if e.profile == d.profile]
+    visible = [e for e in same if e.file.endswith(".ads")]
+    return ([e for e in alike if e in visible] or visible
+            or [min(alike, key=lambda e: e.first)])
 
 
 def has_contract(d: Declaration, everything: list[Declaration]) -> bool:

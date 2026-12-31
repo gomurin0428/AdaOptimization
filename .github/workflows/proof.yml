@@ -10,14 +10,24 @@ on:
       - 'src/*'
       - 'proof.gpr'
       - 'Makefile'
+      - 'tests/proof/*'
       - 'tests/proof_*'
+      - 'tests/prove_singly.py'
+      - 'tests/mutant_prove.py'
+      - 'tests/*_subprogram*.py'
+      - 'tests/mutation_units.py'
       - '.github/workflows/proof.yml'
   pull_request:
     paths:
       - 'src/*'
       - 'proof.gpr'
       - 'Makefile'
+      - 'tests/proof/*'
       - 'tests/proof_*'
+      - 'tests/prove_singly.py'
+      - 'tests/mutant_prove.py'
+      - 'tests/*_subprogram*.py'
+      - 'tests/mutation_units.py'
       - '.github/workflows/proof.yml'
   schedule:
     - cron: '0 18 * * 0' # Sunday 18:00 UTC (Monday 03:00 JST)
@@ -75,10 +85,18 @@ jobs:
           if [ -f "$PACKED" ]; then tar -xf "$PACKED"; fi
           find proof-cache -type f | wc -l
       - name: Prove
+        id: prove
         run: |
           units=$(python3 tests/proof_shards.py ${{ matrix.shard }}/4)
           echo "$units"
           time make prove PROOF_CACHE=proof-cache PROOF_UNITS="$units"
+          echo "units=$units" >> "$GITHUB_OUTPUT"
+      # With the limits of tests/proof_limits.txt: the workflow Mutation needs
+      # them to suffice, and finds the results in the cache.
+      - name: Prove each subprogram alone
+        run: >
+          time make prove-singly PROOF_CACHE=proof-cache
+          PROOF_UNITS="${{ steps.prove.outputs.units }}"
       - name: Summary
         if: ${{ !cancelled() }}
         run: python3 tests/proof_steps.py >> "$GITHUB_STEP_SUMMARY"
