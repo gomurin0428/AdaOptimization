@@ -10,9 +10,15 @@ case "${RUNNER_OS}/${RUNNER_ARCH}" in
   Linux/X64)
     asset=x86_64-linux
     digest=09c66bcd8c35dd4b97b72c3d9b76e44caa6964a2db35aba069f396f00f1f64c7 ;;
+  Linux/ARM64)
+    asset=aarch64-linux
+    digest=d76c93ad3dc631826144e10bdabc6b3bf98783805bebfd5e4a0e852dd524d812 ;;
   Windows/X64)
     asset=x86_64-windows
     digest=863013b1f94da6f3b7d0d5a74022ac3370424eeea9a470ebdb33d188d61b9125 ;;
+  macOS/X64)
+    asset=x86_64-macos
+    digest=d3e16cdfaf0cfb2da62853b79b62910189fdca9d5fddc5c3ac5974ffc7d9544b ;;
   macOS/ARM64)
     asset=aarch64-macos
     digest=2c4867bfff3b95ecd9d846df460a52983d2b0072808b341f8fa5d82494fb309e ;;

@@ -1,5 +1,5 @@
 name = "optimization"
-description = "Optimization solvers (flow, LP, MILP, QP) proved in Ada/SPARK, no heap, C API"
+description = "Optimization solvers proved in SPARK: flow, LP, MILP, QP; no heap, C API"
 version = "0.1.0"
 long-description = """
 AdaOptimization solves optimization problems in pure Ada 2022: assignments,
@@ -34,7 +34,7 @@ maintainers = ["Go Komura <contact@comcomponent.com>"]
 maintainers-logins = ["gomurin0428"]
 licenses = "MIT OR Apache-2.0"
 website = "https://comcomponent.com/en/blog/adaoptimization-verified-solvers-ada-spark/"
-tags = ["optimization", "linear-programming", "mixed-integer-programming", "quadratic-programming", "network-flow", "assignment-problem", "spark", "embedded"]
+tags = ["optimization", "solver", "simplex", "lp", "milp", "qp", "network-flow", "assignment", "spark", "embedded"]
 project-files = ["optimization.gpr"]
 
 [[depends-on]]
