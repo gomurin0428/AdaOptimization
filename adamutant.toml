@@ -1,0 +1,43 @@
+# Mutation testing with AdaMutant (https://github.com/gomurin0428/AdaMutant).
+# "make mutation" runs every mutant, "make mutation-diff" only the mutants on
+# lines changed since origin/main. Each mutant goes to the tests first, and
+# only the mutants that the tests do not detect go to the proof. Nothing is
+# excluded by hand: the undetected mutants are listed for a person to judge.
+
+# The bodies, with the contracts in them. The bodies of the units under
+# Optimization.Spec are proofs of lemmas: ghost code that never runs, and that
+# the proof of the whole project already checks.
+mutate = ["src/optimization-*.adb", "src/c_api/*.adb"]
+exclude = ["src/optimization-spec*.adb"]
+build = "gprbuild -q -p -P optimization_tests.gpr"
+# GNATprove on the mutated unit, with counterexamples and, when PROOF_CACHE
+# is set, the proof cache (see tests/mutant_prove.py). AdaMutant's switches
+# (ADAMUTANT_PROVE_SWITCHES) let it look for where the proof proves
+# anything, in a proof of the units to mutate of its own.
+prove = "python tests/mutant_prove.py $ADAMUTANT_PROVE_SWITCHES"
+# A mutant whose object code at -O2 is the same as before is equivalent.
+equivalence_build = "gprbuild -q -p -c -P optimization_c.gpr -cargs -O2 -g0"
+# AdaMutant gives the tests of a mutant the time they took without a
+# mutant, times 1.5, plus timeout_ms.
+timeout_ms = 60000
+# A proof that does not finish counts the mutant as undetected, "(proof timed
+# out)" in the summary. The longest one, of Bound_QP, takes about ten minutes
+# with one prover at a time.
+prove_timeout_ms = 1800000
+test_memory_limit_mb = 2048
+sandbox_exclude = [".git", "build", "alire", "config", "proof-cache"]
+
+[thresholds]
+high = 80
+low = 60
+break = 0
+
+# A mutant runs through the tests that execute its place, in this order and up
+# to the first one that fails: the group of the C API is the fastest.
+[tests]
+c_api = "build/bin/test_suite --stop c_api"
+certificates = "build/bin/test_suite --stop certificates"
+flow = "build/bin/test_suite --stop flow"
+lp = "build/bin/test_suite --stop lp"
+mip = "build/bin/test_suite --stop mip"
+qp = "build/bin/test_suite --stop qp"
