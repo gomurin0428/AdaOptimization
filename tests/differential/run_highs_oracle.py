@@ -147,6 +147,7 @@ def check_assignment(library, cost, counts):
     if sorted(set(answer["col_of"])) != sorted(answer["col_of"]):
         return "a column that two rows have"
     total = sum(cost[i][j] for i, j in enumerate(answer["col_of"]))
+    counts["optimal"] += 1
     if total != answer["total"]:
         return f"a total of {answer['total']} that is {total}"
     #  Floating-point tolerances can make HiGHS stop at a worse vertex if the
@@ -215,6 +216,7 @@ def run(kind, options):
     make, check = KINDS[kind]
     library = adaopt.Library(options.library)
     counts, lines = collections.Counter(), []
+    crashes = oracle.quadratic_solver.crashes
     start = time.perf_counter()
     for number in range(options.first, options.first + options.count):
         problem = make(random.Random(f"{options.seed}/{kind}/{number}"))
@@ -225,6 +227,7 @@ def run(kind, options):
                 f"--seed {options.seed}: {trouble}")
     failures = len(lines)
     seconds = time.perf_counter() - start
+    counts["HiGHS crashed"] = oracle.quadratic_solver.crashes - crashes
     found = ", ".join(f"{name} {count}"
                       for name, count in sorted(counts.items()) if count)
     lines.append(f"{kind}: {options.count} problems, {failures} failures, "

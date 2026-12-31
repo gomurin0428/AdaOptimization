@@ -5,6 +5,8 @@ bundles. Problems are the dictionaries of adaopt.py, with "integer" (a list of
 bool) and "q" (a symmetric matrix) where they apply.
 """
 
+import multiprocessing
+
 import numpy as np
 
 try:
@@ -107,6 +109,55 @@ def _has_ray(p):
     return highs.getObjectiveValue() < -1e-6
 
 
+def _quadratic(p, presolve):
+    """The least value that the quadratic solver finds, or None"""
+    highs = _run(p, presolve)
+    if highs.getModelStatus() == core.HighsModelStatus.kOptimal:
+        return highs.getObjectiveValue()
+    return None
+
+
+def _serve(pipe):
+    while True:
+        try:
+            question = pipe.recv()
+        except EOFError:
+            return
+        pipe.send(_quadratic(*question))
+
+
+class QuadraticSolver:
+    """The quadratic solver of HiGHS in a process of its own. That of HiGHS
+    1.12 writes outside its memory in some small problems, and the process
+    stops then or a few problems later. A problem gets a second process."""
+
+    def __init__(self):
+        self.pipe = None
+        self.crashes = 0
+
+    def _start(self):
+        #  A new process on every system, not a copy of this one
+        context = multiprocessing.get_context("spawn")
+        self.pipe, other = context.Pipe()
+        context.Process(target=_serve, args=(other,), daemon=True).start()
+        other.close()
+
+    def solve(self, p, presolve):
+        for _ in range(2):
+            if self.pipe is None:
+                self._start()
+            try:
+                self.pipe.send((p, presolve))
+                return self.pipe.recv()
+            except (EOFError, OSError):
+                self.crashes += 1
+                self.pipe = None
+        return None
+
+
+quadratic_solver = QuadraticSolver()
+
+
 def solve_qp(p):
     """The status, and the objective value if HiGHS finds it. Its solver adds
     a small multiple of the identity to the quadratic term, so that it cannot
@@ -116,9 +167,9 @@ def solve_qp(p):
     if _has_ray(p):
         return "unbounded", None
     for presolve in (True, False):
-        highs = _run(p, presolve)
-        if highs.getModelStatus() == core.HighsModelStatus.kOptimal:
-            return "optimal", highs.getObjectiveValue()
+        value = quadratic_solver.solve(p, presolve)
+        if value is not None:
+            return "optimal", value
     return "optimal", None
 
 
