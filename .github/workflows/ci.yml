@@ -41,7 +41,7 @@ jobs:
         run: bash .github/scripts/install-ada.sh "$HOME/ada-toolchain" $ADA_TOOLCHAIN
       - name: Strict builds, source, stack and heap checks
         run: make check
-      - name: Tests with every contract checked
+      - name: Tests
         run: make -j6 --output-sync test
       - name: Tests of the C API from C and C#
         run: make c-test csharp-test
@@ -72,7 +72,8 @@ jobs:
           for project in optimization.gpr optimization_c.gpr optimization_tests.gpr optimization_examples.gpr; do
             gprbuild -p -P "$project" -cargs:Ada -gnatwe
           done
-      - name: Tests with every contract checked
+          gprbuild -p -P optimization_tests.gpr -XADAOPT_CONTRACT_CHECKS=proved -cargs:Ada -gnatwe
+      - name: Tests
         run: make -j6 --output-sync test
       - name: Tests of the C API from C
         run: make c-test
@@ -102,13 +103,15 @@ jobs:
           for project in optimization_c.gpr optimization_tests.gpr optimization_examples.gpr optimization_c_tests.gpr; do
             gprbuild -p -P "$project" -cargs:Ada -gnatwe
           done
-      - name: Tests with every contract checked
+          gprbuild -p -P optimization_tests.gpr -XADAOPT_CONTRACT_CHECKS=proved -cargs:Ada -gnatwe
+      - name: Tests
         run: |
           pids=()
-          for group in certificates flow lp mip qp c_api; do
+          for group in contracts certificates flow lp mip qp c_api; do
             ./build/bin/test_suite.exe "$group" & pids+=($!)
           done
           for pid in "${pids[@]}"; do wait "$pid"; done
+          ./build/bin/test_suite_fast.exe
       - name: Tests of the C API from C and C#
         run: |
           export PATH="$PWD/build/c-lib:$PATH"
@@ -141,7 +144,7 @@ jobs:
         run: bash .github/scripts/install-ada.sh "$HOME/ada-toolchain" $ADA_TOOLCHAIN
       - name: Strict builds, source, stack and heap checks
         run: make check
-      - name: Tests with every contract checked
+      - name: Tests
         run: make -j3 test
       - name: Tests of the C API from C and C#
         run: make c-test csharp-test
@@ -210,6 +213,6 @@ jobs:
             test -f "obj/validation/$(basename "$program" .adb).ali"
           done
       # The jobs above run the tests on the other platforms.
-      - name: Tests with every contract checked
+      - name: Tests
         if: matrix.os == 'ubuntu-24.04-arm' || matrix.os == 'macos-15-intel'
         run: alr -n exec -- make -j4 test

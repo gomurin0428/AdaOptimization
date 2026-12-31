@@ -14,22 +14,55 @@ package body QP_Tests is
 
    No_Bound : constant := Infinity_Bound;
 
+   --  Of all random problems: the steps, and how many were left without an
+   --  answer (Numerical_Difficulties), which only hard and large ones may be
+   Steps         : Natural := 0;
+   Unsolved      : Natural := 0;
+   Unsolved_Flat : Natural := 0;
+
+   --  Tolerances not far from the size of rounding errors, and how many hard
+   --  problems were left without an answer that is as exact as that
+   Fine          : constant Tolerances :=
+     (Primal => 1.0E-11, Dual => 1.0E-13, Gap => 1.0E-11);
+   Unsolved_Fine : Natural := 0;
+
    procedure Expect
      (Name      : String;
       Model     : Quadratic_Problem;
       Status    : Solve_Status;
-      Objective : Long_Float := 0.0)
+      Objective : Long_Float := 0.0;
+      Is_Hard   : Boolean := False;
+      Slack     : Tolerances := Default_Tolerances)
    is
       Work   : QP.Workspace (Model.Num_Vars, Model.Num_Rows);
       Result : QP.Solve_Result (Model.Num_Vars, Model.Num_Rows);
    begin
-      QP.Solve (Model, Work, Result);
+      Fill (Result);
+      QP.Solve (Model, Work, Result, Slack => Slack);
+      Steps := Steps + Result.Iterations;
+      Check (Is_Clear (Result),
+             Name & ": something that means nothing is not zero");
+      if Is_Hard
+        and then Result.Status in Iteration_Limit | Numerical_Difficulties
+      then
+         if Slack = Fine then
+            Unsolved_Fine := Unsolved_Fine + 1;
+         else
+            Unsolved := Unsolved + 1;
+         end if;
+         return;
+      end if;
       Check (Result.Status = Status,
              Name & ": " & Result.Status'Image & ", not " & Status'Image);
-      if Status = Optimal_Verified then
+      if Status = Invalid_Model then
+         Fill (Result);
+         QP.Solve_Again (Model, Work, Result);
+         Check (Result.Status = Invalid_Model and then Is_Clear (Result),
+                Name & ", solved again");
+      elsif Status = Optimal_Verified then
          Check
            (abs (Result.Objective - Objective)
-              <= 1.0E-7 * Long_Float'Max (1.0, abs Objective),
+              <= Slack.Gap * Long_Float'Max (1.0, abs Objective),
             Name & ": a value of" & Result.Objective'Image & ", not"
             & Objective'Image);
       end if;
@@ -74,6 +107,18 @@ package body QP_Tests is
       Model.Linear.Cost := [1.0, 3.0];
       Expect ("a linear program", Model, Optimal_Verified, 1.0);
 
+      --  The circle of a linear program, next to a variable with curvature
+      for Number in Circle loop
+         declare
+            Round : Quadratic_Problem (6, 4);
+            Best  : Long_Float;
+         begin
+            Set_Circle (Round.Linear, Number, Best);
+            Round.Q (6, 6) := 1.0;
+            Expect ("circle" & Number'Image, Round, Optimal_Verified, Best);
+         end;
+      end loop;
+
       --  (X (1) - X (2)) ** 2 is flat along (1, 1).
       Model.Q := [[2.0, -2.0], [-2.0, 2.0]];
       Model.Linear.Cost := [-1.0, -1.0];
@@ -110,98 +155,305 @@ package body QP_Tests is
       end;
    end Test_Known;
 
-   procedure Test_Random is
+   ---------------------
+   -- Random problems --
+   ---------------------
+
+   --  Numbers of very different sizes. The answer is known, but rounding
+   --  errors can hide it.
+   procedure Try_Hard (Number : Positive) is
    begin
-      for Number in 1 .. 60 loop
-         declare
-            N       : constant Index := Int (1, 8);
-            M       : constant Dimension := Int (0, 7);
-            Name    : constant String := "random QP" & Number'Image;
-            Model   : Quadratic_Problem (N, M);
-            Answer  : Solution (N, M);
-            Work    : QP.Workspace (N, M);
-            Result  : QP.Solve_Result (N, M);
-            Fresh   : QP.Workspace (N, M);
-            Again   : QP.Solve_Result (N, M);
-            Changed : Index;
-         begin
-            Set_Planted (Model, Answer, Rank => Int (0, N));
-            Expect (Name, Model, Optimal_Verified, Value (Model, Answer.X));
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, Most (9, Number));
+         M      : constant Dimension := Int (0, Most (8, Number));
+         Model  : Quadratic_Problem (N, M);
+         Answer : Solution (N, M);
+      begin
+         Set_Hard (Model, Answer);
+         if Chance (50) then
+            Change_Units (Model);
+         end if;
+         Expect ("hard QP" & Number'Image, Model, Optimal_Verified,
+                 Answer.Objective, Is_Hard => True);
+      end;
+   end Try_Hard;
 
-            --  From the answer to another problem with the same rows
-            QP.Solve (Model, Work, Result);
-            Changed := Int (1, N);
-            Model.Linear.Cost (Changed) :=
-              Model.Linear.Cost (Changed) + Coeff_Float (Int (-3, 3));
-            Model.Linear.Upper (Changed) :=
-              Bound_Float'Min
-                (Model.Linear.Upper (Changed), Answer.X (Changed) + 1.0);
-            QP.Solve_Again (Model, Work, Again);
-            QP.Solve (Model, Fresh, Result);
-            Check (Again.Status = Result.Status
-                   and then abs (Again.Objective - Result.Objective)
-                              <= 1.0E-6
-                                 * Long_Float'Max
-                                     (1.0, abs Result.Objective),
-                   Name & ": " & Again.Status'Image & Again.Objective'Image
-                   & " again, but " & Result.Status'Image
-                   & Result.Objective'Image & " from the beginning");
-
-            Set_Random (Model.Linear);
-            Model.Linear.Sense := Minimize;
-            Set_Convex (Model.Q, Int (0, N));
-            QP.Solve (Model, Work, Result);
+   --  Nothing is known but that there is an answer. Without a linear cost,
+   --  the best point is often the origin, where every slope is zero.
+   procedure Try_Any (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, Most (9, Number));
+         M      : constant Dimension := Int (0, Most (8, Number));
+         Model  : Quadratic_Problem (N, M);
+         Work   : QP.Workspace (N, M);
+         Result : QP.Solve_Result (N, M);
+      begin
+         Set_Random (Model.Linear);
+         Model.Linear.Sense := Minimize;
+         Set_Convex (Model.Q, Int (0, N));
+         Change_Units (Model);
+         if Chance (25) then
+            Model.Linear.Cost := [others => 0.0];
+         end if;
+         QP.Solve (Model, Work, Result);
+         Steps := Steps + Result.Iterations;
+         if N > 9 and then Result.Status = Numerical_Difficulties then
+            Unsolved := Unsolved + 1;
+         else
             Check
               (Result.Status in Optimal_Verified | Infeasible_Verified
                  | Unbounded_Verified,
-               Name & ": " & Result.Status'Image);
+               "QP" & Number'Image & ": " & Result.Status'Image);
+         end if;
+      end;
+   end Try_Any;
 
-            --  Less than convex in one direction
-            Model.Q (1, 1) := Model.Q (1, 1) - 200.0;
-            QP.Solve (Model, Work, Result);
-            Check (Result.Status = Nonconvex_Objective,
-                   Name & ", not convex: " & Result.Status'Image);
-         end;
-      end loop;
-   end Test_Random;
-
-   procedure Test_Limits is
-      Model  : Quadratic_Problem (7, 5);
-      Answer : Solution (7, 5);
-      Work   : QP.Workspace (7, 5);
-      Result : QP.Solve_Result (7, 5);
-      Needed : Natural;
+   --  Directions in which the objective curves up a little, so that the best
+   --  point can be very far away, or there seems to be none. For some of
+   --  these problems, rounding errors are larger than the tolerances.
+   procedure Try_Nearly_Flat (Number : Positive) is
    begin
-      for Number in 1 .. 8 loop
-         Set_Planted (Model, Answer, Rank => 5);
-         QP.Solve (Model, Work, Result);
-         Needed := Result.Iterations;
-         for Limit in 0 .. Needed loop
-            QP.Solve (Model, Work, Result, Max_Iterations => Limit);
-            Check (Result.Iterations <= Limit, "more steps than allowed");
-            Check
-              ((if Limit = Needed then Result.Status = Optimal_Verified
-                else Result.Status in Iteration_Limit | Optimal_Verified),
-               "a limit of" & Limit'Image & " of" & Needed'Image & ": "
-               & Result.Status'Image);
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, 8);
+         M      : constant Dimension := Int (0, 3);
+         Curve  : constant Long_Float := 10.0 ** Int (-17, -5);
+         Model  : Quadratic_Problem (N, M);
+         Work   : QP.Workspace (N, M);
+         Result : QP.Solve_Result (N, M);
+      begin
+         Set_Random (Model.Linear);
+         Model.Linear.Sense := Minimize;
+         Set_Convex (Model.Q, Int (0, N - 1));
+         for J in 1 .. N loop
+            Model.Q (J, J) := Model.Q (J, J) + Curve;
+            if Chance (50) then
+               Model.Linear.Lower (J) := -No_Bound;
+               Model.Linear.Upper (J) := No_Bound;
+            end if;
          end loop;
+         QP.Solve (Model, Work, Result, Max_Iterations => 1000);
+         Steps := Steps + Result.Iterations;
+         if Result.Status in Iteration_Limit | Numerical_Difficulties then
+            Unsolved_Flat := Unsolved_Flat + 1;
+         end if;
+      end;
+   end Try_Nearly_Flat;
 
-         --  Nothing has changed: the answer is there at once.
-         QP.Solve (Model, Work, Result);
-         QP.Solve_Again (Model, Work, Result);
-         Check (Result.Status = Optimal_Verified
-                and then Result.Iterations <= 2,
-                "the same problem again:" & Result.Iterations'Image
-                & " steps");
+   --  Whether Q curves down along a direction of small whole numbers
+   function Has_Bend (Q : Matrix) return Boolean is
+      Most : constant := 2.0;
+      X    : Vector (Q'Range (1)) := [others => -Most];
+      Sum  : Long_Float;
+      Last : Natural;
+   begin
+      loop
+         Sum := 0.0;
+         for I in X'Range loop
+            for J in X'Range loop
+               Sum := Sum + X (I) * Q (I, J) * X (J);
+            end loop;
+         end loop;
+         if Sum < 0.0 then
+            return True;
+         end if;
+         Last := 0;
+         for J in X'Range loop
+            if X (J) < Most then
+               X (J) := X (J) + 1.0;
+               Last := J;
+               exit;
+            end if;
+            X (J) := -Most;
+         end loop;
+         exit when Last = 0;
       end loop;
-   end Test_Limits;
+      return False;
+   end Has_Bend;
+
+   --  Less than convex in one direction
+   procedure Try_Bent (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, 5);
+         M      : constant Dimension := Int (0, 1);
+         Share  : constant Long_Float := 2.0 ** Int (-8, 0);
+         Model  : Quadratic_Problem (N, M);
+         Other  : Quadratic_Problem (N, M);
+         Less   : Matrix (1 .. N, 1 .. N);
+         Work   : QP.Workspace (N, M);
+         Result : QP.Solve_Result (N, M);
+         Again  : QP.Solve_Result (N, M);
+         Is_Bent : Boolean;
+      begin
+         Set_Random (Model.Linear);
+         Model.Linear.Sense := Minimize;
+         Set_Convex (Model.Q, Int (0, N));
+         Set_Convex (Less, 1);
+         for I in 1 .. N loop
+            for J in 1 .. N loop
+               Model.Q (I, J) := Model.Q (I, J) - Share * Less (I, J);
+            end loop;
+         end loop;
+         Is_Bent := Has_Bend (Model.Q);
+         Change_Units (Model);
+         QP.Solve (Model, Work, Result);
+         Check
+           ((if Is_Bent then Result.Status = Nonconvex_Objective
+             else Result.Status in Optimal_Verified | Infeasible_Verified
+               | Unbounded_Verified | Nonconvex_Objective),
+            "bent QP" & Number'Image & ": " & Result.Status'Image);
+         Other := Model;
+         Set_Convex (Other.Q, N);
+         QP.Solve (Other, Work, Again);
+         QP.Solve (Model, Work, Again);
+         Check (Again = Result,
+                "bent QP" & Number'Image & ": Solve after another problem");
+      end;
+   end Try_Bent;
+
+   --  With as many steps as the answer needs, and with fewer
+   procedure Try_Limit (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, 7);
+         M      : constant Dimension := Int (0, 5);
+         Name   : constant String := "limited QP" & Number'Image;
+         Model  : Quadratic_Problem (N, M);
+         Answer : Solution (N, M);
+         Work   : QP.Workspace (N, M);
+         Result : QP.Solve_Result (N, M);
+         Needed : Natural;
+         Limit  : Natural;
+         Other  : Quadratic_Problem (N, M);
+         Memory : QP.Workspace (N, M);
+         Again  : QP.Solve_Result (N, M);
+      begin
+         Set_Planted (Model, Answer, Rank => Int (0, N));
+         Expect (Name, Model, Optimal_Verified, Value (Model, Answer.X));
+         QP.Solve (Model, Work, Result);
+         QP.Solve_Again (Model, Memory, Again);
+         Check (Again = Result, Name & ": Solve_Again with a new workspace");
+         Set_Random (Other.Linear);
+         Other.Linear.Sense := Minimize;
+         Set_Convex (Other.Q, Rank => Int (0, N));
+         QP.Solve (Other, Memory, Again);
+         QP.Solve (Model, Memory, Again);
+         Check (Again = Result, Name & ": Solve after another problem");
+         Needed := Result.Iterations;
+         QP.Solve (Model, Work, Result, Max_Iterations => Needed);
+         Check (Result.Status = Optimal_Verified,
+                Name & ": " & Result.Status'Image & " after all steps");
+         if Needed > 0 then
+            Limit := Int (0, Needed - 1);
+            QP.Solve (Model, Work, Result, Max_Iterations => Limit);
+            Check (Result.Status in Iteration_Limit | Optimal_Verified
+                   and then Result.Iterations <= Limit,
+                   Name & ": " & Result.Status'Image & " after"
+                   & Result.Iterations'Image & " steps, not" & Limit'Image);
+         end if;
+      end;
+   end Try_Limit;
+
+   procedure Try_Fine (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, 7);
+         M      : constant Dimension := Int (0, 5);
+         Name   : constant String := "QP" & Number'Image & ", exactly";
+         Model  : Quadratic_Problem (N, M);
+         Answer : Solution (N, M);
+      begin
+         Set_Planted (Model, Answer, Rank => Int (0, N));
+         Expect (Name, Model, Optimal_Verified, Value (Model, Answer.X),
+                 Slack => Fine);
+         Set_Hard (Model, Answer);
+         Expect ("hard " & Name, Model, Optimal_Verified, Answer.Objective,
+                 Is_Hard => True, Slack => Fine);
+      end;
+   end Try_Fine;
+
+   --  One workspace for problems that differ a little from the one before
+   procedure Try_Rounds
+     (Name : String; N : Index; M : Dimension; Rounds : Positive)
+   is
+      Model  : Quadratic_Problem (N, M);
+      Answer : Solution (N, M);
+      Work   : QP.Workspace (N, M);
+      Result : QP.Solve_Result (N, M);
+      J, I   : Index;
+   begin
+      Set_Planted (Model, Answer, Rank => Int (0, N));
+      QP.Solve (Model, Work, Result);
+
+      --  Nothing has changed: the answer is there at once.
+      QP.Solve_Again (Model, Work, Result);
+      Check (Result.Status = Optimal_Verified and then Result.Iterations <= 2,
+             Name & ", the same again:" & Result.Iterations'Image & " steps");
+      for Round in 1 .. Rounds loop
+         J := Int (1, N);
+         Model.Linear.Cost (J) := Coeff_Float (Int (-9, 9));
+         Model.Linear.Lower (J) := Coeff_Float (Int (-9, 0));
+         Model.Linear.Upper (J) := Coeff_Float (Int (1, 9));
+         if M > 0 then
+            I := Int (1, M);
+            Model.Linear.Row_Min (I) := Coeff_Float (Int (-40, 0));
+            Model.Linear.Row_Max (I) := Coeff_Float (Int (1, 40));
+         end if;
+         QP.Solve_Again (Model, Work, Result);
+         Steps := Steps + Result.Iterations;
+         Check (Result.Status in Optimal_Verified | Infeasible_Verified
+                  | Unbounded_Verified,
+                Name & ", round" & Round'Image & ": " & Result.Status'Image);
+         Expect (Name & ", round" & Round'Image, Model, Result.Status,
+                 Result.Objective);
+      end loop;
+   end Try_Rounds;
+
+   procedure Try_Again (Number : Positive) is
+   begin
+      Seed (Number);
+      Try_Rounds ("QP" & Number'Image, N => Int (1, 6), M => Int (0, 5),
+                  Rounds => 3);
+   end Try_Again;
+
+   procedure Try (Number : Positive) is
+   begin
+      Try_Hard (Number);
+      Try_Any (Number);
+      Try_Nearly_Flat (Number);
+      Try_Bent (Number);
+      Try_Limit (Number);
+      Try_Fine (Number);
+      Try_Again (Number);
+   end Try;
 
    procedure Run is
    begin
       Seed (5);
       Test_Known;
-      Test_Random;
-      Test_Limits;
+      if Checks_Contracts then
+         for Number in 1 .. 5 loop
+            Try (Number);
+         end loop;
+      else
+         --  More pivots with one tableau than until it is computed again
+         Try_Rounds ("many rounds", N => 4, M => 3, Rounds => 200);
+         for Number in 1 .. 20_000 loop
+            Try (Number);
+         end loop;
+         Check (Steps <= 865_700, "a slower method:" & Steps'Image & " steps");
+         Check (Unsolved <= 20 and then Unsolved_Fine <= 75
+                and then Unsolved_Flat <= 2_912,
+                "problems without an answer:" & Unsolved'Image
+                & Unsolved_Fine'Image & Unsolved_Flat'Image);
+      end if;
       Report ("qp");
    end Run;
 

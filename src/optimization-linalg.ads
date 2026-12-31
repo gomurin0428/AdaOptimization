@@ -12,7 +12,7 @@ with Optimization.Types;
 --  every project here compiles with -ffp-contract=off, and 32-bit x86 needs
 --  SSE2 arithmetic.
 package Optimization.Linalg
-  with SPARK_Mode
+  with SPARK_Mode, Always_Terminates
 is
    --  These postconditions are proved like all others, but the test build
    --  does not run them: exact arithmetic for every product takes too long.
@@ -171,5 +171,41 @@ is
        (E, E'Old,
         0.0 - Spec.Column_Product
                 (A, J, Spec.Oriented (Sense, Y), Y'Last));
+
+   --  The same with the sizes of all products, which only add up
+
+   procedure Add_Dot_Size
+     (E : in out Enclosure; Sense : Objective_Sense;
+      C : Coeff_Vector; X : Vector)
+   with
+     Global => null,
+     Pre    => C'First = 1 and then X'First = 1 and then C'Last = X'Last
+       and then X'Last in Dimension,
+     Post   => Has_Added
+       (E, E'Old,
+        Spec.Dot (Spec.Sizes (Spec.Oriented (Sense, C)),
+                  Spec.Sizes (Spec.Exact (X)), X'Last));
+
+   procedure Add_Row_Size
+     (E : in out Enclosure; A : Matrix; I : Positive; X : Vector)
+   with
+     Global => null,
+     Pre    => A'First (2) = 1 and then X'First = 1
+       and then A'Last (2) = X'Last and then X'Last in Dimension
+       and then I in A'Range (1),
+     Post   => Has_Added
+       (E, E'Old, Spec.Row_Size (A, I, Spec.Exact (X), X'Last));
+
+   procedure Add_Column_Size
+     (E : in out Enclosure; A : Matrix; J : Positive;
+      Sense : Objective_Sense; Y : Vector)
+   with
+     Global => null,
+     Pre    => A'First (1) = 1 and then Y'First = 1
+       and then A'Last (1) = Y'Last and then Y'Last in Dimension
+       and then J in A'Range (2),
+     Post   => Has_Added
+       (E, E'Old,
+        Spec.Column_Size (A, J, Spec.Oriented (Sense, Y), Y'Last));
 
 end Optimization.Linalg;

@@ -15,14 +15,15 @@ pragma Ada_2022;  --  A caller's project may be Ada 2012.
 --  docs/formulations.md defines the problems and the signs of the dual
 --  values; docs/assurance.md says what is proved and what is not.
 package Optimization
-  with Pure, SPARK_Mode
+  with Pure, SPARK_Mode, Always_Terminates
 is
    type Objective_Sense is (Minimize, Maximize);
 
    --  What a solver can say about a problem. An answer whose name ends in
    --  _Verified has passed a check that does not depend on how the solver
-   --  found it: a certificate for the floating-point solvers, a proof of the
-   --  algorithm for the integer ones. A solver that finds an answer but
+   --  found it: with certificates that hold in exact real arithmetic for the
+   --  floating-point solvers, one for each node in Optimization.MIP, and in
+   --  exact integers for the network flows. A solver that finds an answer but
    --  cannot verify it says Numerical_Difficulties.
    type Solve_Status is
      (Optimal_Verified,

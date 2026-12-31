@@ -13,6 +13,8 @@ package body Flow_Tests is
    use Optimization.Types;
    use Test_Support;
 
+   Paths : Natural := 0;  --  of all random networks
+
    function Cost_Between (Low, High : Integer) return Cost_Value is
      (Cost_Value (Int (Low, High)));
 
@@ -43,51 +45,50 @@ package body Flow_Tests is
       return Best;
    end Least_Of_All;
 
-   procedure Test_Assignments is
+   procedure Try_Assignment (Number : Positive) is
    begin
-      for Number in 1 .. 200 loop
-         declare
-            Cols   : constant Index := Int (1, 6);
-            Rows   : constant Dimension := Int (0, Cols);
-            Size   : constant Positive := (if Chance (50) then 2 else 1000);
-            Name   : constant String := "assignment" & Number'Image;
-            Cost   : constant Cost_Matrix (1 .. Rows, 1 .. Cols) :=
-              [for I in 1 .. Rows =>
-                 [for J in 1 .. Cols => Cost_Between (-Size, Size)]];
-            Work   : Flow.Assignment_Workspace (Cols);
-            Answer : Assignment (Rows, Cols);
-         begin
-            Flow.Solve_Assignment (Cost, Work, Answer);
-            Check
-              (Answer.Total
-                 = Least_Of_All (Cost, 1, Taken => [1 .. Cols => False]),
-               Name & ": not the least total");
-            Check
-              ((for all I in 1 .. Rows =>
-                  Answer.Row_Of (Answer.Col_Of (I)) = I),
-               Name & ": two rows have the same column");
-         end;
-      end loop;
-
-      --  The largest costs there are
+      Seed (Number);
       declare
-         Cost   : Cost_Matrix (1 .. 12, 1 .. 14);
-         Work   : Flow.Assignment_Workspace (14);
-         Answer : Assignment (12, 14);
-         Total  : Int64 := 0;
+         Cols   : constant Index := Int (1, 6);
+         Rows   : constant Dimension := Int (0, Cols);
+         Size   : constant Positive := (if Chance (50) then 2 else 1000);
+         Name   : constant String := "assignment" & Number'Image;
+         Cost   : constant Cost_Matrix (1 .. Rows, 1 .. Cols) :=
+           [for I in 1 .. Rows =>
+              [for J in 1 .. Cols => Cost_Between (-Size, Size)]];
+         Work   : Flow.Assignment_Workspace (Cols);
+         Answer : Assignment (Rows, Cols);
       begin
-         for I in Cost'Range (1) loop
-            for J in Cost'Range (2) loop
-               Cost (I, J) := (if Chance (50) then Max_Cost else -Max_Cost);
-            end loop;
-         end loop;
          Flow.Solve_Assignment (Cost, Work, Answer);
-         for I in 1 .. 12 loop
-            Total := Total + Cost (I, Answer.Col_Of (I));
-         end loop;
-         Check (Answer.Total = Total, "an assignment with the largest costs");
+         Check
+           (Answer.Total
+              = Least_Of_All (Cost, 1, Taken => [1 .. Cols => False]),
+            Name & ": not the least total");
+         Check
+           ((for all I in 1 .. Rows =>
+               Answer.Row_Of (Answer.Col_Of (I)) = I),
+            Name & ": two rows have the same column");
       end;
-   end Test_Assignments;
+   end Try_Assignment;
+
+   --  The largest costs there are
+   procedure Test_Large_Costs is
+      Cost   : Cost_Matrix (1 .. 12, 1 .. 14);
+      Work   : Flow.Assignment_Workspace (14);
+      Answer : Assignment (12, 14);
+      Total  : Int64 := 0;
+   begin
+      for I in Cost'Range (1) loop
+         for J in Cost'Range (2) loop
+            Cost (I, J) := (if Chance (50) then Max_Cost else -Max_Cost);
+         end loop;
+      end loop;
+      Flow.Solve_Assignment (Cost, Work, Answer);
+      for I in 1 .. 12 loop
+         Total := Total + Cost (I, Answer.Col_Of (I));
+      end loop;
+      Check (Answer.Total = Total, "an assignment with the largest costs");
+   end Test_Large_Costs;
 
    -------------------
    -- Network flows --
@@ -119,7 +120,7 @@ package body Flow_Tests is
    end Set_Random;
 
    --  The network as a linear program: a row for each node, a variable for
-   --  each arc
+   --  each arc. Not where its contracts are checked, which takes long.
    procedure Compare_With_LP
      (Net : Network; Answer : Flow_Solution; Name : String)
    is
@@ -127,6 +128,9 @@ package body Flow_Tests is
       Work   : LP.Workspace (Net.Num_Arcs, Net.Num_Nodes);
       Result : LP.Solve_Result (Net.Num_Arcs, Net.Num_Nodes);
    begin
+      if Checks_Contracts then
+         return;
+      end if;
       for A in 1 .. Net.Num_Arcs loop
          Model.Cost (A) := Coeff_Float (Net.Cost (A));
          Model.Upper (A) := Bound_Float (Net.Capacity (A));
@@ -150,61 +154,69 @@ package body Flow_Tests is
       end if;
    end Compare_With_LP;
 
-   procedure Test_Networks is
+   procedure Try_Network (Number : Positive) is
    begin
-      for Number in 1 .. 200 loop
-         declare
-            N        : constant Index := Int (2, 8);
-            Net      : Network (N, Int (1, 4 * N));
-            Work     : Flow.Flow_Workspace (N, Net.Num_Arcs);
-            Answer   : Flow_Solution (N, Net.Num_Arcs);
-            Again    : Flow_Solution (N, Net.Num_Arcs);
-            Name     : constant String := "network" & Number'Image;
-            Verified : Boolean;
-         begin
-            Set_Random (Net);
-            Flow.Solve (Net, Work, Answer);
-            Compare_With_LP (Net, Answer, Name);
-            Flow.Verify (Net, Answer, Work, Verified);
-            Check (Verified, Name & ": not verified again");
+      Seed (Number);
+      declare
+         N        : constant Index := Int (2, 8);
+         Net      : Network (N, Int (1, 4 * N));
+         Work     : Flow.Flow_Workspace (N, Net.Num_Arcs);
+         Answer   : Flow_Solution (N, Net.Num_Arcs);
+         Again    : Flow_Solution (N, Net.Num_Arcs);
+         Name     : constant String := "network" & Number'Image;
+         Verified : Boolean;
+      begin
+         Set_Random (Net);
+         Flow.Solve (Net, Work, Answer);
+         Paths := Paths + Answer.Iterations;
+         Compare_With_LP (Net, Answer, Name);
+         Flow.Verify (Net, Answer, Work, Verified);
+         Check (Verified, Name & ": not verified again");
 
-            --  Any other flow or total proves nothing. (Other prices can.)
-            if Answer.Status = Optimal_Verified then
-               Again := Answer;
-               for A in 1 .. Net.Num_Arcs loop
-                  if Net.From (A) /= Net.To (A) then
-                     Again.Flow (A) := Answer.Flow (A) + 1;
-                     Flow.Verify (Net, Again, Work, Verified);
-                     Check (not Verified, Name & ": accepts another flow");
-                     Again.Flow (A) := Answer.Flow (A);
-                  end if;
-               end loop;
-               Again.Total := Answer.Total - 1;
-               Flow.Verify (Net, Again, Work, Verified);
-               Check (not Verified, Name & ": accepts another total");
-            else
-               Again := Answer;
-               Again.Cut := [others => False];
-               Flow.Verify (Net, Again, Work, Verified);
-               Check (not Verified, Name & ": infeasible without a reason");
-               Again := Answer;
-               Again.Status := Optimal_Verified;
-               Flow.Verify (Net, Again, Work, Verified);
-               Check (not Verified, Name & ": a flow that is none");
-            end if;
+         --  What the workspace and the result hold from before does not
+         --  matter.
+         Again.Flow := [others => 7];
+         Again.Total := 7;
+         Again.Potential := [others => 7];
+         Again.Cut := [others => True];
+         Flow.Solve (Net, Work, Again);
+         Check (Again = Answer, Name & ": another answer the next time");
 
-            --  One path less than needed
-            if Answer.Iterations > 0 then
-               Flow.Solve (Net, Work, Again, Answer.Iterations - 1);
-               Check (Again.Status = Iteration_Limit
-                      or else Answer.Status = Infeasible_Verified,
-                      Name & ": " & Again.Status'Image & " after a limit");
-               Check (Again.Iterations < Answer.Iterations,
-                      Name & ": more paths than allowed");
-            end if;
-         end;
-      end loop;
-   end Test_Networks;
+         --  Any other flow or total proves nothing. (Other prices can.)
+         Again := Answer;
+         if Answer.Status = Optimal_Verified then
+            for A in 1 .. Net.Num_Arcs loop
+               if Net.From (A) /= Net.To (A) then
+                  Again.Flow (A) := Answer.Flow (A) + 1;
+                  Flow.Verify (Net, Again, Work, Verified);
+                  Check (not Verified, Name & ": accepts another flow");
+                  Again.Flow (A) := Answer.Flow (A);
+               end if;
+            end loop;
+            Again.Total := Answer.Total - 1;
+            Flow.Verify (Net, Again, Work, Verified);
+            Check (not Verified, Name & ": accepts another total");
+         else
+            Again.Cut := [others => False];
+            Flow.Verify (Net, Again, Work, Verified);
+            Check (not Verified, Name & ": infeasible without a reason");
+            Again := Answer;
+            Again.Status := Optimal_Verified;
+            Flow.Verify (Net, Again, Work, Verified);
+            Check (not Verified, Name & ": a flow that is none");
+         end if;
+
+         --  One path less than needed
+         if Answer.Iterations > 0 then
+            Flow.Solve (Net, Work, Again, Answer.Iterations - 1);
+            Check (Again.Status = Iteration_Limit
+                   or else Answer.Status = Infeasible_Verified,
+                   Name & ": " & Again.Status'Image & " after a limit");
+            Check (Again.Iterations < Answer.Iterations,
+                   Name & ": more paths than allowed");
+         end if;
+      end;
+   end Try_Network;
 
    procedure Test_Special_Networks is
       Net    : Network (3, 3);
@@ -258,74 +270,88 @@ package body Flow_Tests is
       end;
    end Test_Special_Networks;
 
-   procedure Test_Transportation is
+   procedure Try_Transportation (Number : Positive) is
    begin
-      for Number in 1 .. 80 loop
-         declare
-            S      : constant Index := Int (1, 5);
-            D      : constant Index := Int (1, 5);
-            Name   : constant String := "transportation" & Number'Image;
-            Net    : Network (Flow.Num_Nodes (S, D), Flow.Num_Arcs (S, D));
-            Work   : Flow.Flow_Workspace (Net.Num_Nodes, Net.Num_Arcs);
-            Answer : Flow_Solution (Net.Num_Nodes, Net.Num_Arcs);
-            Cost   : constant Cost_Matrix (1 .. S, 1 .. D) :=
-              [for I in 1 .. S =>
-                 [for J in 1 .. D => Cost_Between (0, 9)]];
-            Supply : constant Flow_Vector (1 .. S) :=
-              [for I in 1 .. S => Flow_Value (Int (0, 9))];
-            Demand : constant Flow_Vector (1 .. D) :=
-              [for J in 1 .. D => Flow_Value (Int (0, 7))];
-            Good   : Boolean;
-            Here   : Int64;
-            Total  : Int64 := 0;
-            Goods, Needs : Int64 := 0;
-         begin
-            for V of Supply loop
-               Goods := Goods + V;
-            end loop;
-            for V of Demand loop
-               Needs := Needs + V;
-            end loop;
-            Flow.Set_Transportation (Cost, Supply, Demand, Net, Good);
-            Check (Good, Name & ": too many goods");
-            Flow.Solve (Net, Work, Answer);
-            Check ((Answer.Status = Optimal_Verified) = (Goods >= Needs)
-                   and then (Answer.Status = Infeasible_Verified)
-                              = (Goods < Needs),
-                   Name & ": " & Answer.Status'Image);
-            if Answer.Status = Optimal_Verified then
-               for J in 1 .. D loop
-                  Here := 0;
-                  for I in 1 .. S loop
-                     Here := Here + Answer.Flow (Flow.Route (S, D, I, J));
-                     Total := Total + Cost (I, J)
-                       * Answer.Flow (Flow.Route (S, D, I, J));
-                  end loop;
-                  Check (Here = Demand (J), Name & ": a demand not met");
-               end loop;
-               Check (Total = Answer.Total, Name & ": another total");
-               Compare_With_LP (Net, Answer, Name);
-            end if;
-         end;
-      end loop;
-
+      Seed (Number);
       declare
-         Net  : Network (Flow.Num_Nodes (2, 1), Flow.Num_Arcs (2, 1));
-         Good : Boolean;
+         S      : constant Index := Int (1, 5);
+         D      : constant Index := Int (1, 5);
+         Name   : constant String := "transportation" & Number'Image;
+         Net    : Network (Flow.Num_Nodes (S, D), Flow.Num_Arcs (S, D));
+         Work   : Flow.Flow_Workspace (Net.Num_Nodes, Net.Num_Arcs);
+         Answer : Flow_Solution (Net.Num_Nodes, Net.Num_Arcs);
+         Cost   : constant Cost_Matrix (1 .. S, 1 .. D) :=
+           [for I in 1 .. S => [for J in 1 .. D => Cost_Between (0, 9)]];
+         Supply : constant Flow_Vector (1 .. S) :=
+           [for I in 1 .. S => Flow_Value (Int (0, 9))];
+         Demand : constant Flow_Vector (1 .. D) :=
+           [for J in 1 .. D => Flow_Value (Int (0, 7))];
+         Good   : Boolean;
+         Here   : Int64;
+         Total  : Int64 := 0;
+         Goods, Needs : Int64 := 0;
       begin
-         Flow.Set_Transportation
-           ([[1], [1]], [Max_Flow, 1], [1], Net, Good);
-         Check (not Good, "more goods than Max_Flow");
+         for V of Supply loop
+            Goods := Goods + V;
+         end loop;
+         for V of Demand loop
+            Needs := Needs + V;
+         end loop;
+         Set_Random (Net);  --  Nothing of this may stay.
+         Flow.Set_Transportation (Cost, Supply, Demand, Net, Good);
+         Check (Good, Name & ": too many goods");
+         Flow.Solve (Net, Work, Answer);
+         Check
+           (Answer.Status = (if Goods >= Needs then Optimal_Verified
+                             else Infeasible_Verified),
+            Name & ": " & Answer.Status'Image);
+         if Answer.Status = Optimal_Verified then
+            for J in 1 .. D loop
+               Here := 0;
+               for I in 1 .. S loop
+                  Here := Here + Answer.Flow (Flow.Route (S, D, I, J));
+                  Total := Total + Cost (I, J)
+                    * Answer.Flow (Flow.Route (S, D, I, J));
+               end loop;
+               Check (Here = Demand (J), Name & ": a demand not met");
+            end loop;
+            Check (Total = Answer.Total, Name & ": another total");
+            Compare_With_LP (Net, Answer, Name);
+         end if;
       end;
-   end Test_Transportation;
+   end Try_Transportation;
+
+   procedure Test_Too_Many_Goods is
+      Net  : Network (Flow.Num_Nodes (2, 1), Flow.Num_Arcs (2, 1));
+      Good : Boolean;
+   begin
+      Flow.Set_Transportation ([[1], [1]], [Max_Flow, 1], [1], Net, Good);
+      Check (not Good, "more goods than Max_Flow");
+   end Test_Too_Many_Goods;
+
+   procedure Try (Number : Positive) is
+   begin
+      Try_Assignment (Number);
+      Try_Network (Number);
+      Try_Transportation (Number);
+   end Try;
 
    procedure Run is
    begin
       Seed (3);
-      Test_Assignments;
-      Test_Networks;
+      Test_Large_Costs;
       Test_Special_Networks;
-      Test_Transportation;
+      Test_Too_Many_Goods;
+      if Checks_Contracts then
+         for Number in 1 .. 100 loop
+            Try (Number);
+         end loop;
+      else
+         for Number in 1 .. 10_000 loop
+            Try (Number);
+         end loop;
+         Check (Paths <= 17_850, "a slower method:" & Paths'Image & " paths");
+      end if;
       Report ("flow");
    end Run;
 

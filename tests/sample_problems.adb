@@ -154,9 +154,11 @@ package body Sample_Problems is
       Set_Constraints (Model, Answer, Gradient);
       for J in 1 .. Model.Num_Vars loop
          Model.Cost (J) := Gradient (J);
+         Answer.Objective := Answer.Objective + Gradient (J) * Answer.X (J);
       end loop;
       if Chance (50) then
          Model.Sense := Maximize;
+         Answer.Objective := -Answer.Objective;
          for J in 1 .. Model.Num_Vars loop
             Model.Cost (J) := -Model.Cost (J);
          end loop;
@@ -196,6 +198,178 @@ package body Sample_Problems is
            Gradient (J) - Row_Value (Model.Q, J, Answer.X);
       end loop;
    end Set_Planted;
+
+   --------------
+   -- Set_Hard --
+   --------------
+
+   --  A digit times a power of ten of up to 10.0 ** Size
+   function Sized (Size : Natural) return Long_Float is
+     (Long_Float (Int (0, 9)) * 10.0 ** Int (0, Size));
+
+   --  Everything but the costs, as in Set_Constraints
+   procedure Set_Hard_Constraints
+     (Model    : out Dense_Problem;
+      Answer   : out Solution;
+      Gradient : out Vector)
+   is
+      A_Size  : constant Natural := Int (0, 3);
+      X_Size  : constant Natural := Int (0, 6);
+      Y_Size  : constant Natural := Int (0, 4);
+      Density : constant Natural := Int (30, 100);
+      Value   : Long_Float;
+   begin
+      Clear (Answer);
+      Model.Sense := Minimize;
+      Model.Cost := [others => 0.0];
+      for J in 1 .. Model.Num_Vars loop
+         Gradient (J) := 0.0;
+         Model.Lower (J) := 0.0;
+         Model.Upper (J) := No_Bound;
+         if Chance (50) then
+            Gradient (J) := Sized (Y_Size);
+         else
+            Answer.X (J) := Sized (X_Size);
+            case Int (0, 3) is
+               when 0      =>
+                  Model.Lower (J) := -No_Bound;
+               when 1      =>
+                  Model.Upper (J) := Answer.X (J);
+                  Gradient (J) := -Sized (Y_Size);
+               when others =>
+                  null;
+            end case;
+         end if;
+      end loop;
+
+      for I in 1 .. Model.Num_Rows loop
+         for J in 1 .. Model.Num_Vars loop
+            Model.A (I, J) :=
+              (if Chance (Density)
+               then Sized (A_Size) * (if Chance (50) then 1.0 else -1.0)
+               else 0.0);
+         end loop;
+         Value := Row_Value (Model.A, I, Answer.X);
+         Model.Row_Min (I) := -No_Bound;
+         Model.Row_Max (I) := No_Bound;
+         case Int (0, 4) is
+            when 0 | 1  =>
+               Model.Row_Min (I) := Value;
+               Model.Row_Max (I) := Value;
+               Answer.Row_Dual (I) :=
+                 Sized (Y_Size) * (if Chance (50) then 1.0 else -1.0);
+            when 2      =>
+               Model.Row_Min (I) := Value;
+               Answer.Row_Dual (I) := Sized (Y_Size);
+            when 3      =>
+               Model.Row_Max (I) := Value;
+               Answer.Row_Dual (I) := -Sized (Y_Size);
+            when others =>
+               Model.Row_Min (I) := Value - Sized (X_Size) - 1.0;
+               Model.Row_Max (I) := Value + Sized (X_Size) + 1.0;
+         end case;
+         for J in 1 .. Model.Num_Vars loop
+            Gradient (J) := Gradient (J)
+              + Model.A (I, J) * Answer.Row_Dual (I);
+         end loop;
+      end loop;
+   end Set_Hard_Constraints;
+
+   procedure Set_Hard (Model : out Dense_Problem; Answer : out Solution) is
+      Gradient : Vector (1 .. Model.Num_Vars);
+   begin
+      Set_Hard_Constraints (Model, Answer, Gradient);
+      for J in Gradient'Range loop
+         Model.Cost (J) := Gradient (J);
+         Answer.Objective := Answer.Objective + Gradient (J) * Answer.X (J);
+      end loop;
+   end Set_Hard;
+
+   procedure Set_Hard (Model : out Quadratic_Problem; Answer : out Solution)
+   is
+      Size     : constant Natural := Int (0, 1);
+      Unit     : constant Long_Float := 2.0 ** Int (-8, 0);
+      Gradient : Vector (1 .. Model.Num_Vars);
+      Row      : Vector (1 .. Model.Num_Vars);
+      Value    : Long_Float;
+   begin
+      Set_Hard_Constraints (Model.Linear, Answer, Gradient);
+      Model.Q := [others => [others => 0.0]];
+      for K in 1 .. Int (0, Model.Num_Vars) loop
+         for J in Row'Range loop
+            Row (J) :=
+              (if Chance (60)
+               then Sized (Size) * (if Chance (50) then 1.0 else -1.0)
+               else 0.0);
+         end loop;
+         for I in Row'Range loop
+            for J in Row'Range loop
+               Model.Q (I, J) := Model.Q (I, J) + Unit * Row (I) * Row (J);
+            end loop;
+         end loop;
+      end loop;
+      for J in Gradient'Range loop
+         Value := Row_Value (Model.Q, J, Answer.X);
+         Model.Linear.Cost (J) := Gradient (J) - Value;
+         Answer.Objective := Answer.Objective
+           + (Gradient (J) - 0.5 * Value) * Answer.X (J);
+      end loop;
+   end Set_Hard;
+
+   ------------------
+   -- Change_Units --
+   ------------------
+
+   function Other_Unit return Long_Float is (2.0 ** Int (-10, 10));
+
+   procedure Divide (Low, High : in out Bound_Float; Unit : Long_Float) is
+   begin
+      if Has_Lower (Low) then
+         Low := Low / Unit;
+      end if;
+      if Has_Upper (High) then
+         High := High / Unit;
+      end if;
+   end Divide;
+
+   procedure Change_Units (Model : in out Dense_Problem; Units : out Vector)
+   is
+      Unit : Long_Float;
+   begin
+      for J in Units'Range loop
+         Unit := Other_Unit;
+         Units (J) := Unit;
+         Model.Cost (J) := Model.Cost (J) * Unit;
+         Divide (Model.Lower (J), Model.Upper (J), Unit);
+         for I in 1 .. Model.Num_Rows loop
+            Model.A (I, J) := Model.A (I, J) * Unit;
+         end loop;
+      end loop;
+      for I in 1 .. Model.Num_Rows loop
+         Unit := Other_Unit;
+         Divide (Model.Row_Min (I), Model.Row_Max (I), Unit);
+         for J in Units'Range loop
+            Model.A (I, J) := Model.A (I, J) / Unit;
+         end loop;
+      end loop;
+   end Change_Units;
+
+   procedure Change_Units (Model : in out Dense_Problem) is
+      Unused_Units : Vector (1 .. Model.Num_Vars);
+   begin
+      Change_Units (Model, Unused_Units);
+   end Change_Units;
+
+   procedure Change_Units (Model : in out Quadratic_Problem) is
+      Units : Vector (1 .. Model.Num_Vars);
+   begin
+      Change_Units (Model.Linear, Units);
+      for I in Units'Range loop
+         for J in Units'Range loop
+            Model.Q (I, J) := Model.Q (I, J) * Units (I) * Units (J);
+         end loop;
+      end loop;
+   end Change_Units;
 
    --------------------
    -- Set_Infeasible --
@@ -270,5 +444,73 @@ package body Sample_Problems is
       end loop;
       Answer.Status := Unbounded_Verified;
    end Set_Unbounded;
+
+   procedure Set_Circle
+     (Model : out Dense_Problem; Number : Circle; Best : out Long_Float)
+   is
+      Cost : constant Vector (1 .. 5) :=
+        (case Number is
+            when 1 => [-2.3, -2.15, 13.55, 0.4, 1.0],
+            when 2 => [-2.0, 14.23, 1.12, -1.98, 0.46],
+            when 3 => [-10.0, 57.0, 9.0, 24.0, 1.0]);
+      A    : constant Matrix (1 .. 4, 1 .. 5) :=
+        (case Number is
+            when 1 => [[0.4, 0.2, -1.4, -0.2, 5.0],
+                       [-7.8, -1.4, 7.8, 0.4, 0.15],
+                       [0.15, 4.0, 0.15, 4.0, 1.0],
+                       [0.0, 0.0, 0.0, 0.0, 0.0]],
+            when 2 => [[-7.49, 7.96, 0.14, -1.54, 0.38],
+                       [0.39, -1.47, 5.75, 0.18, -0.22],
+                       [0.13, 0.15, 1.02, 3.72, 4.08],
+                       [0.0, 0.0, 0.0, 0.0, 0.0]],
+            when 3 => [[0.5, -5.5, -2.5, 9.0, 0.11],
+                       [0.5, -1.5, -0.5, 1.0, 0.0],
+                       [1.0, 0.0, 0.0, 0.0, 0.0],
+                       [0.0, 0.18, 0.0, 0.11, 9.0]]);
+   begin
+      Model.Sense := Minimize;
+      Model.Cost := [others => 0.0];
+      Model.Lower := [others => 0.0];
+      Model.Upper := [others => No_Bound];
+      Model.A := [others => [others => 0.0]];
+      for J in Cost'Range loop
+         Model.Cost (J) := Cost (J);
+         for I in A'Range (1) loop
+            Model.A (I, J) := A (I, J);
+         end loop;
+      end loop;
+      Model.Row_Min := [others => -No_Bound];
+      Model.Row_Max :=
+        [0.0, 0.0, (if Number = 3 then 1.0 else 10.0), 100.0];
+      Best :=
+        (case Number is
+            when 1 => -2.1875, when 2 => -2.27202472952, when 3 => -1.0);
+   end Set_Circle;
+
+   procedure Fill (Answer : in out Solution) is
+   begin
+      Answer.Objective := 7.0;
+      Answer.Dual_Bound := 7.0;
+      Answer.X := [others => 7.0];
+      Answer.Row_Dual := [others => 7.0];
+      Answer.Farkas := [others => 7.0];
+      Answer.Ray := [others => 7.0];
+   end Fill;
+
+   function Is_Clear (Answer : Solution) return Boolean is
+      function Is_Zero (Values : Vector) return Boolean is
+        (for all Value of Values => Value = 0.0);
+   begin
+      return
+        (Answer.Status = Optimal_Verified
+         or else (Answer.Objective = 0.0 and then Answer.Dual_Bound = 0.0
+                  and then Is_Zero (Answer.Row_Dual)))
+        and then (Answer.Status in Optimal_Verified | Unbounded_Verified
+                  or else Is_Zero (Answer.X))
+        and then (Answer.Status = Infeasible_Verified
+                  or else Is_Zero (Answer.Farkas))
+        and then (Answer.Status in Unbounded_Verified | Nonconvex_Objective
+                  or else Is_Zero (Answer.Ray));
+   end Is_Clear;
 
 end Sample_Problems;

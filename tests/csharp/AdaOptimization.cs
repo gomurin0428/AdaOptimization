@@ -74,36 +74,44 @@ public static unsafe class Native
     // .NET adds the ending for the system: .dll, .so or .dylib.
     private const string Library = "libadaoptimization";
 
-    [DllImport(Library, EntryPoint = "adaopt_version")]
+    [DllImport(Library, EntryPoint = "adaopt_version",
+               CallingConvention = CallingConvention.Cdecl)]
     public static extern int Version();
 
-    [DllImport(Library, EntryPoint = "adaopt_lp_workspace_size")]
+    [DllImport(Library, EntryPoint = "adaopt_lp_workspace_size",
+               CallingConvention = CallingConvention.Cdecl)]
     public static extern nuint LpWorkspaceSize(int numVars, int numRows);
 
-    [DllImport(Library, EntryPoint = "adaopt_lp_solve")]
+    [DllImport(Library, EntryPoint = "adaopt_lp_solve",
+               CallingConvention = CallingConvention.Cdecl)]
     public static extern Result LpSolve(
         Problem* problem, int maxIterations, void* tolerances,
         void* workspace, nuint workspaceSize, Solution* solution);
 
-    [DllImport(Library, EntryPoint = "adaopt_lp_verify")]
+    [DllImport(Library, EntryPoint = "adaopt_lp_verify",
+               CallingConvention = CallingConvention.Cdecl)]
     public static extern Result LpVerify(
         Problem* problem, void* tolerances, void* workspace,
         nuint workspaceSize, Solution* solution, int* verified);
 
-    [DllImport(Library, EntryPoint = "adaopt_qp_workspace_size")]
+    [DllImport(Library, EntryPoint = "adaopt_qp_workspace_size",
+               CallingConvention = CallingConvention.Cdecl)]
     public static extern nuint QpWorkspaceSize(int numVars, int numRows);
 
-    [DllImport(Library, EntryPoint = "adaopt_qp_solve")]
+    [DllImport(Library, EntryPoint = "adaopt_qp_solve",
+               CallingConvention = CallingConvention.Cdecl)]
     public static extern Result QpSolve(
         Problem* problem, double* q, int warmStart, int maxIterations,
         void* tolerances, void* workspace, nuint workspaceSize,
         Solution* solution);
 
-    [DllImport(Library, EntryPoint = "adaopt_assignment_workspace_size")]
+    [DllImport(Library, EntryPoint = "adaopt_assignment_workspace_size",
+               CallingConvention = CallingConvention.Cdecl)]
     public static extern nuint AssignmentWorkspaceSize(
         int numRows, int numCols);
 
-    [DllImport(Library, EntryPoint = "adaopt_assignment_solve")]
+    [DllImport(Library, EntryPoint = "adaopt_assignment_solve",
+               CallingConvention = CallingConvention.Cdecl)]
     public static extern Result AssignmentSolve(
         Assignment* problem, void* workspace, nuint workspaceSize);
 }

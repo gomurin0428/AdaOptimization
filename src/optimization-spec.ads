@@ -13,7 +13,7 @@ with Optimization.Types;
 --  The expressions write 0.0 - X where -X is meant: GNATprove 16.1 fails on
 --  the unary minus of Big_Real in an expression function.
 package Optimization.Spec
-  with Ghost, SPARK_Mode
+  with Ghost, SPARK_Mode, Always_Terminates
 is
    use Ada.Numerics.Big_Numbers.Big_Reals;
    use Optimization.Types;
@@ -76,6 +76,49 @@ is
        and then Last <= A'Last (1) and then Last <= Y'Last,
      Subprogram_Variant => (Decreases => Last);
 
+   --  The sizes of the same products, added up: what the rounding errors of
+   --  the sums are relative to
+
+   function Row_Size
+     (A : Matrix; I : Positive; X : Real_Vector; Last : Natural) return Real
+   is
+     (if Last = 0 then 0.0
+      else Row_Size (A, I, X, Last - 1)
+             + abs Exact (A (I, Last)) * abs X (Last))
+   with
+     Global => null,
+     Pre    => A'First (2) = 1 and then X'First = 1
+       and then I in A'Range (1)
+       and then Last <= A'Last (2) and then Last <= X'Last,
+     Post   => Row_Size'Result >= 0.0,
+     Subprogram_Variant => (Decreases => Last);
+
+   function Column_Size
+     (A : Matrix; J : Positive; Y : Real_Vector; Last : Natural) return Real
+   is
+     (if Last = 0 then 0.0
+      else Column_Size (A, J, Y, Last - 1)
+             + abs Exact (A (Last, J)) * abs Y (Last))
+   with
+     Global => null,
+     Pre    => A'First (1) = 1 and then Y'First = 1
+       and then J in A'Range (2)
+       and then Last <= A'Last (1) and then Last <= Y'Last,
+     Post   => Column_Size'Result >= 0.0,
+     Subprogram_Variant => (Decreases => Last);
+
+   function Sizes (X : Real_Vector) return Real_Vector is
+     ([for J in X'Range => abs X (J)])
+   with
+     Global => null,
+     Post   => Sizes'Result'First = X'First
+       and then Sizes'Result'Last = X'Last
+       and then (for all J in X'Range => Sizes'Result (J) = abs X (J));
+
+   function Are_Sizes (S : Real_Vector) return Boolean is
+     (for all J in S'Range => S (J) >= 0.0)
+   with Global => null;
+
    --------------------------------
    -- Problems, for minimization --
    --------------------------------
@@ -121,15 +164,19 @@ is
    is (if Sense = Minimize then Exact (Value) else 0.0 - Exact (Value))
    with Global => null;
 
+   --  The size of a bound, and one if that is less
+   function Size_Of (Bound : Bound_Float) return Real is
+     (Exact (Long_Float'Max (1.0, abs Bound)))
+   with Global => null;
+
    --  How far below Lower, and above Upper, a value within Slack of them may
-   --  be: Slack times the size of the bound, or Slack where that is less
-   --  than one
+   --  be: Slack times the size of the bound
    function Lower_Limit (Lower : Bound_Float; Slack : Real) return Real is
-     (Exact (Lower) - Slack * Exact (Long_Float'Max (1.0, abs Lower)))
+     (Exact (Lower) - Slack * Size_Of (Lower))
    with Global => null;
 
    function Upper_Limit (Upper : Bound_Float; Slack : Real) return Real is
-     (Exact (Upper) + Slack * Exact (Long_Float'Max (1.0, abs Upper)))
+     (Exact (Upper) + Slack * Size_Of (Upper))
    with Global => null;
 
    --  Lower <= Value <= Upper within Slack, where those bounds exist
@@ -179,6 +226,14 @@ is
       else (if Has_Upper (Upper) then D * Exact (Upper) else 0.0))
    with Global => null;
 
+   --  How much less than Bound_Term the product can be, per unit of Slack,
+   --  for a V that is only Within Slack of the bounds
+   function Give (D : Real; Lower, Upper : Bound_Float) return Real is
+     (if D >= 0.0
+      then (if Has_Lower (Lower) then D * Size_Of (Lower) else 0.0)
+      else (if Has_Upper (Upper) then (0.0 - D) * Size_Of (Upper) else 0.0))
+   with Global => null;
+
    --  What the row multipliers Y leave of the gradient C in column J
    function Reduced_Cost
      (Model : Dense_Problem; C, Y : Real_Vector; J : Positive) return Real
@@ -225,47 +280,97 @@ is
      Global => null,
      Pre    => Is_Point (Model, C) and then Are_Multipliers (Model, Y);
 
-   --  The size of X where that is above one
-   function Scale_Of (X : Real) return Real is
-     (if abs X > 1.0 then abs X else 1.0)
+   --  The same sums of what each of the terms can Give
+
+   function Rows_Give
+     (Model : Dense_Problem; Y : Real_Vector; Last : Natural) return Real
+   is
+     (if Last = 0 then 0.0
+      else Rows_Give (Model, Y, Last - 1)
+             + Give (Y (Last), Model.Row_Min (Last), Model.Row_Max (Last)))
    with
      Global => null,
-     Post   => Scale_Of'Result >= 1.0;
+     Pre    => Are_Multipliers (Model, Y) and then Last <= Model.Num_Rows,
+     Subprogram_Variant => (Decreases => Last);
 
-   --  The terms that Dual_Value counts as zero are zero for the rows, and
-   --  for the columns their factors are at most Slack, relative to the cost.
-   function Signs_Agree
-     (Model : Dense_Problem; C, Y : Real_Vector; Slack : Real) return Boolean
+   function Columns_Give
+     (Model : Dense_Problem; C, Y : Real_Vector; Last : Natural) return Real
    is
-     ((for all I in 1 .. Model.Num_Rows =>
-         (if not Has_Lower (Model.Row_Min (I)) then Y (I) <= 0.0)
-         and then (if not Has_Upper (Model.Row_Max (I)) then Y (I) >= 0.0))
-      and then
-      (for all J in 1 .. Model.Num_Vars =>
-         (if not Has_Lower (Model.Lower (J))
-          then Reduced_Cost (Model, C, Y, J) <= Slack * Scale_Of (C (J)))
-         and then
-         (if not Has_Upper (Model.Upper (J))
-          then Reduced_Cost (Model, C, Y, J)
-                 >= 0.0 - Slack * Scale_Of (C (J)))))
+     (if Last = 0 then 0.0
+      else Columns_Give (Model, C, Y, Last - 1)
+             + Give (Reduced_Cost (Model, C, Y, Last),
+                     Model.Lower (Last), Model.Upper (Last)))
+   with
+     Global => null,
+     Pre    => Is_Point (Model, C) and then Are_Multipliers (Model, Y)
+       and then Last <= Model.Num_Vars,
+     Subprogram_Variant => (Decreases => Last);
+
+   function Dual_Give
+     (Model : Dense_Problem; C, Y : Real_Vector) return Real
+   is
+     (Rows_Give (Model, Y, Model.Num_Rows)
+        + Columns_Give (Model, C, Y, Model.Num_Vars))
    with
      Global => null,
      Pre    => Is_Point (Model, C) and then Are_Multipliers (Model, Y);
 
-   --  The sum of the sizes of the variables of X that lack a bound, each
-   --  times that of its cost where this is above one: only these variables
-   --  can make use of the Slack in Signs_Agree.
-   function Unbounded_Size
-     (Model : Dense_Problem; C, X : Real_Vector; Last : Natural) return Real
+   --  What the terms of Reduced_Cost add up to in size; S has the sizes of
+   --  those that make up the gradient.
+   function Terms_Size
+     (Model : Dense_Problem; S, Y : Real_Vector; J : Positive) return Real
    is
-     (if Last = 0 then 0.0
-      else Unbounded_Size (Model, C, X, Last - 1)
-             + (if Has_Lower (Model.Lower (Last))
-                  and then Has_Upper (Model.Upper (Last))
-                then 0.0 else Scale_Of (C (Last)) * abs X (Last)))
+     (S (J) + Column_Size (Model.A, J, Y, Model.Num_Rows))
    with
      Global => null,
-     Pre    => Is_Point (Model, C) and then Is_Point (Model, X)
+     Pre    => Is_Point (Model, S) and then Are_Multipliers (Model, Y)
+       and then J <= Model.Num_Vars;
+
+   --  Bound_Term counts nothing as zero that is not: where a bound is absent,
+   --  D does not have the sign that needs it, but for Slack.
+   function Sign_Agrees
+     (D : Real; Lower, Upper : Bound_Float; Slack : Real) return Boolean
+   is
+     ((if not Has_Lower (Lower) then D <= Slack)
+      and then (if not Has_Upper (Upper) then D >= 0.0 - Slack))
+   with Global => null;
+
+   --  This holds for all terms of Dual_Value: exactly for the rows, and for
+   --  the columns but for rounding errors, at most Slack times the size of
+   --  the terms that cancel each other in the reduced cost.
+   function Signs_Agree
+     (Model : Dense_Problem; C, S, Y : Real_Vector; Slack : Real)
+      return Boolean
+   is
+     ((for all I in 1 .. Model.Num_Rows =>
+         Sign_Agrees (Y (I), Model.Row_Min (I), Model.Row_Max (I), 0.0))
+      and then
+      (for all J in 1 .. Model.Num_Vars =>
+         Sign_Agrees
+           (Reduced_Cost (Model, C, Y, J), Model.Lower (J), Model.Upper (J),
+            Slack * Terms_Size (Model, S, Y, J))))
+   with
+     Global => null,
+     Pre    => Is_Point (Model, C) and then Is_Point (Model, S)
+       and then Are_Multipliers (Model, Y);
+
+   --  The sizes of all products that a proof adds up for the point X in the
+   --  columns of the variables that lack a bound: only there can the Slack in
+   --  Signs_Agree matter.
+   function Loose_Size
+     (Model : Dense_Problem; S, Y, X : Real_Vector; Last : Natural)
+      return Real
+   is
+     (if Last = 0 then 0.0
+      else Loose_Size (Model, S, Y, X, Last - 1)
+             + (if Has_Lower (Model.Lower (Last))
+                  and then Has_Upper (Model.Upper (Last))
+                then 0.0
+                else Terms_Size (Model, S, Y, Last) * abs X (Last)))
+   with
+     Global => null,
+     Pre    => Is_Point (Model, S) and then Are_Multipliers (Model, Y)
+       and then Is_Point (Model, X)
        and then Last <= Model.Num_Vars,
      Subprogram_Variant => (Decreases => Last);
 
@@ -278,8 +383,8 @@ is
    with Global => null;
 
    --  Answer.X satisfies the constraints within Slack.Primal, Objective is
-   --  its objective value, Dual_Bound is what Row_Dual proves, and the two
-   --  are at most Slack.Gap apart.
+   --  its objective value within Slack.Gap, Dual_Bound is what Row_Dual
+   --  proves, and the two are at most Slack.Gap apart.
    function Proves_Optimal
      (Model : Dense_Problem; Answer : Solution; Slack : Tolerances)
       return Boolean
@@ -291,16 +396,16 @@ is
         <= Relative (Slack.Gap, Answer.Objective)
       and then
       Signs_Agree
-        (Model, Min_Cost (Model), Oriented (Model.Sense, Answer.Row_Dual),
-         Exact (Slack.Dual))
+        (Model, Min_Cost (Model), Sizes (Min_Cost (Model)),
+         Oriented (Model.Sense, Answer.Row_Dual), Exact (Slack.Dual))
       and then
       Oriented (Model.Sense, Answer.Dual_Bound)
         <= Dual_Value
              (Model, Min_Cost (Model),
               Oriented (Model.Sense, Answer.Row_Dual))
       and then
-      Oriented (Model.Sense, Answer.Objective)
-        - Oriented (Model.Sense, Answer.Dual_Bound)
+      abs (Oriented (Model.Sense, Answer.Objective)
+             - Oriented (Model.Sense, Answer.Dual_Bound))
         <= Relative (Slack.Gap, Answer.Objective))
    with
      Global => null,
@@ -324,17 +429,27 @@ is
      Global => null,
      Pre    => Farkas'First = 1 and then Farkas'Last = Model.Num_Rows;
 
-   --  No feasible point exists, except perhaps where the variables that lack
-   --  a bound are 1 / Slack or more in total (Theorem_Infeasible).
+   --  How much smaller that is, per unit of Slack, for a point that satisfies
+   --  the constraints only within Slack
+   function Contradiction_Give
+     (Model : Dense_Problem; Farkas : Vector) return Real
+   is (Dual_Give (Model, No_Cost (Model), Oriented (Minimize, Farkas)))
+   with
+     Global => null,
+     Pre    => Farkas'First = 1 and then Farkas'Last = Model.Num_Rows;
+
+   --  No point satisfies the constraints, not even within Slack.Primal
+   --  (Theorem_Infeasible).
    function Proves_Infeasible
-     (Model : Dense_Problem; Farkas : Vector; Slack : Tolerance)
+     (Model : Dense_Problem; Farkas : Vector; Slack : Tolerances)
       return Boolean
    is
-     (Contradiction (Model, Farkas) > 0.0
+     (Contradiction (Model, Farkas)
+        > Exact (Slack.Primal) * Contradiction_Give (Model, Farkas)
       and then
       Signs_Agree
-        (Model, No_Cost (Model), Oriented (Minimize, Farkas),
-         Exact (Slack) * Contradiction (Model, Farkas)))
+        (Model, No_Cost (Model), No_Cost (Model), Oriented (Minimize, Farkas),
+         Exact (Slack.Dual)))
    with
      Global => null,
      Pre    => Farkas'First = 1 and then Farkas'Last = Model.Num_Rows;
@@ -346,40 +461,47 @@ is
      Global => null,
      Pre    => Ray'First = 1 and then Ray'Last = Model.Num_Vars;
 
-   --  A step along Ray goes beyond no bound of a variable, and moves no row
-   --  towards a bound by more than Drift.
+   --  Change moves a value towards none of its bounds, but for Slack.
+   function Is_Still
+     (Change : Real; Lower, Upper : Bound_Float; Slack : Real) return Boolean
+   is
+     ((if Has_Lower (Lower) then Change >= 0.0 - Slack)
+      and then (if Has_Upper (Upper) then Change <= Slack))
+   with Global => null;
+
+   --  A step along Ray goes beyond no bound of a variable. It moves no row
+   --  towards a bound but for rounding errors: at most Slack times the size
+   --  of the products that cancel each other in the row.
    function Stays_Inside
-     (Model : Dense_Problem; Ray : Vector; Drift : Real) return Boolean
+     (Model : Dense_Problem; Ray : Vector; Slack : Real) return Boolean
    is
      ((for all J in 1 .. Model.Num_Vars =>
          (if Has_Lower (Model.Lower (J)) then Ray (J) >= 0.0)
          and then (if Has_Upper (Model.Upper (J)) then Ray (J) <= 0.0))
       and then
       (for all I in 1 .. Model.Num_Rows =>
-         (if Has_Lower (Model.Row_Min (I))
-          then Row_Product (Model.A, I, Exact (Ray), Model.Num_Vars)
-                 >= 0.0 - Drift)
-         and then
-         (if Has_Upper (Model.Row_Max (I))
-          then Row_Product (Model.A, I, Exact (Ray), Model.Num_Vars)
-                 <= Drift)))
+         Is_Still
+           (Row_Product (Model.A, I, Exact (Ray), Model.Num_Vars),
+            Model.Row_Min (I), Model.Row_Max (I),
+            Slack * Row_Size (Model.A, I, Exact (Ray), Model.Num_Vars))))
    with
      Global => null,
      Pre    => Ray'First = 1 and then Ray'Last = Model.Num_Vars;
 
    --  From X, which is feasible within Slack.Primal, the objective improves
-   --  without end along Ray; no variable leaves its bounds, and a row moves
-   --  towards a bound by at most Slack.Dual per unit of improvement
-   --  (Theorem_Unbounded).
+   --  without end along Ray, by more than rounding errors could explain, and
+   --  no variable or row leaves its bounds (Theorem_Unbounded).
    function Proves_Unbounded
      (Model : Dense_Problem; X, Ray : Vector; Slack : Tolerances)
       return Boolean
    is
      (Is_Feasible (Model, Exact (X), Exact (Slack.Primal))
-      and then Descent (Model, Ray) > 0.0
       and then
-      Stays_Inside
-        (Model, Ray, Exact (Slack.Dual) * Descent (Model, Ray)))
+      Descent (Model, Ray)
+        > Exact (Slack.Dual)
+            * Dot (Sizes (Min_Cost (Model)), Sizes (Exact (Ray)),
+                   Model.Num_Vars)
+      and then Stays_Inside (Model, Ray, Exact (Slack.Dual)))
    with
      Global => null,
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars
@@ -396,6 +518,21 @@ is
      (if Last = 0 then 0.0
       else Bilinear (Q, U, V, Last - 1)
              + U (Last) * Row_Product (Q, Last, V, V'Last))
+   with
+     Global => null,
+     Pre    => Q'First (1) = 1 and then Q'First (2) = 1
+       and then U'First = 1 and then V'First = 1
+       and then Last <= Q'Last (1) and then Last <= U'Last
+       and then V'Last in 0 .. Q'Last (2),
+     Subprogram_Variant => (Decreases => Last);
+
+   --  The sizes of the same products, added up
+   function Bilinear_Size
+     (Q : Matrix; U, V : Real_Vector; Last : Natural) return Real
+   is
+     (if Last = 0 then 0.0
+      else Bilinear_Size (Q, U, V, Last - 1)
+             + abs U (Last) * Row_Size (Q, Last, V, V'Last))
    with
      Global => null,
      Pre    => Q'First (1) = 1 and then Q'First (2) = 1
@@ -437,6 +574,23 @@ is
                      Exact (Model.Linear.Cost (J))
                        + Row_Product (Model.Q, J, X, Model.Num_Vars));
 
+   --  The sizes of the terms of that
+   function Gradient_Size
+     (Model : Quadratic_Problem; X : Real_Vector) return Real_Vector
+   is
+     ([for J in 1 .. Model.Num_Vars =>
+         abs Exact (Model.Linear.Cost (J))
+           + Row_Size (Model.Q, J, X, Model.Num_Vars)])
+   with
+     Global => null,
+     Pre    => X'First = 1 and then X'Last = Model.Num_Vars,
+     Post   => Gradient_Size'Result'First = 1
+       and then Gradient_Size'Result'Last = Model.Num_Vars
+       and then (for all J in 1 .. Model.Num_Vars =>
+                   Gradient_Size'Result (J) =
+                     abs Exact (Model.Linear.Cost (J))
+                       + Row_Size (Model.Q, J, X, Model.Num_Vars));
+
    --  The bound that the tangent of the objective at X and the multipliers Y
    --  prove for a convex objective (Theorem_QP_Optimal)
    function Tangent_Bound
@@ -450,13 +604,16 @@ is
        and then Y'First = 1 and then Y'Last = Model.Num_Rows;
 
    --  The Karush-Kuhn-Tucker conditions, as the gap that they close: Answer.X
-   --  is feasible within Slack.Primal, and at most Slack.Gap above the bound
-   --  that its own gradient and Row_Dual prove.
+   --  is feasible within Slack.Primal, and its value at most Slack.Gap from
+   --  the bound that its own gradient and Row_Dual prove.
    function Proves_Optimal
      (Model : Quadratic_Problem; Answer : Solution; Slack : Tolerances)
       return Boolean
    is
-     (Is_Feasible (Model.Linear, Exact (Answer.X), Exact (Slack.Primal))
+     (Model.Linear.Sense = Minimize
+      and then Is_Symmetric (Model.Q)
+      and then
+      Is_Feasible (Model.Linear, Exact (Answer.X), Exact (Slack.Primal))
       and then
       abs (Objective_Value (Model, Exact (Answer.X))
              - Exact (Answer.Objective))
@@ -464,13 +621,14 @@ is
       and then
       Signs_Agree
         (Model.Linear, Gradient (Model, Exact (Answer.X)),
+         Gradient_Size (Model, Exact (Answer.X)),
          Oriented (Minimize, Answer.Row_Dual), Exact (Slack.Dual))
       and then
       Exact (Answer.Dual_Bound)
         <= Tangent_Bound
              (Model, Exact (Answer.X), Oriented (Minimize, Answer.Row_Dual))
       and then
-      Exact (Answer.Objective) - Exact (Answer.Dual_Bound)
+      abs (Exact (Answer.Objective) - Exact (Answer.Dual_Bound))
         <= Relative (Slack.Gap, Answer.Objective))
    with
      Global => null,
@@ -486,23 +644,27 @@ is
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars
        and then Ray'First = 1 and then Ray'Last = Model.Num_Vars;
 
-   --  The same as for a linear program, but for the curvature: a fall of F
-   --  by the slope at X loses at most Slack.Dual / 2 * F * F of it again. So
-   --  the objective falls by at least 1 / (2 * Slack.Dual) along Ray
+   --  The same as for a linear program: the objective falls at X along Ray,
+   --  and has no curvature there, both but for rounding errors
    --  (Theorem_QP_Unbounded).
    function Proves_Unbounded
      (Model : Quadratic_Problem; X, Ray : Vector; Slack : Tolerances)
       return Boolean
    is
-     (Is_Feasible (Model.Linear, Exact (X), Exact (Slack.Primal))
-      and then Descent (Model, X, Ray) > 0.0
+     (Model.Linear.Sense = Minimize
+      and then Is_Symmetric (Model.Q)
+      and then Is_Feasible (Model.Linear, Exact (X), Exact (Slack.Primal))
       and then
-      Stays_Inside
-        (Model.Linear, Ray, Exact (Slack.Dual) * Descent (Model, X, Ray))
+      Descent (Model, X, Ray)
+        > Exact (Slack.Dual)
+            * Dot (Gradient_Size (Model, Exact (X)), Sizes (Exact (Ray)),
+                   Model.Num_Vars)
+      and then Stays_Inside (Model.Linear, Ray, Exact (Slack.Dual))
       and then
       Curvature (Model, Exact (Ray))
-        <= Exact (Slack.Dual) * Descent (Model, X, Ray)
-             * Descent (Model, X, Ray))
+        <= Exact (Slack.Dual)
+             * Bilinear_Size (Model.Q, Exact (Ray), Exact (Ray),
+                              Model.Num_Vars))
    with
      Global => null,
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars

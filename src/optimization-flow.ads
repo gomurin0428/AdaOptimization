@@ -11,7 +11,7 @@ with Optimization.Types;
 --  prices (the dual potentials) leave no cheaper one; the theorems in
 --  Optimization.Spec.Flow.Lemmas say why that is so.
 package Optimization.Flow
-  with SPARK_Mode
+  with SPARK_Mode, Always_Terminates
 is
    pragma Assertion_Policy (Pre => Check);  --  in every build
 
@@ -57,8 +57,8 @@ is
    --    Optimal_Verified: Flow is a flow, and Potential proves it the cheapest
    --    Infeasible_Verified: Cut shows that there is no flow
    --    Iteration_Limit: more than Max_Augmentations would be needed
-   --    Invalid_Model: not Is_Valid (Net), or a total cost of more than
-   --      4 * 10 ** 18 in size
+   --    Invalid_Model: not Is_Valid (Net), or the costs of the arcs, added up
+   --      one after the other, get beyond 4 * 10 ** 18 in size
    --    Numerical_Difficulties: the exact check of the answer failed. No
    --      network is known that leads to this, but only the check is proved,
    --      not that the search always passes it.
@@ -127,7 +127,7 @@ is
    --  Whether the arcs of such a network fit into one
    function Is_Size (Num_Sources, Num_Destinations : Dimension) return Boolean
    is
-     (Num_Sources in 1 .. Max_Dimension / 2
+     (Num_Sources >= 1
       and then Num_Destinations in 1 .. Max_Dimension / 2 - 1
       and then
         Int64 (Num_Sources) * (Int64 (Num_Destinations) + 1) <= Max_Dimension)
@@ -154,6 +154,18 @@ is
        and then Destination <= Num_Destinations + 1,
      Post   => Route'Result <= Num_Arcs (Num_Sources, Num_Destinations);
 
+   --  The sum of the first amounts, up to Last
+   function Total_Of
+     (Amounts : Flow_Vector; Last : Natural) return Spec.Flow.Integer_Value
+   is
+     (if Last = 0 then 0
+      else Total_Of (Amounts, Last - 1) + Spec.Flow.Big (Amounts (Last)))
+   with
+     Ghost,
+     Global => null,
+     Pre    => Amounts'First = 1 and then Last <= Amounts'Last,
+     Subprogram_Variant => (Decreases => Last);
+
    --  The network for these goods. Good is False if the supplies or the
    --  demands add up to more than Max_Flow.
    procedure Set_Transportation
@@ -179,10 +191,18 @@ is
                (Cost, Supply, Demand, Net, I, J,
                 Route (Supply'Last, Demand'Last, I, J))))
        and then
+       Good = (Total_Of (Supply, Supply'Last) <= Spec.Flow.Big (Max_Flow)
+               and then
+               Total_Of (Demand, Demand'Last) <= Spec.Flow.Big (Max_Flow))
+       and then
        (if Good
         then (for all I in Supply'Range => Net.Supply (I) = Supply (I))
           and then (for all J in Demand'Range =>
-                      Net.Supply (Supply'Last + J) = -Demand (J)));
+                      Net.Supply (Supply'Last + J) = -Demand (J))
+          and then
+            Spec.Flow.Big (Net.Supply (Net.Num_Nodes))
+              = Total_Of (Demand, Demand'Last)
+                  - Total_Of (Supply, Supply'Last));
 
    --  Arc A leads from source I to destination J, or to the last node if
    --  there is no such destination.

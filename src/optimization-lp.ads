@@ -13,7 +13,7 @@ private with Optimization.Tableau;
 --  passed its check in Optimization.Certificates: a rounding error can lead
 --  to Numerical_Difficulties, but not to a wrong answer.
 package Optimization.LP
-  with SPARK_Mode
+  with SPARK_Mode, Always_Terminates
 is
    pragma Assertion_Policy (Pre => Check);  --  in every build
 

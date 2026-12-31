@@ -6,7 +6,7 @@ pragma Ada_2022;  --  A caller's project may be Ada 2012.
 --  in a buffer of its own. A problem that is only declared is the simplest one
 --  of its size: variables of zero or more, no costs, and rows without bounds.
 package Optimization.Types
-  with Pure, SPARK_Mode
+  with Pure, SPARK_Mode, Always_Terminates
 is
    --  The most variables or rows a problem can have. It keeps sums of sizes
    --  within Integer; the memory a problem needs sets the practical limit.
@@ -40,19 +40,20 @@ is
    subtype Tolerance is Long_Float range 1.0E-14 .. 1.0E-2;
 
    --  Primal: how far a point may violate a constraint, relative to the size
-   --  of its bound where that is above one. Dual: how far a reduced cost may
-   --  have the wrong sign where the bound that would justify it is infinite,
-   --  relative to the cost of the variable where that is above one. Gap: the
-   --  distance between the objective and its proved bound, relative to the
-   --  objective where that is above one.
+   --  of its bound where that is above one. Gap: the distance between the
+   --  objective and its proved bound, relative to the objective where that is
+   --  above one. Dual: how much of a sum has to be left if it is to count as
+   --  more than a rounding error, relative to the sizes of its terms. Only
+   --  the proofs about variables that lack a bound need it: there a reduced
+   --  cost must not have the wrong sign, which its bound would make up for.
    type Tolerances is record
       Primal : Tolerance := 1.0E-7;
-      Dual   : Tolerance := 1.0E-7;
+      Dual   : Tolerance := 1.0E-11;
       Gap    : Tolerance := 1.0E-7;
    end record;
 
    Default_Tolerances : constant Tolerances :=
-     (Primal => 1.0E-7, Dual => 1.0E-7, Gap => 1.0E-7);
+     (Primal => 1.0E-7, Dual => 1.0E-11, Gap => 1.0E-7);
 
    type Vector is array (Positive range <>) of Finite_Float;
    type Coeff_Vector is array (Positive range <>) of Coeff_Float;
@@ -172,16 +173,20 @@ is
    function Is_Whole (X : Long_Float) return Boolean is
      (Long_Float'Floor (X) = X);
 
-   --  The variables that must be whole numbers are, exactly.
+   --  The variables that must be whole numbers are, exactly, and they are
+   --  within their bounds without any tolerance.
    function Has_Whole_Numbers
      (Model : Mixed_Problem; X : Vector) return Boolean
    is
      (for all J in 1 .. Model.Num_Vars =>
-        (if Model.Is_Integer (J) then Is_Whole (X (J))))
+        (if Model.Is_Integer (J)
+         then Is_Whole (X (J))
+           and then X (J) in Model.Linear.Lower (J) .. Model.Linear.Upper (J)))
    with Pre => X'First = 1 and then X'Last = Model.Num_Vars;
 
    --  What the branch-and-bound method answers
    type Mixed_Solution (Num_Vars : Index) is record
+      --  As in Solution, what the status says nothing about is zero.
       Status     : Solve_Status := Invalid_Model;
 
       --  The linear programs solved, and the pivots that they took

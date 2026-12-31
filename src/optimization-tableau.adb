@@ -11,7 +11,7 @@ is
    is
       P : Long_Float := 1.0;
    begin
-      if Least = 0.0 then
+      if Least = 0.0 or else Greatest = 0.0 then
          return 1.0;
       end if;
       for K in 1 .. 60 loop
@@ -42,9 +42,7 @@ is
             pragma Loop_Invariant
               (Least in 0.0 .. 1.0E50 and then Greatest in 0.0 .. 1.0E50);
          end loop;
-         D.Row_Scale (I) :=
-           (if Greatest > 0.0 and then Least <= Greatest
-            then Balance (Least, Greatest) else 1.0);
+         D.Row_Scale (I) := Balance (Least, Greatest);
       end loop;
    end Scale_Rows;
 
@@ -64,9 +62,7 @@ is
          pragma Loop_Invariant
            (Least in 0.0 .. 1.0E50 and then Greatest in 0.0 .. 1.0E50);
       end loop;
-      D.Col_Scale (J) :=
-        (if Greatest > 0.0 and then Least <= Greatest
-         then Balance (Least, Greatest) else 1.0);
+      D.Col_Scale (J) := Balance (Least, Greatest);
    end Scale_Column;
 
    procedure Scale_Costs (Model : Dense_Problem; D : in out Dictionary) is
@@ -77,8 +73,7 @@ is
            (Greatest, abs Model.Cost (J) * D.Col_Scale (J));
          pragma Loop_Invariant (Greatest in 0.0 .. 1.0E50);
       end loop;
-      D.Cost_Scale :=
-        (if Greatest > 0.0 then Balance (Greatest, Greatest) else 1.0);
+      D.Cost_Scale := Balance (Greatest, Greatest);
    end Scale_Costs;
 
    procedure Set_Scales (Model : Dense_Problem; D : in out Dictionary) is
@@ -100,6 +95,7 @@ is
       for J in 1 .. D.Num_Vars loop
          Cost := Model.Cost (J) * D.Col_Scale (J) * D.Cost_Scale;
          D.Cost (J) := (if Model.Sense = Minimize then Cost else -Cost);
+         D.Cost_Size (J) := abs Cost;
       end loop;
    end Set_Costs;
 
@@ -149,7 +145,6 @@ is
    begin
       Reset (Model, D);
       D.Col_Place := [others => At_Lower];
-      D.Row_Place := [others => Basic];
    end Start;
 
    procedure Exchange (D : in out Dictionary; R, Q : Index)
@@ -214,14 +209,8 @@ is
             end loop;
             if R /= 0 then
                Exchange (D, R, J);
-            else
-               D.Col_Place (J) := At_Lower;
             end if;
          end if;
-      end loop;
-      for I in 1 .. D.Num_Rows loop
-         pragma Loop_Invariant (Is_Dictionary (D));
-         Put (D, D.B_Var (I), Basic);
       end loop;
       D.Pivots := 0;
    end Refactor;
@@ -229,15 +218,6 @@ is
    procedure Keep_Values (D : in out Dictionary) is
       V : Variable;
    begin
-      for I in 1 .. D.Num_Rows loop
-         pragma Loop_Invariant (Is_Dictionary (D));
-         V := D.B_Var (I);
-         if Is_Row (D, V) then
-            D.Row_Value (V - D.Num_Vars) := D.B_Value (I);
-         else
-            D.Col_Value (V) := D.B_Value (I);
-         end if;
-      end loop;
       for J in 1 .. D.Num_Vars loop
          pragma Loop_Invariant (Is_Dictionary (D));
          V := D.N_Var (J);
@@ -400,6 +380,118 @@ is
       end loop;
    end Set_Prices;
 
+   --  Col_Price and Col_Size for the costs of the phase at hand
+   procedure Set_Column_Prices
+     (Model : Dense_Problem; D : in out Dictionary; Phase_One : Boolean)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D) and then Is_Dictionary (D),
+     Post   => Is_Dictionary (D)
+   is
+      V            : Variable;
+      Factor, Term : Number;
+   begin
+      if Phase_One then
+         D.Col_Price := [others => 0.0];
+         D.Col_Size := [others => 0.0];
+         for I in 1 .. D.Num_Rows loop
+            V := D.B_Var (I);
+            if not Is_Row (D, V) then
+               D.Col_Price (V) := Clamp (D.B_Cost (I) / D.Col_Scale (V));
+               D.Col_Size (V) := abs D.Col_Price (V);
+            end if;
+         end loop;
+      else
+         for J in 1 .. D.Num_Vars loop
+            D.Col_Price (J) := Clamp (D.Cost (J) / D.Col_Scale (J));
+            D.Col_Size (J) := Clamp (D.Cost_Size (J) / D.Col_Scale (J));
+         end loop;
+      end if;
+      for I in 1 .. D.Num_Rows loop
+         Factor := Clamp (D.Row_Price (I) * D.Row_Scale (I));
+         if Factor /= 0.0 then
+            for J in 1 .. D.Num_Vars loop
+               Term := Clamp (Factor * Model.A (I, J));
+               D.Col_Price (J) := Clamp (D.Col_Price (J) - Term);
+               D.Col_Size (J) := Clamp (D.Col_Size (J) + abs Term);
+            end loop;
+         end if;
+      end loop;
+      for J in 1 .. D.Num_Vars loop
+         D.Col_Price (J) := Clamp (D.Col_Price (J) * D.Col_Scale (J));
+         D.Col_Size (J) := Clamp (D.Col_Size (J) * D.Col_Scale (J));
+      end loop;
+   end Set_Column_Prices;
+
+   procedure Set_Row_Prices
+     (Model : Dense_Problem; D : in out Dictionary; Phase_One : Boolean)
+   is
+      Passes     : constant := 2;
+      V          : Variable;
+      Left, Size : Number;
+   begin
+      for J in 1 .. D.Num_Vars loop
+         V := D.N_Var (J);
+         if Is_Row (D, V) then
+            D.Row_Price (V - D.Num_Vars) :=
+              (if D.Row_Place (V - D.Num_Vars) = Between then 0.0
+               else D.Price (J));
+         end if;
+      end loop;
+      for I in 1 .. D.Num_Rows loop
+         V := D.B_Var (I);
+         if Is_Row (D, V) then
+            D.Row_Price (V - D.Num_Vars) := -D.B_Cost (I);
+         end if;
+      end loop;
+
+      for Pass in 1 .. Passes loop
+         pragma Loop_Invariant (Is_Dictionary (D));
+         Set_Column_Prices (Model, D, Phase_One);
+         D.Price := [others => 0.0];
+         D.Noise := [others => 0.0];
+         for I in 1 .. D.Num_Rows loop
+            V := D.B_Var (I);
+            if not Is_Row (D, V) then
+               Left := D.Col_Price (V);
+               Size := D.Col_Size (V);
+               for J in 1 .. D.Num_Vars loop
+                  D.Price (J) :=
+                    Plus_Product (D.Price (J), Left, D.T (I, J));
+                  D.Noise (J) :=
+                    Plus_Product (D.Noise (J), Size, abs D.T (I, J));
+               end loop;
+            end if;
+         end loop;
+         for J in 1 .. D.Num_Vars loop
+            V := D.N_Var (J);
+            if Is_Row (D, V)
+              and then D.Row_Place (V - D.Num_Vars) /= Between
+            then
+               Left := Clamp (D.Row_Price (V - D.Num_Vars) + D.Price (J));
+               D.Row_Price (V - D.Num_Vars) :=
+                 (if abs Left > Row_Noise * D.Noise (J) then Left else 0.0);
+            end if;
+         end loop;
+      end loop;
+   end Set_Row_Prices;
+
+   procedure Set_True_Prices
+     (Model : Dense_Problem; D : in out Dictionary; Phase_One : Boolean)
+   is
+      V : Variable;
+   begin
+      Set_Column_Prices (Model, D, Phase_One);
+      for J in 1 .. D.Num_Vars loop
+         V := D.N_Var (J);
+         D.Price (J) :=
+           (if Is_Row (D, V) then D.Row_Price (V - D.Num_Vars)
+            elsif abs D.Col_Price (V) > Col_Noise * D.Col_Size (V)
+            then D.Col_Price (V)
+            else 0.0);
+      end loop;
+   end Set_True_Prices;
+
    -----------
    -- Steps --
    -----------
@@ -476,7 +568,9 @@ is
      Global => null,
      Pre    => abs Rate >= Pivot_Floor;
 
-   --  Longest is less than the late step of any row and any column.
+   --  Longest is the least of the late steps of the rows. Those of the columns
+   --  make no difference: Choose_Stop prefers a column whose own step is not
+   --  longer than this, and among such columns the one with the least step.
    procedure Get_Longest
      (D : Dictionary; Slack : Slack_Size; Longest : out Number)
    with
@@ -495,18 +589,6 @@ is
                Longest := Long_Float'Min
                  (Longest,
                   Late_Step (D.B_Value (I), Stop, D.B_Way (I), Slack));
-            end if;
-         end if;
-         pragma Loop_Invariant (Longest >= 0.0);
-      end loop;
-      for J in 1 .. D.Num_Vars loop
-         if abs D.N_Way (J) >= Pivot_Floor then
-            Stop := Stop_Of
-              (D.N_Value (J), D.N_Low (J), D.N_High (J), D.N_Way (J), Slack);
-            if abs Stop < No_Bound then
-               Longest := Long_Float'Min
-                 (Longest,
-                  Late_Step (D.N_Value (J), Stop, D.N_Way (J), Slack));
             end if;
          end if;
          pragma Loop_Invariant (Longest >= 0.0);
@@ -662,6 +744,17 @@ is
       Q, R, K    : Dimension;
       Stop, Step : Number;
       Idle       : Natural := 0;
+
+      --  How often the prices from A itself may still lead to another step,
+      --  and how often a step of phase two may still lead back to phase one.
+      --  Without a limit, two bases that the tolerances judge differently
+      --  could follow each other for ever.
+      Chances    : Natural := D.Num_Vars + D.Num_Rows;
+      Returns    : Natural := 10;
+
+      --  Prices up to this size wait for those from A itself to tell whether
+      --  they are more than rounding errors.
+      Floor      : constant := 1.0E-9;
    begin
       Set_Bounds (Model, D);
       Set_Values (D);
@@ -671,11 +764,27 @@ is
          pragma Loop_Variant (Increases => Count, Increases => Is_Fresh);
 
          Set_Phase (D, Slack, Phase_One);
+         if Phase_One and then not Was_One then
+            if Returns = 0 then
+               Ending := Failed;
+               return;
+            end if;
+            Returns := Returns - 1;
+         end if;
          if Phase_One or else Was_One or else Is_Fresh then
             Set_Prices (D, Phase_One);
          end if;
          Was_One := Phase_One;
-         Choose_Column (D, Idle > Patience, Slack, Q, Rises);
+         Choose_Column (D, Idle > Patience, Floor, Q, Rises);
+         if Q = 0 and then Is_Fresh then
+            Set_Row_Prices (Model, D, Phase_One);
+            Set_True_Prices (Model, D, Phase_One);
+            if Chances > 0 then
+               Chances := Chances - 1;
+               Choose_Column (D, Idle > Patience, 0.0, Q, Rises);
+            end if;
+         end if;
+
          if Q = 0 then
             --  Nothing lowers the cost; true only if the values are, too.
             if Is_Fresh then
@@ -690,11 +799,12 @@ is
          else
             Set_Way (D, Q, Rises);
             Choose_Stop (D, Idle > Patience, Slack, R, K, Stop, Step);
+            Count := Count + 1;
+            Is_Fresh := False;
             if R = 0 and then K = 0 then
                Ending := (if Phase_One then Failed else Unbounded);
                return;
             end if;
-            Count := Count + 1;
             Idle :=
               (if Step > 1.0E-12 then 0
                else Natural'Min (Idle, Patience) + 1);
@@ -704,9 +814,7 @@ is
             else
                Swap (D, R, Q, Stop);
             end if;
-            Is_Fresh := False;
             if D.Pivots >= Refresh_Interval then
-               Keep_Values (D);
                Refactor (Model, D);
                Set_Bounds (Model, D);
                Set_Values (D);
@@ -800,65 +908,40 @@ is
    end Get_Point;
 
    procedure Get_Multipliers
-     (Model  : Dense_Problem;
-      D      : in out Dictionary;
-      Factor : Number;
-      Y      : in out Vector)
+     (D : Dictionary; Factor : Number; Y : out Vector)
    is
-      Passes : constant := 3;
-      Left   : Finite_Float;
-      V      : Variable;
    begin
-      for Pass in 1 .. Passes loop
-         pragma Loop_Invariant (Is_Dictionary (D));
-         for J in 1 .. D.Num_Vars loop
-            V := D.N_Var (J);
-            if Is_Row (D, V) then
-               Y (V - D.Num_Vars) :=
-                 (if D.Row_Place (V - D.Num_Vars) = Between then 0.0
-                  else D.Price (J) * D.Row_Scale (V - D.Num_Vars));
-            end if;
-         end loop;
-         for I in 1 .. D.Num_Rows loop
-            V := D.B_Var (I);
-            if Is_Row (D, V) then
-               Y (V - D.Num_Vars) :=
-                 -(D.B_Cost (I) * D.Row_Scale (V - D.Num_Vars));
-            end if;
-         end loop;
-         exit when Pass = Passes;
-
-         for I in 1 .. D.Num_Rows loop
-            V := D.B_Var (I);
-            if not Is_Row (D, V) then
-               Left := 0.0;
-               for K in 1 .. D.Num_Rows loop
-                  Left := Plus_Wide (Left, -Model.A (K, V), Y (K));
-               end loop;
-               Left := Clamp (D.B_Cost (I) + Left * D.Col_Scale (V));
-               for J in 1 .. D.Num_Vars loop
-                  if Is_Row (D, D.N_Var (J)) then
-                     D.Price (J) :=
-                       Plus_Product (D.Price (J), Left, D.T (I, J));
-                  end if;
-               end loop;
-            end if;
-         end loop;
-      end loop;
       for K in Y'Range loop
-         if (Y (K) > 0.0 and then not Has_Lower (Model.Row_Min (K)))
-           or else (Y (K) < 0.0 and then not Has_Upper (Model.Row_Max (K)))
-         then
-            Y (K) := 0.0;
-         else
-            Y (K) := Plus_Wide (0.0, Y (K), Factor);
-         end if;
+         Y (K) := Plus_Wide
+           (0.0, Clamp (D.Row_Price (K) * D.Row_Scale (K)), Factor);
       end loop;
    end Get_Multipliers;
 
-   procedure Get_Ray
-     (Model : Dense_Problem; D : Dictionary; Ray : in out Vector)
-   is
+   --  The ways of the values, for those that are variables X
+   procedure Copy_Way (D : Dictionary; Ray : in out Vector)
+   with
+     Global => null,
+     Pre    => Is_Dictionary (D)
+       and then Ray'First = 1 and then Ray'Last = D.Num_Vars;
+
+   --  Price: by how much the rows outside the basis miss their way if X goes
+   --  along Ray. Noise: the sizes of the terms of that.
+   procedure Set_Misses
+     (Model : Dense_Problem; D : in out Dictionary; Ray : Vector)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D) and then Is_Dictionary (D)
+       and then Ray'First = 1 and then Ray'Last = Model.Num_Vars,
+     Post   => Is_Dictionary (D);
+
+   --  The ways of the basic values that make up for Price
+   procedure Correct_Basic_Way (D : in out Dictionary)
+   with
+     Global => null,
+     Pre    => Is_Dictionary (D),
+     Post   => Is_Dictionary (D);
+
+   procedure Copy_Way (D : Dictionary; Ray : in out Vector) is
       V : Variable;
    begin
       for J in 1 .. D.Num_Vars loop
@@ -872,6 +955,62 @@ is
          if not Is_Row (D, V) then
             Ray (V) := D.B_Way (I) * D.Col_Scale (V);
          end if;
+      end loop;
+   end Copy_Way;
+
+   procedure Set_Misses
+     (Model : Dense_Problem; D : in out Dictionary; Ray : Vector)
+   is
+      V                : Variable;
+      Miss, Size, Term : Number;
+   begin
+      for J in 1 .. D.Num_Vars loop
+         pragma Loop_Invariant (Is_Dictionary (D));
+         V := D.N_Var (J);
+         Miss := 0.0;
+         Size := 0.0;
+         if Is_Row (D, V) then
+            for K in 1 .. D.Num_Vars loop
+               Term := Clamp (Model.A (V - D.Num_Vars, K) * Ray (K));
+               Miss := Clamp (Miss - Term);
+               Size := Clamp (Size + abs Term);
+            end loop;
+            Miss := Plus_Product
+              (D.N_Way (J), Miss, D.Row_Scale (V - D.Num_Vars));
+            Size := Plus_Product
+              (abs D.N_Way (J), Size, D.Row_Scale (V - D.Num_Vars));
+         end if;
+         D.Price (J) := Miss;
+         D.Noise (J) := Size;
+      end loop;
+   end Set_Misses;
+
+   procedure Correct_Basic_Way (D : in out Dictionary) is
+      Way, Size : Number;
+   begin
+      for I in 1 .. D.Num_Rows loop
+         pragma Loop_Invariant (Is_Dictionary (D));
+         Way := D.B_Way (I);
+         Size := 0.0;
+         for J in 1 .. D.Num_Vars loop
+            Way := Plus_Product (Way, D.T (I, J), D.Price (J));
+            Size := Plus_Product (Size, abs D.T (I, J), D.Noise (J));
+         end loop;
+         D.B_Way (I) := (if abs Way > Row_Noise * Size then Way else 0.0);
+      end loop;
+   end Correct_Basic_Way;
+
+   procedure Get_Ray
+     (Model : Dense_Problem; D : in out Dictionary; Ray : in out Vector)
+   is
+      Passes : constant := 2;
+   begin
+      Copy_Way (D, Ray);
+      for Pass in 1 .. Passes loop
+         pragma Loop_Invariant (Is_Dictionary (D));
+         Set_Misses (Model, D, Ray);
+         Correct_Basic_Way (D);
+         Copy_Way (D, Ray);
       end loop;
       for J in Ray'Range loop
          if (Ray (J) < 0.0 and then Has_Lower (Model.Lower (J)))

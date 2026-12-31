@@ -20,7 +20,9 @@ is
       --  No point of the nodes that were closed has a smaller value.
       Least : Finite_Float := Finite_Float'Last;
 
-      --  Some nodes were closed without knowing what is in them.
+      --  Some nodes were closed without knowing what is in them: because
+      --  their linear programs took too many steps, or for other reasons.
+      Is_Stopped   : Boolean := False;
       Is_Undecided : Boolean := False;
 
       --  The value of every point is a whole number.
@@ -78,7 +80,7 @@ is
    -----------------------
 
    --  Node K is the box of the problem at hand, but with Low .. High for
-   --  variable J.
+   --  variable J. No node is empty.
    procedure Put_Node
      (Work      : in out Workspace;
       K, J      : Index;
@@ -87,6 +89,8 @@ is
    with
      Global => null,
      Pre    => K <= Work.Max_Nodes and then J <= Work.Num_Vars
+       and then Low <= High,
+     Post   => Work.Node.Lower (J) = Work.Node.Lower (J)'Old
    is
    begin
       for V in 1 .. Work.Num_Vars loop
@@ -119,10 +123,12 @@ is
       Is_Empty : out Boolean)
    with
      Global => null,
-     Pre    => Same_Size (Model, Work) and then Is_Valid (Model)
+     Pre    => Same_Size (Model, Work) and then Is_Valid (Model),
+     Post   => Is_Empty
+       = (for some J in 1 .. Model.Num_Vars =>
+            Work.Node.Lower (J) > Work.Node.Upper (J))
    is
-      Low, High          : Bound_Float;
-      Can_Rise, Can_Fall : Boolean;
+      Low, High : Bound_Float;
    begin
       Is_Empty := False;
       Work.Node := Model.Linear;
@@ -134,24 +140,19 @@ is
             Work.Node.Lower (J) := Low;
             Work.Node.Upper (J) := High;
          end if;
-
-         Can_Rise := True;
-         Can_Fall := True;
-         for I in 1 .. Model.Num_Rows loop
-            if Model.Linear.A (I, J) > 0.0 then
-               Can_Rise := Can_Rise
-                 and then not Has_Upper (Model.Linear.Row_Max (I));
-               Can_Fall := Can_Fall
-                 and then not Has_Lower (Model.Linear.Row_Min (I));
-            elsif Model.Linear.A (I, J) < 0.0 then
-               Can_Rise := Can_Rise
-                 and then not Has_Lower (Model.Linear.Row_Min (I));
-               Can_Fall := Can_Fall
-                 and then not Has_Upper (Model.Linear.Row_Max (I));
-            end if;
-         end loop;
-         Work.Roundings (J) :=
-           (if Can_Rise then Up elsif Can_Fall then Down else To_Nearest);
+         Work.Can_Rise (J) :=
+           (for all I in 1 .. Model.Num_Rows =>
+              (if Model.Linear.A (I, J) > 0.0
+               then not Has_Upper (Model.Linear.Row_Max (I))
+               elsif Model.Linear.A (I, J) < 0.0
+               then not Has_Lower (Model.Linear.Row_Min (I))));
+         pragma Loop_Invariant
+           (Is_Empty
+              = (for some K in 1 .. J =>
+                   Work.Node.Lower (K) > Work.Node.Upper (K)));
+         pragma Loop_Invariant
+           (for all K in J + 1 .. Model.Num_Vars =>
+              Work.Node.Lower (K) <= Work.Node.Upper (K));
       end loop;
    end Load;
 
@@ -179,12 +180,6 @@ is
      (Best - Bound <= 0.5 * Slack * Long_Float'Max (1.0, abs Bound))
    with Global => null;
 
-   --  A bound for whole numbers; all numbers that are larger than this are
-   --  whole.
-   function Round_Up (Bound : Finite_Float) return Finite_Float is
-     (if abs Bound <= 2.0 ** 52 then Long_Float'Ceiling (Bound) else Bound)
-   with Global => null;
-
    function Within_Node
      (Work : Workspace; J : Index; X : Finite_Float) return Finite_Float
    is
@@ -198,7 +193,9 @@ is
    --  ones by up to this if only rounding errors are to blame.
    Noise : constant := 1.0E-6;
 
-   --  The point of the linear program, with whole numbers where they must be
+   --  The point of the linear program, with whole numbers where they must be:
+   --  the nearest ones or, for Safely, larger ones where no row minds and
+   --  smaller ones elsewhere
    procedure Round_Point
      (Model : Mixed_Problem; Work : in out Workspace; Safely : Boolean)
    with
@@ -210,19 +207,12 @@ is
       for J in 1 .. Model.Num_Vars loop
          X := Work.Answer.X (J);
          if Model.Is_Integer (J) then
-            X := Within_Node (Work, J, X);
             Nearest := Long_Float'Rounding (X);
-            if not Safely or else abs (X - Nearest) <= Noise then
-               X := Nearest;
-            else
-               X := (case Work.Roundings (J) is
-                       when To_Nearest => Nearest,
-                       when Up         => Long_Float'Ceiling (X),
-                       when Down       => Long_Float'Floor (X));
-            end if;
             X := Within_Node
               (Work, J,
-               Long_Float'Max (-Max_Integer, Long_Float'Min (Max_Integer, X)));
+               (if not Safely or else abs (X - Nearest) <= Noise then Nearest
+                elsif Work.Can_Rise (J) then Long_Float'Ceiling (X)
+                else Long_Float'Floor (X)));
          end if;
          Work.Point (J) := X;
       end loop;
@@ -274,8 +264,7 @@ is
      (Model : Mixed_Problem;
       Work  : Workspace;
       J     : out Dimension;
-      Split : out Finite_Float;
-      Rises : out Boolean)
+      Split : out Finite_Float)
    with
      Global => null,
      Pre    => Same_Size (Model, Work),
@@ -285,21 +274,19 @@ is
         then Split >= Work.Node.Lower (J)
           and then Split + 1.0 <= Work.Node.Upper (J))
    is
-      Is_Solved   : constant Boolean := Work.Answer.Status = Optimal_Verified;
-      Low, High   : Bound_Float;
-      X, Cut      : Finite_Float;
-      Distance    : Long_Float;
-      Furthest    : Long_Float := -1.0;
+      Is_Solved : constant Boolean := Work.Answer.Status = Optimal_Verified;
+      Low, High : Bound_Float;
+      X, Cut    : Finite_Float;
+      Distance  : Long_Float;
+      Furthest  : Long_Float := -1.0;
    begin
       J := 0;
       Split := 0.0;
-      Rises := False;
       for K in 1 .. Model.Num_Vars loop
          Low := Work.Node.Lower (K);
          High := Work.Node.Upper (K);
          if Model.Is_Integer (K)
            and then Low >= -Max_Integer and then High <= Max_Integer
-           and then Low + 1.0 <= High
          then
             X := (if Is_Solved then Within_Node (Work, K, Work.Answer.X (K))
                   else 0.5 * (Low + High));
@@ -310,7 +297,6 @@ is
                J := K;
                Furthest := Distance;
                Split := Cut;
-               Rises := X - Split > 0.5;
             end if;
          end if;
          pragma Loop_Invariant (J <= K);
@@ -322,7 +308,8 @@ is
    end Choose_Branch;
 
    --  Replaces the node at hand by two smaller ones, if there is a variable
-   --  to split it by and room for them.
+   --  to split it by and room for them. The one with the smaller values comes
+   --  next.
    procedure Branch
      (Model : Mixed_Problem;
       Work  : in out Workspace;
@@ -336,23 +323,18 @@ is
        and then State.Has_Ray = State.Has_Ray'Old
        and then State.Is_Unbounded = State.Is_Unbounded'Old
    is
-      J       : Dimension;
-      Split   : Finite_Float;
-      Rises   : Boolean;
-      Lower_K : Index;
-      Upper_K : Index;
+      J     : Dimension;
+      Split : Finite_Float;
    begin
-      Choose_Branch (Model, Work, J, Split, Rises);
+      Choose_Branch (Model, Work, J, Split);
       if J = 0 or else State.Open + 2 > Work.Max_Nodes then
          State.Least := Long_Float'Min (State.Least, Bound);
          State.Is_Undecided := True;
          return;
       end if;
-      --  The last node is the next one: the side that X is closer to
-      Lower_K := State.Open + (if Rises then 1 else 2);
-      Upper_K := State.Open + (if Rises then 2 else 1);
-      Put_Node (Work, Lower_K, J, Work.Node.Lower (J), Split, Bound);
-      Put_Node (Work, Upper_K, J, Split + 1.0, Work.Node.Upper (J), Bound);
+      Put_Node
+        (Work, State.Open + 1, J, Split + 1.0, Work.Node.Upper (J), Bound);
+      Put_Node (Work, State.Open + 2, J, Work.Node.Lower (J), Split, Bound);
       State.Open := State.Open + 2;
    end Branch;
 
@@ -390,9 +372,8 @@ is
             if not State.Has_Ray then
                Bound := Signed (Model.Linear.Sense, Work.Answer.Dual_Bound);
                if State.Is_Whole then
-                  Bound := Round_Up (Bound);
+                  Bound := Long_Float'Ceiling (Bound);
                end if;
-               Bound := Long_Float'Max (Floor, Bound);
             end if;
             for Safely in Boolean loop
                Round_Point (Model, Work, Safely);
@@ -405,31 +386,24 @@ is
                pragma Loop_Invariant (not State.Is_Unbounded);
                pragma Loop_Invariant (Is_Kept (Model, Result, State, Slack));
             end loop;
-            if State.Has_Point and then Is_Near (State.Best, Bound, Slack.Gap)
-            then
-               State.Least := Long_Float'Min (State.Least, Bound);
-            else
-               Branch (Model, Work, State, Bound);
-            end if;
+            Branch (Model, Work, State, Bound);
 
          when Unbounded_Verified =>
             --  The ray leaves variables with two bounds alone, and thus the
-            --  whole numbers: it improves any feasible point. This node is
-            --  the next one again, now without a cost.
-            if State.Has_Ray then
-               Branch (Model, Work, State, Bound);
-            else
-               State.Has_Ray := True;
-               State.Has_Point := False;
-               State.Least := Finite_Float'First;
-               State.Open := State.Open + 1;
-               Result.Ray := Work.Answer.Ray;
-               Work.Node.Cost := [others => 0.0];
-            end if;
+            --  whole numbers: it improves any feasible point. To find one,
+            --  this node is the next one again, now without a cost.
+            State.Has_Ray := True;
+            State.Least := Finite_Float'First;
+            Result.Ray := Work.Answer.Ray;
+            State.Is_Unbounded := State.Has_Point
+              and then Certificates.Verify_Unbounded
+                         (Model.Linear, Result.X, Result.Ray, Slack);
+            State.Open := State.Open + 1;
+            Work.Node.Cost := [others => 0.0];
 
          when Iteration_Limit =>
             State.Least := Long_Float'Min (State.Least, Floor);
-            State.Is_Undecided := True;
+            State.Is_Stopped := True;
 
          when Numerical_Difficulties | Invalid_Model | Feasible_Suboptimal
             | Nonconvex_Objective =>
@@ -457,6 +431,7 @@ is
    begin
       if State.Is_Unbounded then
          Result.Status := Unbounded_Verified;
+         Result.Objective := 0.0;
          return;
       end if;
       Result.Ray := [others => 0.0];
@@ -473,7 +448,7 @@ is
          then
             Result.Status := Optimal_Verified;
          end if;
-      elsif State.Open > 0 then
+      elsif State.Open > 0 or else State.Is_Stopped then
          Result.Status := Iteration_Limit;
       elsif State.Is_Undecided then
          Result.Status := Numerical_Difficulties;
@@ -566,12 +541,79 @@ is
       for J in 1 .. Model.Num_Vars loop
          Model.Linear.Upper (J) := Long_Float (Copies (J));
          Model.Linear.A (1, J) := Weight (J);
+         pragma Loop_Invariant
+           (for all K in 1 .. J =>
+              Model.Linear.Upper (K) = Long_Float (Copies (K))
+              and then Model.Linear.A (1, K) = Weight (K));
       end loop;
    end Set_Knapsack;
 
    --------------------
    -- Lot assignment --
    --------------------
+
+   --  The columns of Lot, which follow those of the lots before it
+   procedure Set_Choices
+     (Cost, Load : Matrix;
+      Lot        : Index;
+      C          : in out Coeff_Vector;
+      A          : in out Matrix)
+   with
+     Global => null,
+     Pre    => Cost'First (1) = 1 and then Cost'First (2) = 1
+       and then Load'First (1) = 1 and then Load'First (2) = 1
+       and then Load'Last (1) = Cost'Last (1)
+       and then Load'Last (2) = Cost'Last (2)
+       and then Cost'Last (1) in Index and then Cost'Last (2) in Index
+       and then Cost'Last (1) <= Max_Dimension / Cost'Last (2)
+       and then C'First = 1 and then A'First (1) = 1 and then A'First (2) = 1
+       and then C'Last = Cost'Last (1) * Cost'Last (2)
+       and then A'Last (2) = C'Last
+       and then A'Last (1) = Cost'Last (1) + Cost'Last (2)
+       and then Lot <= Cost'Last (1),
+     Post   =>
+       (for all J in 1 .. (Lot - 1) * Cost'Last (2) => C (J) = C'Old (J))
+       and then
+       (for all I in A'Range (1) =>
+          (for all J in 1 .. (Lot - 1) * Cost'Last (2) =>
+             A (I, J) = A'Old (I, J)))
+       and then
+       (for all Line in Cost'Range (2) =>
+          Is_Choice
+            (Cost, Load, C, A, Lot, Line, Choice (Cost'Last (2), Lot, Line)))
+   is
+      Lines : constant Index := Cost'Last (2);
+      Start : constant Dimension := (Lot - 1) * Lines;
+   begin
+      pragma Assert (Start + Lines <= C'Last);
+      for Line in 1 .. Lines loop
+         C (Start + Line) := Cost (Lot, Line);
+         for I in A'Range (1) loop
+            A (I, Start + Line) :=
+              (if I = Lot then 1.0
+               elsif I = Cost'Last (1) + Line then Load (Lot, Line)
+               else 0.0);
+            pragma Loop_Invariant
+              (for all K in 1 .. I =>
+                 A (K, Start + Line) =
+                   (if K = Lot then 1.0
+                    elsif K = Cost'Last (1) + Line then Load (Lot, Line)
+                    else 0.0));
+            pragma Loop_Invariant
+              (for all K in A'Range (1) =>
+                 (for all J in 1 .. Start + Line - 1 =>
+                    A (K, J) = A'Loop_Entry (K, J)));
+         end loop;
+         pragma Loop_Invariant
+           (for all J in 1 .. Start => C (J) = C'Loop_Entry (J));
+         pragma Loop_Invariant
+           (for all K in A'Range (1) =>
+              (for all J in 1 .. Start => A (K, J) = A'Loop_Entry (K, J)));
+         pragma Loop_Invariant
+           (for all L in 1 .. Line =>
+              Is_Choice (Cost, Load, C, A, Lot, L, Start + L));
+      end loop;
+   end Set_Choices;
 
    procedure Set_Lot_Assignment
      (Cost, Load : Matrix;
@@ -580,7 +622,6 @@ is
    is
       Lots  : constant Index := Cost'Last (1);
       Lines : constant Index := Cost'Last (2);
-      J     : Dimension := 0;
    begin
       Model.Is_Integer := [others => True];
       Model.Linear.Sense := Minimize;
@@ -589,22 +630,41 @@ is
       Model.Linear.Upper := [others => 1.0];
       Model.Linear.A := [others => [others => 0.0]];
       Model.Linear.Row_Min := [others => -Infinity_Bound];
-      Model.Linear.Row_Max := [others => Infinity_Bound];
-      for Line in 1 .. Lines loop
-         Model.Linear.Row_Max (Lots + Line) := Capacity (Line);
-      end loop;
+      Model.Linear.Row_Max := [others => 1.0];
       for Lot in 1 .. Lots loop
          Model.Linear.Row_Min (Lot) := 1.0;
-         Model.Linear.Row_Max (Lot) := 1.0;
-         for Line in 1 .. Lines loop
-            pragma Loop_Invariant (J = (Lot - 1) * Lines + Line - 1);
-            pragma Assert (Lot * Lines <= Lots * Lines);
-            J := J + 1;
-            Model.Linear.Cost (J) := Cost (Lot, Line);
-            Model.Linear.A (Lot, J) := 1.0;
-            Model.Linear.A (Lots + Line, J) := Load (Lot, Line);
-         end loop;
-         pragma Loop_Invariant (J = Lot * Lines);
+         pragma Loop_Invariant
+           (for all K in 1 .. Lot => Model.Linear.Row_Min (K) = 1.0);
+         pragma Loop_Invariant
+           (for all I in Lot + 1 .. Model.Num_Rows =>
+              not Has_Lower (Model.Linear.Row_Min (I)));
+      end loop;
+      for Line in 1 .. Lines loop
+         Model.Linear.Row_Max (Lots + Line) := Capacity (Line);
+         pragma Loop_Invariant
+           (for all Lot in 1 .. Lots => Model.Linear.Row_Max (Lot) = 1.0);
+         pragma Loop_Invariant
+           (for all L in 1 .. Line =>
+              Model.Linear.Row_Max (Lots + L) = Capacity (L));
+      end loop;
+      for Lot in 1 .. Lots loop
+         Set_Choices (Cost, Load, Lot, Model.Linear.Cost, Model.Linear.A);
+         pragma Assert
+           (for all K in 1 .. Lot - 1 =>
+              (for all Line in 1 .. Lines =>
+                 Choice (Lines, K, Line) <= (Lot - 1) * Lines
+                 and then
+                 Is_Choice
+                   (Cost, Load, Model.Linear.Cost, Model.Linear.A, K, Line,
+                    Choice (Lines, K, Line))));
+         pragma Loop_Invariant
+           (for all K in 1 .. Lot =>
+              (for all Line in 1 .. Lines =>
+                 Choice (Lines, K, Line) <= Lot * Lines
+                 and then
+                 Is_Choice
+                   (Cost, Load, Model.Linear.Cost, Model.Linear.A, K, Line,
+                    Choice (Lines, K, Line))));
       end loop;
    end Set_Lot_Assignment;
 
@@ -884,6 +944,7 @@ is
       Is_All := False;
       for P in Pieces'Range loop
          Smallest := Int64'Min (Smallest, Size (Pieces, Kerf, P));
+         pragma Loop_Invariant (Smallest >= 1);
       end loop;
       Fill (Pieces, Kerf, Patterns, 1, Room, Rest);
       for Step in 1 .. Max_Steps loop
@@ -907,18 +968,40 @@ is
             Lemma_Still_Cut (Before, Patterns, Pieces, Kerf, Room, Last);
          end;
          if Is_End then
-            Is_All := True;
+            Is_All := Room / Smallest <= Int64 (Count'Last);
             return;
          end if;
       end loop;
    end Make_Patterns;
+
+   function Most_Uses
+     (Patterns : Pattern_Table; Demand : Count_Vector; K : Positive)
+      return Count
+   is
+      Most : Count := 0;
+      Uses : Count;
+   begin
+      for P in Demand'Range loop
+         if Patterns (K, P) > 0 then
+            Uses := (Demand (P) + Patterns (K, P) - 1) / Patterns (K, P);
+            pragma Assert
+              (Int64 (Uses) * Int64 (Patterns (K, P)) >= Int64 (Demand (P)));
+            Most := Natural'Max (Most, Uses);
+         end if;
+         pragma Loop_Invariant
+           (for all Q in 1 .. P =>
+              (if Patterns (K, Q) > 0
+               then Int64 (Most) * Int64 (Patterns (K, Q))
+                      >= Int64 (Demand (Q))));
+      end loop;
+      return Most;
+   end Most_Uses;
 
    procedure Set_Cutting_Stock
      (Patterns : Pattern_Table;
       Demand   : Count_Vector;
       Model    : out Mixed_Problem)
    is
-      Most : Count;
    begin
       Model.Is_Integer := [others => True];
       Model.Linear.Sense := Minimize;
@@ -930,18 +1013,31 @@ is
       Model.Linear.Row_Max := [others => Infinity_Bound];
       for P in Demand'Range loop
          Model.Linear.Row_Min (P) := Long_Float (Demand (P));
+         for K in 1 .. Model.Num_Vars loop
+            Model.Linear.A (P, K) := Long_Float (Patterns (K, P));
+            pragma Loop_Invariant
+              (for all L in 1 .. K =>
+                 Model.Linear.A (P, L) = Long_Float (Patterns (L, P)));
+            pragma Loop_Invariant
+              (for all Q in 1 .. P - 1 =>
+                 (for all L in 1 .. Model.Num_Vars =>
+                    Model.Linear.A (Q, L) = Long_Float (Patterns (L, Q))));
+         end loop;
+         pragma Loop_Invariant
+           (for all Q in 1 .. P =>
+              Model.Linear.Row_Min (Q) = Long_Float (Demand (Q)));
+         pragma Loop_Invariant
+           (for all Q in 1 .. P =>
+              (for all L in 1 .. Model.Num_Vars =>
+                 Model.Linear.A (Q, L) = Long_Float (Patterns (L, Q))));
       end loop;
       for K in 1 .. Model.Num_Vars loop
-         --  More than this many of the pattern are of no use.
-         Most := 0;
-         for P in Demand'Range loop
-            Model.Linear.A (P, K) := Long_Float (Patterns (K, P));
-            if Patterns (K, P) > 0 then
-               Most := Natural'Max
-                 (Most, (Demand (P) + Patterns (K, P) - 1) / Patterns (K, P));
-            end if;
-         end loop;
-         Model.Linear.Upper (K) := Long_Float (Most);
+         Model.Linear.Upper (K) :=
+           Long_Float (Most_Uses (Patterns, Demand, K));
+         pragma Loop_Invariant
+           (for all L in 1 .. K =>
+              Model.Linear.Upper (L)
+                = Long_Float (Most_Uses (Patterns, Demand, L)));
       end loop;
    end Set_Cutting_Stock;
 

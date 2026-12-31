@@ -5,7 +5,7 @@ with Ada.Numerics.Big_Numbers.Big_Integers;
 --  What the certificates of assignments and network flows mean, in exact
 --  integer arithmetic
 package Optimization.Spec.Flow
-  with Ghost, SPARK_Mode
+  with Ghost, SPARK_Mode, Always_Terminates
 is
    use Ada.Numerics.Big_Numbers.Big_Integers;
 

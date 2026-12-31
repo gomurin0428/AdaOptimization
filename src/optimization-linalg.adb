@@ -108,6 +108,9 @@ is
       T : constant Long_Float := Sum (E.Mid, P);
       G : Long_Float;
    begin
+      if A = 0.0 or else B = 0.0 then
+         return;  --  no error at all, not even Tiny
+      end if;
       if abs P > Finite_Float'Last or else abs T > Finite_Float'Last then
          E := No_Enclosure;
          return;
@@ -129,6 +132,9 @@ is
       P : constant Long_Float := Product (A, B);
       G : Long_Float;
    begin
+      if A = 0.0 or else B = 0.0 then
+         return;
+      end if;
       if P > Finite_Float'Last then
          E := No_Enclosure;
          return;
@@ -245,5 +251,47 @@ is
                0.0 - Spec.Column_Product (A, J, Oriented (Sense, Y), I)));
       end loop;
    end Subtract_Column_Product;
+
+   -----------
+   -- Sizes --
+   -----------
+
+   procedure Add_Dot_Size
+     (E : in out Enclosure; Sense : Objective_Sense;
+      C : Coeff_Vector; X : Vector) is
+   begin
+      for J in X'Range loop
+         Add_Product (E, Magnitude (C (J)), Magnitude (X (J)));
+         pragma Loop_Invariant
+           (Has_Added
+              (E, E'Loop_Entry,
+               Spec.Dot (Sizes (Oriented (Sense, C)), Sizes (Exact (X)),
+                         J)));
+      end loop;
+   end Add_Dot_Size;
+
+   procedure Add_Row_Size
+     (E : in out Enclosure; A : Matrix; I : Positive; X : Vector) is
+   begin
+      for J in X'Range loop
+         Add_Product (E, Magnitude (A (I, J)), Magnitude (X (J)));
+         pragma Loop_Invariant
+           (Has_Added
+              (E, E'Loop_Entry, Spec.Row_Size (A, I, Exact (X), J)));
+      end loop;
+   end Add_Row_Size;
+
+   procedure Add_Column_Size
+     (E : in out Enclosure; A : Matrix; J : Positive;
+      Sense : Objective_Sense; Y : Vector) is
+   begin
+      for I in Y'Range loop
+         Add_Product (E, Magnitude (A (I, J)), Magnitude (Y (I)));
+         pragma Loop_Invariant
+           (Has_Added
+              (E, E'Loop_Entry,
+               Spec.Column_Size (A, J, Oriented (Sense, Y), I)));
+      end loop;
+   end Add_Column_Size;
 
 end Optimization.Linalg;

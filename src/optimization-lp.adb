@@ -51,16 +51,13 @@ is
          pragma Loop_Invariant (Is_Dictionary (Work.Core));
          pragma Loop_Invariant (Count <= Max_Iterations);
          Run
-           (Model, Work.Core,
-            (case Tightness is
-               when 1 | 2 => 1.0E-9, when 3 => 1.0E-11, when others => 1.0E-7),
-            Max_Iterations, Count, Ending);
+           (Model, Work.Core, Pass_Slack (Tightness, Slack), Max_Iterations,
+            Count, Ending);
          Clear (Result, Numerical_Difficulties, Count);
          case Ending is
             when Optimal =>
                Get_Multipliers
-                 (Model, Work.Core, Sign / Work.Core.Cost_Scale,
-                  Result.Row_Dual);
+                 (Work.Core, Sign / Work.Core.Cost_Scale, Result.Row_Dual);
                Get_Point (Model, Work.Core, Result.X);
                Certificates.Certify (Model, Result, Slack);
                if Result.Status = Optimal_Verified then
@@ -68,7 +65,7 @@ is
                end if;
 
             when Infeasible =>
-               Get_Multipliers (Model, Work.Core, 1.0, Result.Farkas);
+               Get_Multipliers (Work.Core, 1.0, Result.Farkas);
                Result.Status := Infeasible_Verified;
                if Certificates.Verify_Infeasible (Model, Result, Slack) then
                   return;

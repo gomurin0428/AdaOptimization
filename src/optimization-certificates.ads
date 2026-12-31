@@ -15,7 +15,7 @@ with Optimization.Types;
 --  The answers can come from any solver: the signs and the scale of the
 --  multipliers are those that most solvers use (docs/formulations.md).
 package Optimization.Certificates
-  with SPARK_Mode
+  with SPARK_Mode, Always_Terminates
 is
    pragma Assertion_Policy (Pre => Check);  --  in every build
 
@@ -74,7 +74,8 @@ is
         then Spec.Proves_Optimal (Model, Answer, Slack));
 
    --  Answer.Farkas combines the rows into one that no point within the
-   --  bounds of the variables satisfies.
+   --  bounds of the variables satisfies, even if all bounds give way by
+   --  Slack.Primal.
    function Verify_Infeasible
      (Model  : Dense_Problem;
       Answer : Solution;
@@ -84,7 +85,7 @@ is
      Pre    => Same_Shape (Model, Answer),
      Post   =>
        (if Verify_Infeasible'Result
-        then Spec.Proves_Infeasible (Model, Answer.Farkas, Slack.Dual));
+        then Spec.Proves_Infeasible (Model, Answer.Farkas, Slack));
 
    --  From the feasible point Answer.X, the objective improves for ever along
    --  Answer.Ray.
@@ -121,7 +122,8 @@ is
      Global => null,
      Post   =>
        (if Verify_Gap'Result
-        then Spec.Oriented (Sense, Objective) - Spec.Oriented (Sense, Bound)
+        then abs (Spec.Oriented (Sense, Objective)
+                    - Spec.Oriented (Sense, Bound))
                <= Spec.Relative (Slack, Objective));
 
    ------------------------
@@ -245,6 +247,7 @@ is
        (if Proved
         then Spec.Signs_Agree
                (Model, Spec.Min_Cost (Model),
+                Spec.Sizes (Spec.Min_Cost (Model)),
                 Spec.Oriented (Model.Sense, Row_Dual), Spec.Exact (Slack))
           and then
              Spec.Oriented (Model.Sense, Bound)
@@ -268,6 +271,7 @@ is
        (if Proved
         then Spec.Signs_Agree
                (Model.Linear, Spec.Gradient (Model, Spec.Exact (X)),
+                Spec.Gradient_Size (Model, Spec.Exact (X)),
                 Spec.Oriented (Minimize, Row_Dual), Spec.Exact (Slack))
           and then
              Spec.Exact (Bound)

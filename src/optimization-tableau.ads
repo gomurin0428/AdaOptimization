@@ -9,7 +9,7 @@ with Optimization.Types;
 --  step ends, stays within its arrays and overflows nothing; the answers are
 --  for Optimization.Certificates to check.
 private package Optimization.Tableau
-  with SPARK_Mode
+  with SPARK_Mode, Always_Terminates
 is
    use Optimization.Types;
 
@@ -55,6 +55,12 @@ is
    --  A tolerance
    subtype Slack_Size is Long_Float range 0.0 .. 1.0;
 
+   --  What a multiplier, and a reduced cost, are at least if they are more
+   --  than rounding errors, relative to the sizes of the terms of their sums.
+   --  The second one leaves room below the tolerance of the certificates.
+   Row_Noise : constant := 1.0E-14;
+   Col_Noise : constant := 1.0E-12;
+
    function Has_Low (Low : Number) return Boolean is (Low > -No_Bound);
    function Has_High (High : Number) return Boolean is (High < No_Bound);
 
@@ -65,13 +71,24 @@ is
      Global => null,
      Post   => Margin'Result >= 0.0;
 
-   --  The power of two (between 2 ** (-30) and 2 ** 30) that brings the
-   --  geometric mean of two sizes closest to one
+   --  How far a value may be beyond its bound in each of the passes that a
+   --  solver makes until an answer proves right. The last pass allows nearly
+   --  as much as the check of the answer.
+   function Pass_Slack (Pass : Positive; Slack : Tolerances) return Slack_Size
+   is
+     (case Pass is
+         when 1 | 2  => Long_Float'Min (1.0E-9, 0.1 * Slack.Primal),
+         when 3      => Long_Float'Min (1.0E-11, 0.01 * Slack.Primal),
+         when others => 0.9 * Slack.Primal)
+   with Global => null;
+
+   --  The power of two (between 2 ** (-31) and 2 ** 31) that brings the
+   --  geometric mean of two sizes closest to one, or 1.0 if one of them is
+   --  zero
    function Balance (Least, Greatest : Number) return Scale_Factor
    with
      Global => null,
-     Pre    => Least >= 0.0 and then Greatest <= 1.0E50
-       and then Least <= Greatest,
+     Pre    => Least in 0.0 .. 1.0E50 and then Greatest in 0.0 .. 1.0E50,
      Post   => Balance'Result in 2.0 ** (-31) .. 2.0 ** 31;
 
    --------------------
@@ -104,7 +121,7 @@ is
       Col_Place : Place_Vector (1 .. Num_Vars) := [others => At_Zero];
       Row_Place : Place_Vector (1 .. Num_Rows) := [others => At_Zero];
 
-      --  Their values when Keep_Values was last called
+      --  The values that Keep_Values found the last time
       Col_Value : Number_Vector (1 .. Num_Vars) := [others => 0.0];
       Row_Value : Number_Vector (1 .. Num_Rows) := [others => 0.0];
 
@@ -113,12 +130,20 @@ is
       N_Value, N_Low, N_High : Number_Vector (1 .. Num_Vars) :=
         [others => 0.0];
 
-      --  The costs of the variables X; those of the basic variables in the
-      --  phase at hand, and what a unit of each of the others adds to the
-      --  cost if the basic ones follow it
-      Cost   : Number_Vector (1 .. Num_Vars) := [others => 0.0];
-      B_Cost : Number_Vector (1 .. Num_Rows) := [others => 0.0];
-      Price  : Number_Vector (1 .. Num_Vars) := [others => 0.0];
+      --  The costs of the variables X, and the sizes of the terms that these
+      --  are sums of; the costs of the basic variables in the phase at hand,
+      --  and what a unit of each of the others adds to the cost if the basic
+      --  ones follow it
+      Cost, Cost_Size : Number_Vector (1 .. Num_Vars) := [others => 0.0];
+      B_Cost          : Number_Vector (1 .. Num_Rows) := [others => 0.0];
+      Price           : Number_Vector (1 .. Num_Vars) := [others => 0.0];
+
+      --  The same from A itself, in place of T, when the method comes to its
+      --  end: the multipliers of the rows, what they leave of the costs of
+      --  the variables X, and the sizes of the terms of these sums
+      Row_Price           : Number_Vector (1 .. Num_Rows) := [others => 0.0];
+      Col_Price, Col_Size : Number_Vector (1 .. Num_Vars) := [others => 0.0];
+      Noise               : Number_Vector (1 .. Num_Vars) := [others => 0.0];
 
       --  The way that the values go next
       B_Way : Number_Vector (1 .. Num_Rows) := [others => 0.0];
@@ -199,7 +224,8 @@ is
      Pre    => Same_Size (Model, D) and then Is_Dictionary (D),
      Post   => Is_Dictionary (D);
 
-   --  The basis of the rows, with every variable at its lower bound
+   --  The basis of the rows, for Set_Bounds with every variable X at its
+   --  lower bound
    procedure Start (Model : Dense_Problem; D : in out Dictionary)
    with
      Global => null,
@@ -217,14 +243,15 @@ is
      Post   => Is_Dictionary (D);
 
    --  Computes T from A again for the same basis. A variable that would need
-   --  too small a pivot stays out of it.
+   --  too small a pivot stays out of it; Set_Bounds then finds a place for it.
    procedure Refactor (Model : Dense_Problem; D : in out Dictionary)
    with
      Global => null,
      Pre    => Same_Size (Model, D),
      Post   => Is_Dictionary (D);
 
-   --  The values by variable, for Set_Bounds after a Refactor
+   --  The values of the variables outside the basis, for Set_Bounds after a
+   --  Refactor
    procedure Keep_Values (D : in out Dictionary)
    with
      Global => null,
@@ -233,7 +260,7 @@ is
 
    --  Puts every variable outside the basis at one of its bounds, the one it
    --  was at if that still exists, or as close to its kept value as its
-   --  bounds allow if it is Between them.
+   --  bounds allow if it is Between them. The others become Basic.
    procedure Set_Bounds (Model : Dense_Problem; D : in out Dictionary)
    with
      Global => null,
@@ -267,6 +294,25 @@ is
    with
      Global => null,
      Pre    => Is_Dictionary (D),
+     Post   => Is_Dictionary (D);
+
+   --  Row_Price for the costs of the phase at hand, from Price. Corrections
+   --  make up for the error of T: they bring the reduced costs of the basic
+   --  variables back to zero. What is no more than a rounding error becomes
+   --  zero.
+   procedure Set_Row_Prices
+     (Model : Dense_Problem; D : in out Dictionary; Phase_One : Boolean)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D) and then Is_Dictionary (D),
+     Post   => Is_Dictionary (D);
+
+   --  Price from Row_Price and A, with the same treatment of rounding errors
+   procedure Set_True_Prices
+     (Model : Dense_Problem; D : in out Dictionary; Phase_One : Boolean)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D) and then Is_Dictionary (D),
      Post   => Is_Dictionary (D);
 
    -----------------------
@@ -383,30 +429,25 @@ is
        and then X'First = 1 and then X'Last = Model.Num_Vars,
      Post   => Is_Dictionary (D);
 
-   --  The multipliers of the rows for the costs of the phase at hand, times
-   --  Factor: the reduced costs of the rows. Corrections make up for the
-   --  error of T: they bring the reduced costs of the basic variables back
-   --  to zero. A multiplier with a sign that only an absent bound would allow
-   --  is noise, and becomes zero.
+   --  The multipliers of the rows, Row_Price, in the units of the problem and
+   --  times Factor
    procedure Get_Multipliers
-     (Model  : Dense_Problem;
-      D      : in out Dictionary;
-      Factor : Number;
-      Y      : in out Vector)
+     (D : Dictionary; Factor : Number; Y : out Vector)
    with
      Global => null,
-     Pre    => Same_Size (Model, D) and then Is_Dictionary (D)
-       and then abs Factor <= 2.0 ** 71
-       and then Y'First = 1 and then Y'Last = Model.Num_Rows,
-     Post   => Is_Dictionary (D);
+     Pre    => abs Factor <= 2.0 ** 71
+       and then Y'First = 1 and then Y'Last = D.Num_Rows;
 
-   --  The way of the values as one of the variables X. What would leave a
-   --  bound is noise, and becomes zero.
+   --  The way of the values as one of the variables X. Corrections make up
+   --  for the error of T: they keep the rows outside the basis in place.
+   --  What is no more than a rounding error, or would leave a bound, becomes
+   --  zero. Uses Price and Noise.
    procedure Get_Ray
-     (Model : Dense_Problem; D : Dictionary; Ray : in out Vector)
+     (Model : Dense_Problem; D : in out Dictionary; Ray : in out Vector)
    with
      Global => null,
      Pre    => Same_Size (Model, D) and then Is_Dictionary (D)
-       and then Ray'First = 1 and then Ray'Last = Model.Num_Vars;
+       and then Ray'First = 1 and then Ray'Last = Model.Num_Vars,
+     Post   => Is_Dictionary (D);
 
 end Optimization.Tableau;

@@ -4,7 +4,7 @@ with Optimization.Types;
 
 --  From matrices with few entries to the dense ones of the problems
 package Optimization.Sparse
-  with SPARK_Mode
+  with SPARK_Mode, Always_Terminates
 is
    pragma Assertion_Policy (Pre => Check);  --  in every build
 

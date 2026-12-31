@@ -1,8 +1,8 @@
 /* AdaOptimization: optimization solvers with machine-checked answers.
  *
- * The C API of the shared library "adaoptimization". The solvers are written
- * in Ada/SPARK and proved free of run-time errors; this layer checks and
- * copies what comes from C, and is not proved itself.
+ * The C API of the shared library "adaoptimization", for 64-bit systems. The
+ * solvers are written in Ada/SPARK and proved free of run-time errors; this
+ * layer checks and copies what comes from C, and is not proved itself.
  *
  * Every function that solves something
  *   - takes its memory from the caller. adaopt_..._workspace_size says how
@@ -12,9 +12,12 @@
  *   - returns an adaopt_result, which says whether the call made sense. What
  *     the solver found is in the status of the solution.
  *
- * What the library cannot check: that each array has the length given here,
- * is aligned for its type, does not overlap the workspace, and is not changed
- * by anyone else during a call.
+ * What the library cannot check: that each pointer other than NULL leads to an
+ * array of the length given here, which is aligned for its type, does not
+ * overlap the workspace, and is not changed by anyone else during a call.
+ *
+ * Loading the library installs no signal handler. (On macOS, it gives the
+ * thread that loads it another alternate signal stack, so do not unload it.)
  *
  * Matrices are dense and stored by rows. Indexes start at 0.
  *
@@ -79,12 +82,17 @@ typedef enum adaopt_status {
 /* The most variables, rows, nodes or arcs */
 #define ADAOPT_MAX_DIMENSION 1048576
 
-/* Each from 1e-14 to 1e-2; a null pointer in their place means 1e-7 for all.
- * docs/formulations.md says what they mean. */
+/* Each from 1e-14 to 1e-2; a null pointer in their place means the values
+ * given here. docs/formulations.md says what they mean exactly. */
 typedef struct adaopt_tolerances {
-    double primal;
-    double dual;
-    double gap;
+    double primal;          /* 1e-7: how far a point may violate a constraint,
+                             * relative to the size of its bound */
+    double dual;            /* 1e-11: how much of a sum may be a rounding
+                             * error, relative to the sizes of its terms. An
+                             * answer of another solver may need as much as
+                             * that solver was allowed, such as 1e-7. */
+    double gap;             /* 1e-7: how far the objective value may be from
+                             * its bound, relative to its size */
 } adaopt_tolerances;
 
 /* Minimize (sense 0) or maximize (sense 1) cost * x subject to
@@ -107,12 +115,13 @@ typedef struct adaopt_problem {
 typedef struct adaopt_solution {
     int32_t status;         /* adaopt_status */
     int32_t iterations;
-    double objective;
-    double dual_bound;      /* no feasible point is better than this */
-    double *x;              /* num_vars: the best point (or a feasible one, if
-                             * the problem is unbounded) */
-    double *row_dual;       /* num_rows: how the best objective value changes
-                             * with the bound that a row is held at */
+    double objective;       /* optimal: the value of x */
+    double dual_bound;      /* optimal: no feasible point is better than this,
+                             * which is within the gap of the objective */
+    double *x;              /* num_vars: optimal, the best point; unbounded, a
+                             * feasible one */
+    double *row_dual;       /* num_rows: optimal, how the best objective value
+                             * changes with the bound that a row is held at */
     double *farkas;         /* num_rows: infeasible, multipliers of the rows
                              * that prove it */
     double *ray;            /* num_vars: unbounded, the direction in which the
@@ -133,17 +142,23 @@ ADAOPT_API int32_t adaopt_lp_solve(const adaopt_problem *problem,
                                    void *workspace, size_t workspace_size,
                                    adaopt_solution *solution);
 
-/* Checks x and row_dual, from any solver, and fills in the rest: the status
- * (ADAOPT_OPTIMAL_VERIFIED, or ADAOPT_NUMERICAL_DIFFICULTIES if they do not
- * prove that), the objective and the bound. */
+/* Checks x and row_dual, from any solver, and writes the rest: the status
+ * (ADAOPT_OPTIMAL_VERIFIED, ADAOPT_NUMERICAL_DIFFICULTIES if they do not prove
+ * that, or ADAOPT_INVALID_MODEL), the objective, the bound, and zeros for what
+ * is left. Nothing but x and row_dual is read. The elements of row_dual that
+ * have a sign which their row does not allow come back as zeros: solvers leave
+ * some of the size of rounding errors. */
 ADAOPT_API int32_t adaopt_lp_certify(const adaopt_problem *problem,
                                      const adaopt_tolerances *tolerances,
                                      void *workspace, size_t workspace_size,
                                      adaopt_solution *solution);
 
-/* Sets *verified to 1 if the solution, from any solver, proves what its
- * status says (optimal, infeasible or unbounded), and to 0 otherwise. NULL
- * arrays count as zeros. */
+/* Sets *verified to 1 if the solution proves what its status says, and to 0
+ * otherwise: optimal with x, row_dual, objective and dual_bound, infeasible
+ * with farkas, unbounded with x and ray. Nothing else is read, and NULL arrays
+ * count as zeros. Every number is held to its word: a dual_bound that is just
+ * the objective is a little too good in most cases, so an optimal solution of
+ * another solver should go through adaopt_lp_certify instead. */
 ADAOPT_API int32_t adaopt_lp_verify(const adaopt_problem *problem,
                                     const adaopt_tolerances *tolerances,
                                     void *workspace, size_t workspace_size,
@@ -161,8 +176,8 @@ ADAOPT_API size_t adaopt_qp_workspace_size(int32_t num_vars,
 
 /* warm_start 1: go on from the answer that the last call with this workspace
  * found for a problem of the same size with the same a, but perhaps another
- * q, other costs and bounds. The workspace must not have been changed since.
- * If there was no such call, it is an ordinary start, as with 0. */
+ * q, other costs and bounds. If there was no such call, or the workspace has
+ * changed since, it is an ordinary start, as with 0. */
 ADAOPT_API int32_t adaopt_qp_solve(const adaopt_problem *problem,
                                    const double *q,
                                    int32_t warm_start,
@@ -171,6 +186,10 @@ ADAOPT_API int32_t adaopt_qp_solve(const adaopt_problem *problem,
                                    void *workspace, size_t workspace_size,
                                    adaopt_solution *solution);
 
+/* The same as for linear programs. A problem with a sense of 1 or a q that is
+ * not symmetric is an invalid model, and no solution of it is verified. That q
+ * is positive semidefinite, they take for granted. The status nonconvex is
+ * verified with ray. */
 ADAOPT_API int32_t adaopt_qp_certify(const adaopt_problem *problem,
                                      const double *q,
                                      const adaopt_tolerances *tolerances,
@@ -191,10 +210,13 @@ typedef struct adaopt_mip_solution {
     int32_t nodes;          /* linear programs solved */
     int32_t iterations;     /* and the steps that they took */
     int32_t reserved;
-    double objective;
-    double dual_bound;      /* +-1e150 if the search ended without one */
-    double *x;              /* num_vars, or NULL */
-    double *ray;            /* num_vars, or NULL */
+    double objective;       /* optimal, suboptimal: the value of x */
+    double dual_bound;      /* the same: no feasible point is better than this
+                             * (+-1e150 if the search ended without a bound) */
+    double *x;              /* num_vars, or NULL: the best point found, or a
+                             * feasible one if the problem is unbounded */
+    double *ray;            /* num_vars, or NULL: unbounded, the direction in
+                             * which the objective improves without end */
 } adaopt_mip_solution;
 
 /* max_nodes: how many nodes can be open at the same time. One more than the
@@ -257,8 +279,8 @@ typedef struct adaopt_network {
 
 typedef struct adaopt_flow_solution {
     int32_t status;         /* adaopt_status: optimal, infeasible, iteration
-                             * limit, or invalid model (a total cost beyond 64
-                             * bits) */
+                             * limit, or invalid model (the costs of the arcs,
+                             * added up one after the other, exceed 4e18) */
     int32_t iterations;
     int64_t total;
     int64_t *flow;          /* num_arcs, or NULL */
@@ -286,7 +308,9 @@ ADAOPT_API int32_t adaopt_flow_verify(const adaopt_network *network,
 
 /* Goods from sources, which have up to supply of them, to destinations, which
  * need demand of them. num_sources * (num_destinations + 1) must not be more
- * than ADAOPT_MAX_DIMENSION. */
+ * than ADAOPT_MAX_DIMENSION, nor num_destinations than 524287. The supplies
+ * must not add up to more than ADAOPT_MAX_FLOW, and neither must the
+ * demands. */
 typedef struct adaopt_transportation {
     int32_t num_sources;
     int32_t num_destinations;

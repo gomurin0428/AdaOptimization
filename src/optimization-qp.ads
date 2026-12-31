@@ -18,7 +18,7 @@ private with Optimization.Tableau;
 --  by no more than rounding errors do, that goes unnoticed, and an answer is
 --  only known to satisfy the Karush-Kuhn-Tucker conditions.
 package Optimization.QP
-  with SPARK_Mode
+  with SPARK_Mode, Always_Terminates
 is
    pragma Assertion_Policy (Pre => Check);  --  in every build
 
@@ -123,6 +123,11 @@ private
       --  Room for the solution of a system of equations, and for a point
       Part         : Tableau.Number_Vector (1 .. Num_Vars) := [others => 0.0];
       X            : Vector (1 .. Num_Vars) := [others => 0.0];
+
+      --  What counts as a rounding error: numbers of the point up to this
+      --  part of the largest one, and slopes up to this size
+      Dust         : Tableau.Slack_Size := 0.0;
+      Least_Slope  : Tableau.Slack_Size := 0.0;
    end record;
 
 end Optimization.QP;

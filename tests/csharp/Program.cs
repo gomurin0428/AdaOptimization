@@ -105,7 +105,25 @@ unsafe void TestAssignment()
     }
 }
 
+// .NET makes this exception from a signal of the processor, on Linux from
+// SIGSEGV. It must still get that one once the library has been loaded.
+void TestNullReference()
+{
+    int[]? nothing = null;
+    bool caught = false;
+    try
+    {
+        Console.WriteLine(nothing![0]);
+    }
+    catch (NullReferenceException)
+    {
+        caught = true;
+    }
+    Check(caught, "a NullReferenceException after a call");
+}
+
 Check(Native.Version() == 1, "the version");
+TestNullReference();
 TestLinearProgram(1);
 TestQuadraticProgram();
 TestAssignment();

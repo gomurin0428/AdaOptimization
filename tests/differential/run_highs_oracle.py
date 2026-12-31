@@ -49,28 +49,9 @@ def check_lp(library, p, counts):
     return None
 
 
-def check_mip(library, p, counts):
-    status, objective, _ = oracle.solve(p)
-    answer = library.solve_mip(p)
-    counts[answer["status"]] += 1
-    counts["nodes"] += answer["nodes"]
-    if answer["status"] != status:
-        return f"{answer['status']}, but HiGHS says {status}"
-    if status != "optimal":
-        return None
-    if not close(answer["objective"], objective):
-        return f"{answer['objective']}, but HiGHS has {objective}"
-    x = answer["x"]
-    if any(flag and v != round(v) for flag, v in zip(p["integer"], x)):
-        return "a fraction where a whole number has to be"
-    if not close(sum(c * v for c, v in zip(p["cost"], x)), objective):
-        return "an objective value that the point does not have"
-    return None
-
-
-def value_of(p, x):
-    """The objective value of a point in rational arithmetic, or None if the
-    point violates a constraint by more than rounding errors"""
+def is_feasible(p, x):
+    """In rational arithmetic, whether the point satisfies all constraints
+    but for rounding errors"""
     x = [Fraction(v) for v in x]
 
     def inside(value, low, high):
@@ -80,9 +61,71 @@ def value_of(p, x):
                      or value <= high + 1e-6 * max(1, abs(high))))
 
     rows = [sum(Fraction(c) * v for c, v in zip(row, x)) for row in p["a"]]
-    if not (all(map(inside, x, p["lower"], p["upper"]))
-            and all(map(inside, rows, p["row_min"], p["row_max"]))):
+    return (all(map(inside, x, p["lower"], p["upper"]))
+            and all(map(inside, rows, p["row_min"], p["row_max"])))
+
+
+def is_endless(p, x, ray):
+    """The same for a point and a direction, in which the objective has to
+    improve while no variable and no row moves towards a bound"""
+    ray = [Fraction(v) for v in ray]
+
+    def change(coefficients):
+        terms = [Fraction(c) * v for c, v in zip(coefficients, ray)]
+        return sum(terms) if (
+            abs(sum(terms)) > 1e-10 * sum(map(abs, terms))) else 0
+
+    def inside(step, low, high):
+        return ((low <= -problems.INFINITY or step >= 0)
+                and (high >= problems.INFINITY or step <= 0))
+
+    better = change(p["cost"]) if p["sense"] == 1 else -change(p["cost"])
+    return (better > 0 and is_feasible(p, x)
+            and all(map(inside, ray, p["lower"], p["upper"]))
+            and all(map(inside, map(change, p["a"]),
+                        p["row_min"], p["row_max"])))
+
+
+def check_mip(library, p, counts):
+    status, objective, _ = oracle.solve(p)
+    answer = library.solve_mip(p)
+    counts[answer["status"]] += 1
+    counts["nodes"] += answer["nodes"]
+    x = answer["x"]
+    if (answer["status"] in ("optimal", "unbounded")
+            and any(flag and v != round(v)
+                    for flag, v in zip(p["integer"], x))):
+        return "a fraction where a whole number has to be"
+    if answer["status"] == "unbounded":
+        if not is_endless(p, x, answer["ray"]):
+            return "a ray that ends, or does not get better"
+        if status == "optimal":
+            #  HiGHS 1.12 stops at a point of some of these problems.
+            counts["HiGHS missed a ray"] += 1
+            return None
+    if answer["status"] != status:
+        return f"{answer['status']}, but HiGHS says {status}"
+    if status != "optimal":
         return None
+    if not close(answer["objective"], objective):
+        #  The presolve of HiGHS 1.12 loses the best points of a few problems.
+        counts["HiGHS solved it again"] += 1
+        _, objective, _ = oracle.solve(p, presolve=False)
+        if objective is None or not close(answer["objective"], objective):
+            return f"{answer['objective']}, but HiGHS has {objective}"
+    if not is_feasible(p, x):
+        return "a point that is not feasible"
+    if not close(sum(c * v for c, v in zip(p["cost"], x)), objective):
+        return "an objective value that the point does not have"
+    return None
+
+
+def value_of(p, x):
+    """The objective value in rational arithmetic of a point of a quadratic
+    program, or None if the point is not feasible"""
+    if not is_feasible(p, x):
+        return None
+    x = [Fraction(v) for v in x]
     slopes = [sum(Fraction(c) * v for c, v in zip(row, x)) / 2 + Fraction(c)
               for row, c in zip(p["q"], p["cost"])]
     return float(sum(s * v for s, v in zip(slopes, x)))

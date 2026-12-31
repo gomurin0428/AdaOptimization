@@ -92,121 +92,119 @@ package body Certificate_Tests is
    -- Planted --
    -------------
 
-   procedure Test_Planted is
+   procedure Try_Planted (Number : Positive) is
    begin
-      for Number in 1 .. 80 loop
-         declare
-            N      : constant Index := Int (1, 7);
-            M      : constant Dimension := Int (0, 6);
-            Name   : constant String := "planted LP" & Number'Image;
-            Model  : Dense_Problem (N, M);
-            Answer : Solution (N, M);
-            Copy   : Solution (N, M);
-         begin
-            Set_Planted (Model, Answer);
-            Certify (Model, Answer);
-            Check (Answer.Status = Optimal_Verified, Name & " not proved");
-            Check
-              (Verify_Feasible (Model, Answer.X)
-               and then Verify_Objective
-                          (Model, Answer.X, Answer.Objective, 1.0E-9)
-               and then Verify_Gap
-                          (Model.Sense, Answer.Objective, Answer.Dual_Bound,
-                           1.0E-9),
-               Name & ": a part of it not proved");
-            Tamper_LP (Model, Answer, Name);
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, 7);
+         M      : constant Dimension := Int (0, 6);
+         Name   : constant String := "planted LP" & Number'Image;
+         Model  : Dense_Problem (N, M);
+         Answer : Solution (N, M);
+      begin
+         Set_Planted (Model, Answer);
+         Certify (Model, Answer);
+         Check (Answer.Status = Optimal_Verified, Name & " not proved");
+         Check
+           (Verify_Feasible (Model, Answer.X)
+            and then Verify_Objective
+                       (Model, Answer.X, Answer.Objective, 1.0E-9)
+            and then Verify_Gap
+                       (Model.Sense, Answer.Objective, Answer.Dual_Bound,
+                        1.0E-9),
+            Name & ": a part of it not proved");
+         Tamper_LP (Model, Answer, Name);
 
-            --  Another problem: a little less cost for something in use
-            Copy := Answer;
-            Model.Cost (1) := Model.Cost (1) + 1.0;
-            Check (not Verify_LP_Optimal (Model, Copy),
-                   Name & ": accepted for other costs");
-         end;
-         declare
-            N      : constant Index := Int (1, 6);
-            M      : constant Dimension := Int (0, 5);
-            Name   : constant String := "planted QP" & Number'Image;
-            Model  : Quadratic_Problem (N, M);
-            Answer : Solution (N, M);
-         begin
-            Set_Planted (Model, Answer, Rank => Int (0, N));
-            Certify (Model, Answer);
-            Check (Answer.Status = Optimal_Verified, Name & " not proved");
-            Tamper_QP (Model, Answer, Name);
-         end;
-      end loop;
-   end Test_Planted;
+         --  Another problem: a little less cost for something in use
+         Model.Cost (1) := Model.Cost (1) + 1.0;
+         Check (not Verify_LP_Optimal (Model, Answer),
+                Name & ": accepted for other costs");
+      end;
+   end Try_Planted;
 
-   procedure Test_Infeasible is
+   procedure Try_Planted_QP (Number : Positive) is
    begin
-      for Number in 1 .. 100 loop
-         declare
-            N      : constant Index := Int (1, 7);
-            M      : constant Index := Int (1, 6);
-            Name   : constant String := "infeasible" & Number'Image;
-            Model  : Dense_Problem (N, M);
-            Answer : Solution (N, M);
-            Proof  : Vector (1 .. M);
-         begin
-            Set_Infeasible (Model, Answer);
-            Proof := Answer.Farkas;
-            Check (Verify_Infeasible (Model, Answer), Name & " not proved");
-            Answer.Farkas := [others => 0.0];
-            Check (not Verify_Infeasible (Model, Answer),
-                   Name & ": proved by nothing");
-            for I in Proof'Range loop
-               Answer.Farkas (I) := -Proof (I);
-            end loop;
-            Check (not Verify_Infeasible (Model, Answer),
-                   Name & ": proved by the opposite");
-            Answer.Farkas := Proof;
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, 6);
+         M      : constant Dimension := Int (0, 5);
+         Name   : constant String := "planted QP" & Number'Image;
+         Model  : Quadratic_Problem (N, M);
+         Answer : Solution (N, M);
+      begin
+         Set_Planted (Model, Answer, Rank => Int (0, N));
+         Certify (Model, Answer);
+         Check (Answer.Status = Optimal_Verified, Name & " not proved");
+         Tamper_QP (Model, Answer, Name);
+      end;
+   end Try_Planted_QP;
 
-            --  A multiplier for a bound that is not there
-            Model.Row_Max (M) := No_Bound;
-            Check (not Verify_Infeasible (Model, Answer),
-                   Name & ": proved without the bound of its last row");
-         end;
-      end loop;
-   end Test_Infeasible;
-
-   procedure Test_Unbounded is
+   procedure Try_Infeasible (Number : Positive) is
    begin
-      for Number in 1 .. 100 loop
-         declare
-            N      : constant Index := Int (1, 7);
-            M      : constant Dimension := Int (0, 6);
-            Name   : constant String := "unbounded" & Number'Image;
-            Model  : Dense_Problem (N, M);
-            Answer : Solution (N, M);
-            Ray, X : Vector (1 .. N);
-         begin
-            Set_Unbounded (Model, Answer);
-            Ray := Answer.Ray;
-            X := Answer.X;
-            Check (Verify_Unbounded (Model, Answer), Name & " not proved");
-            Answer.Ray := [others => 0.0];
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, 7);
+         M      : constant Index := Int (1, 6);
+         Name   : constant String := "infeasible" & Number'Image;
+         Model  : Dense_Problem (N, M);
+         Answer : Solution (N, M);
+         Proof  : Vector (1 .. M);
+      begin
+         Set_Infeasible (Model, Answer);
+         Proof := Answer.Farkas;
+         Check (Verify_Infeasible (Model, Answer), Name & " not proved");
+         Answer.Farkas := [others => 0.0];
+         Check (not Verify_Infeasible (Model, Answer),
+                Name & ": proved by nothing");
+         for I in Proof'Range loop
+            Answer.Farkas (I) := -Proof (I);
+         end loop;
+         Check (not Verify_Infeasible (Model, Answer),
+                Name & ": proved by the opposite");
+         Answer.Farkas := Proof;
+
+         --  A multiplier for a bound that is not there
+         Model.Row_Max (M) := No_Bound;
+         Check (not Verify_Infeasible (Model, Answer),
+                Name & ": proved without the bound of its last row");
+      end;
+   end Try_Infeasible;
+
+   procedure Try_Unbounded (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, 7);
+         M      : constant Dimension := Int (0, 6);
+         Name   : constant String := "unbounded" & Number'Image;
+         Model  : Dense_Problem (N, M);
+         Answer : Solution (N, M);
+         Ray, X : Vector (1 .. N);
+      begin
+         Set_Unbounded (Model, Answer);
+         Ray := Answer.Ray;
+         X := Answer.X;
+         Check (Verify_Unbounded (Model, Answer), Name & " not proved");
+         Answer.Ray := [others => 0.0];
+         Check (not Verify_Unbounded (Model, Answer),
+                Name & ": proved by nothing");
+         for J in Ray'Range loop
+            Answer.Ray (J) := -Ray (J);
+         end loop;
+         Check (not Verify_Unbounded (Model, Answer),
+                Name & ": proved by the opposite");
+         Answer.Ray := Ray;
+         Model.Upper (1) := X (1) + 1.0E6;
+         Check (not Verify_Unbounded (Model, Answer),
+                Name & ": proved across a bound");
+         Model.Upper (1) := No_Bound;
+         if Has_Lower (Model.Lower (1)) then
+            Answer.X (1) := Model.Lower (1) - 1.0;
             Check (not Verify_Unbounded (Model, Answer),
-                   Name & ": proved by nothing");
-            for J in Ray'Range loop
-               Answer.Ray (J) := -Ray (J);
-            end loop;
-            Check (not Verify_Unbounded (Model, Answer),
-                   Name & ": proved by the opposite");
-            Answer.Ray := Ray;
-            Model.Upper (1) := X (1) + 1.0E6;
-            Check (not Verify_Unbounded (Model, Answer),
-                   Name & ": proved across a bound");
-            Model.Upper (1) := No_Bound;
-            Answer.X (1) :=
-              (if Has_Lower (Model.Lower (1)) then Model.Lower (1) - 1.0
-               else X (1));
-            Check
-              (not Has_Lower (Model.Lower (1))
-               or else not Verify_Unbounded (Model, Answer),
-               Name & ": proved from a point outside the bounds");
-         end;
-      end loop;
-   end Test_Unbounded;
+                   Name & ": proved from a point outside the bounds");
+         end if;
+      end;
+   end Try_Unbounded;
 
    -----------------
    -- Small cases --
@@ -262,6 +260,127 @@ package body Certificate_Tests is
       Certify (Model, Answer);
       Check (Answer.Status = Numerical_Difficulties, "huge numbers");
    end Test_Limits;
+
+   --  Numbers so different in size that a small part of one is more than all
+   --  of another: a tolerance must not hide that a claim is wrong.
+   procedure Test_Sizes is
+      One   : Dense_Problem (1, 1);
+      Point : Solution (1, 1);
+      Two   : Dense_Problem (2, 2);
+      Pair  : Solution (2, 2);
+      Bowl  : Quadratic_Problem (1, 0);
+   begin
+      --  Maximize 2.0E7 X (1), with X (1) <= 5 as a row
+      One.Sense := Maximize;
+      One.Cost := [2.0E7];
+      One.A := [[1.0]];
+      One.Row_Max := [5.0];
+      Check (not Verify_Unbounded (One, X => [0.0], Ray => [1.0]),
+             "without end, across a row");
+
+      --  Half of 1.0E-8 X (1) ** 2, minus X (1): least at 1.0E8
+      Bowl.Q := [[1.0E-8]];
+      Bowl.Linear.Cost := [-1.0];
+      Check (not Verify_Unbounded (Bowl, X => [0.0], Ray => [1.0]),
+             "without end, up a curve");
+
+      --  Minimize 1.0E6 X (1), with 1.0E-3 X (1) >= 1.0E-6. The least value
+      --  is 1000; a point that the tolerance of the row lets pass has 901.
+      One := (1, 1, Minimize, Cost => [1.0E6], Lower => [0.0],
+              Upper => [No_Bound], A => [[1.0E-3]], Row_Min => [1.0E-6],
+              Row_Max => [No_Bound]);
+      Point.X := [9.01E-4];
+      Point.Row_Dual := [1.0E9];
+      Certify (One, Point);
+      Check (Verify_Feasible (One, Point.X)
+             and then Point.Status = Numerical_Difficulties,
+             "a value better than its bound");
+      Point.X := [1.0E-3];
+      Certify (One, Point);
+      Check (Point.Status = Optimal_Verified, "the least value");
+      for Sense in Objective_Sense loop
+         Check (Verify_Gap (Sense, 100.0, 100.9, 0.01)
+                and then Verify_Gap (Sense, 100.0, 99.1, 0.01)
+                and then not Verify_Gap (Sense, 100.0, 101.1, 0.01)
+                and then not Verify_Gap (Sense, 100.0, 98.9, 0.01),
+                "a gap of one percent");
+      end loop;
+
+      --  X (1) + X (2) >= 2.0E7
+      Two.A := [[1.0, 1.0], [0.0, 0.0]];
+      Two.Row_Min (1) := 2.0E7;
+      Pair.Farkas := [1.0, 0.0];
+      Check (not Verify_Infeasible (Two, Pair),
+             "infeasible, but for large numbers");
+      Two.Upper := [9.0E6, 9.0E6];
+      Check (Verify_Infeasible (Two, Pair),
+             "infeasible, and the numbers are not that large");
+      Two.Upper := [No_Bound, No_Bound];
+
+      --  Two equations that only the tolerance reconciles, and two that not
+      --  even the tolerance does
+      Two.A := [others => [1.0, 2.0]];
+      Two.Row_Min := [3.0, 3.0000002];
+      Two.Row_Max := [3.0, 3.0000002];
+      Pair.Farkas := [-1.0, 1.0];
+      Check (Verify_Feasible (Two, [0.0, 1.5])
+             and then not Verify_Infeasible (Two, Pair),
+             "feasible and infeasible");
+      Two.Row_Min (2) := 3.000001;
+      Two.Row_Max (2) := 3.000001;
+      Check (Verify_Infeasible (Two, Pair), "only infeasible");
+
+      --  Maximize 200 X (1) + 8.0E-8 X (2), with X (1) <= 100 and
+      --  X (2) <= 1.0E7 as rows: the second cost is worth 0.8.
+      Two.Sense := Maximize;
+      Two.Cost := [200.0, 8.0E-8];
+      Two.A := [[1.0, 0.0], [0.0, 1.0]];
+      Two.Row_Min := [-No_Bound, -No_Bound];
+      Two.Row_Max := [100.0, 1.0E7];
+      Pair.X := [100.0, 0.0];
+      Pair.Row_Dual := [200.0, 0.0];
+      Certify (Two, Pair);
+      Check (Pair.Status = Numerical_Difficulties, "a small cost, ignored");
+      Pair.X := [100.0, 1.0E7];
+      Pair.Row_Dual := [200.0, 8.0E-8];
+      Certify (Two, Pair);
+      Check (Pair.Status = Optimal_Verified
+             and then abs (Pair.Objective - 20_000.8) <= 1.0E-9,
+             "a small cost");
+   end Test_Sizes;
+
+   --  What the certificates of a quadratic program mean depends on a Q that
+   --  is symmetric and on a minimization.
+   procedure Test_Quadratic_Form is
+      Right  : Quadratic_Problem (2, 0);
+      Model  : Quadratic_Problem (2, 0);
+      Answer : Solution (2, 0);
+
+      function Is_Endless return Boolean is
+        (Verify_Unbounded (Model, [0.0, 0.0], [1.0, 0.0]));
+   begin
+      Right.Q := [[1.0, 0.0], [0.0, 1.0]];
+      Certify (Right, Answer);
+      Check (Answer.Status = Optimal_Verified, "the bottom of a bowl");
+      Model := Right;
+      Model.Q (1, 2) := 0.5;
+      Check (not Verify_QP_Optimal (Model, Answer),
+             "optimal for a Q that is not symmetric");
+      Model := Right;
+      Model.Linear.Sense := Maximize;
+      Check (not Verify_QP_Optimal (Model, Answer),
+             "the least value of a maximization");
+
+      Right.Q := [others => [others => 0.0]];
+      Right.Linear.Cost := [-1.0, 0.0];
+      Model := Right;
+      Check (Is_Endless, "down a slope");
+      Model.Q (1, 2) := 0.5;
+      Check (not Is_Endless, "without end for a Q that is not symmetric");
+      Model := Right;
+      Model.Linear.Sense := Maximize;
+      Check (not Is_Endless, "down in a maximization");
+   end Test_Quadratic_Form;
 
    procedure Test_Nonconvex is
       Model : Quadratic_Problem (2, 0);
@@ -369,15 +488,25 @@ package body Certificate_Tests is
       Check (not E.Valid, "a sum beyond the range");
    end Test_Enclosures;
 
+   procedure Try (Number : Positive) is
+   begin
+      Try_Planted (Number);
+      Try_Planted_QP (Number);
+      Try_Infeasible (Number);
+      Try_Unbounded (Number);
+   end Try;
+
    procedure Run is
    begin
       Seed (1);
       Test_Limits;
+      Test_Sizes;
+      Test_Quadratic_Form;
       Test_Nonconvex;
       Test_Enclosures;
-      Test_Planted;
-      Test_Infeasible;
-      Test_Unbounded;
+      for Number in 1 .. (if Checks_Contracts then 20 else 5000) loop
+         Try (Number);
+      end loop;
       Report ("certificates");
    end Run;
 

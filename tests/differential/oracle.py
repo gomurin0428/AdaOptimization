@@ -174,20 +174,23 @@ def solve_qp(p):
     return "optimal", None
 
 
-def solve(p):
+def solve(p, presolve=True):
     """status ("optimal", "infeasible" or "unbounded"), the objective value
     and the solver, for a linear or mixed-integer program"""
     status = core.HighsModelStatus
-    highs = _run(p, presolve=True)
-    if highs.getModelStatus() != status.kOptimal:
+    highs = _run(p, presolve)
+    if presolve and highs.getModelStatus() != status.kOptimal:
         highs = _run(p, presolve=False)
     if highs.getModelStatus() == status.kOptimal:
         return "optimal", highs.getObjectiveValue(), highs
     #  HiGHS 1.12 calls some unbounded problems infeasible, or cannot tell.
-    #  Without an objective it can.
-    found = {True: "unbounded", False: "infeasible"}.get(
-        _is_feasible(p), str(highs.getModelStatus()))
-    return found, None, highs
+    #  Without an objective it nearly always can.
+    feasible = _is_feasible(p)
+    if feasible:
+        return "unbounded", None, highs
+    if feasible is False or highs.getModelStatus() == status.kInfeasible:
+        return "infeasible", None, highs
+    return str(highs.getModelStatus()), None, highs
 
 
 def duals(highs):

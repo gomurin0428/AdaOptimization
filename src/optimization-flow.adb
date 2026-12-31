@@ -1248,6 +1248,7 @@ is
          Offered := Offered + Supply (I);
          Net.Supply (I) := Supply (I);
          pragma Loop_Invariant (Offered in 0 .. Int64 (I) * Max_Flow);
+         pragma Loop_Invariant (Big (Offered) = Total_Of (Supply, I));
          pragma Loop_Invariant
            (for all K in 1 .. I => Net.Supply (K) = Supply (K));
       end loop;
@@ -1255,6 +1256,7 @@ is
          Wanted := Wanted + Demand (J);
          Net.Supply (Sources + J) := -Demand (J);
          pragma Loop_Invariant (Wanted in 0 .. Int64 (J) * Max_Flow);
+         pragma Loop_Invariant (Big (Wanted) = Total_Of (Demand, J));
          pragma Loop_Invariant
            (for all K in Supply'Range => Net.Supply (K) = Supply (K));
          pragma Loop_Invariant

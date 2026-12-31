@@ -7,6 +7,11 @@ with Optimization.Types;
 package Sample_Problems is
    use Optimization.Types;
 
+   --  The most variables, or rows, of the random problem with this number:
+   --  every twentieth can have five times as many as usual.
+   function Most (Usual, Number : Positive) return Positive is
+     (if Number mod 20 = 0 then 5 * Usual else Usual);
+
    --  Anything: often infeasible or unbounded
    procedure Set_Random (Model : out Dense_Problem);
 
@@ -27,6 +32,32 @@ package Sample_Problems is
       Rank   : Dimension)
    with Pre => Same_Shape (Model.Linear, Answer);
 
+   --  Like Set_Planted, but the numbers have very different sizes, and often
+   --  more bounds meet at the best point X than are needed for it. It need
+   --  not be the only best point, and Row_Dual not the only multipliers.
+   procedure Set_Hard (Model : out Dense_Problem; Answer : out Solution)
+   with Pre => Same_Shape (Model, Answer);
+
+   procedure Set_Hard (Model : out Quadratic_Problem; Answer : out Solution)
+   with Pre => Same_Shape (Model.Linear, Answer);
+
+   --  The same problem in other units: each row and each variable is
+   --  multiplied by a power of two between 2.0 ** (-10) and 2.0 ** 10. No
+   --  number is rounded, and the objective stays as it is.
+   procedure Change_Units (Model : in out Dense_Problem);
+   procedure Change_Units (Model : in out Quadratic_Problem);
+
+   --  Problems with pivots that lead back to where they started, round and
+   --  round. The way out is Bland's rule. Without it, the first of them
+   --  (J. A. J. Hall and K. I. M. McKinnon, 2004) has no end; the second, if
+   --  only the columns follow the rule, and the third (V. Chvatal, 1983), if
+   --  only the rows do. Column 5 and the last row with numbers just keep the
+   --  solvers from scaling the rest, which would lead out of the circle.
+   subtype Circle is Positive range 1 .. 3;
+   procedure Set_Circle
+     (Model : out Dense_Problem; Number : Circle; Best : out Long_Float)
+   with Pre => Model.Num_Vars >= 5 and then Model.Num_Rows = 4;
+
    --  No point meets the rows, which Answer.Farkas proves.
    procedure Set_Infeasible (Model : out Dense_Problem; Answer : out Solution)
    with Pre => Same_Shape (Model, Answer) and then Model.Num_Rows >= 1;
@@ -34,5 +65,11 @@ package Sample_Problems is
    --  From Answer.X, the objective improves without end along Answer.Ray.
    procedure Set_Unbounded (Model : out Dense_Problem; Answer : out Solution)
    with Pre => Same_Shape (Model, Answer);
+
+   --  Numbers in each part of an answer, none of which a solver may leave
+   procedure Fill (Answer : in out Solution);
+
+   --  The parts that the status of an answer says nothing about are zero.
+   function Is_Clear (Answer : Solution) return Boolean;
 
 end Sample_Problems;

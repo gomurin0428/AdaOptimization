@@ -28,6 +28,32 @@ is
 
    API_Version : constant := 1;
 
+   ---------------------------------
+   -- The program that loads this --
+   ---------------------------------
+
+   --  The size of a workspace could wrap around in 32 bits.
+   pragma Compile_Time_Error
+     (Standard'Address_Size /= 64, "the C API is for 64-bit systems");
+
+   --  A library has to leave its host alone. When it is loaded, GNAT's
+   --  runtime would take over the signals SIGILL (4), SIGABRT (6), SIGBUS (7
+   --  on Linux, 10 on macOS), SIGFPE (8) and SIGSEGV (11) of the process, and
+   --  with the last one the thread's alternate signal stack: .NET, for one,
+   --  needs them. Nothing here does. The checks for null are explicit, and
+   --  the solvers are proved to raise no exception.
+   pragma Interrupt_State (4, System);
+   pragma Interrupt_State (6, System);
+   pragma Interrupt_State (7, System);
+   pragma Interrupt_State (8, System);
+   pragma Interrupt_State (10, System);
+   pragma Interrupt_State (11, System);
+
+   --  On Windows, it would also expand the wildcards of the command line.
+   Do_Argv_Expansion : constant Interfaces.C.int := 0
+   with
+     Export, Convention => C, External_Name => "__gnat_do_argv_expansion";
+
    ----------------
    -- Workspaces --
    ----------------
@@ -135,6 +161,17 @@ is
       end;
    end Copy_In;
 
+   procedure Copy_In
+     (From : Long_Float; To : out Finite_Float; Good : in out Boolean) is
+   begin
+      if From in Finite_Float then
+         To := From;
+      else
+         To := 0.0;
+         Good := False;
+      end if;
+   end Copy_In;
+
    --  A null pointer means zeros.
    procedure Copy_In (From : Pointer; To : out Vector; Good : in out Boolean)
    is
@@ -215,17 +252,42 @@ is
       Copy_In (Problem.Row_Max, Infinity_Bound, Model.Row_Max, Good);
    end Copy_In;
 
+   --  What is to be done with a problem and its solution
+   type Job is (Solve_It, Certify_It, Verify_It);
+
+   --  The parts of a solution that the job reads. All others stay zero: they
+   --  may be memory that nobody has written yet.
    procedure Copy_In
-     (Solution : C_Solution;
+     (What     : Job;
+      Solution : C_Solution;
       Answer   : in out Types.Solution;
       Good     : in out Boolean)
    is
    begin
-      Copy_In (Solution.X, Answer.X, Good);
-      Copy_In (Solution.Row_Dual, Answer.Row_Dual, Good);
-      Copy_In (Solution.Farkas, Answer.Farkas, Good);
-      Copy_In (Solution.Ray, Answer.Ray, Good);
-      Answer.Iterations := 0;
+      case What is
+         when Solve_It   =>
+            null;
+         when Certify_It =>
+            Copy_In (Solution.X, Answer.X, Good);
+            Copy_In (Solution.Row_Dual, Answer.Row_Dual, Good);
+         when Verify_It  =>
+            case Solution.Status is
+               when Solve_Status'Pos (Optimal_Verified)    =>
+                  Copy_In (Solution.X, Answer.X, Good);
+                  Copy_In (Solution.Row_Dual, Answer.Row_Dual, Good);
+                  Copy_In (Solution.Objective, Answer.Objective, Good);
+                  Copy_In (Solution.Dual_Bound, Answer.Dual_Bound, Good);
+               when Solve_Status'Pos (Infeasible_Verified) =>
+                  Copy_In (Solution.Farkas, Answer.Farkas, Good);
+               when Solve_Status'Pos (Unbounded_Verified)  =>
+                  Copy_In (Solution.X, Answer.X, Good);
+                  Copy_In (Solution.Ray, Answer.Ray, Good);
+               when Solve_Status'Pos (Nonconvex_Objective) =>
+                  Copy_In (Solution.Ray, Answer.Ray, Good);
+               when others                                 =>
+                  null;
+            end case;
+      end case;
    end Copy_In;
 
    ---------------
@@ -262,8 +324,11 @@ is
 
    function Version return Integer_32 is (API_Version);
 
-   --  What is to be done with a problem and its solution
-   type Job is (Solve_It, Certify_It, Verify_It);
+   --  Each function that C calls leaves the work to another one, Run_...,
+   --  and only turns an exception into a result code. Using a bad pointer is
+   --  an exception too on Windows. But GNAT's runtime can miss the handler of
+   --  the very function that used it, and a program built with MinGW would
+   --  hang then.
 
    ---------------------
    -- Linear programs --
@@ -301,12 +366,30 @@ is
       Workspace      : Pointer;
       Workspace_Size : Size;
       Solution       : Solution_Access;
-      Verified       : out Boolean) return Result_Code
+      Verified       : Flag_Access) return Result_Code
+   with No_Inline;
+
+   --  Verified is null unless What is Verify_It.
+   function Run_LP
+     (What           : Job;
+      Problem        : Problem_Access;
+      Max_Iterations : Integer_32;
+      Tolerances     : Tolerances_Access;
+      Workspace      : Pointer;
+      Workspace_Size : Size;
+      Solution       : Solution_Access;
+      Verified       : Flag_Access) return Result_Code
    is
-      Code : constant Result_Code := Check (Problem);
-      Good : Boolean := True;
+      Code        : constant Result_Code := Check (Problem);
+      Good        : Boolean := True;
+      Is_Verified : Boolean := False;
    begin
-      Verified := False;
+      if What = Verify_It then
+         if Verified = null then
+            return Null_Pointer;
+         end if;
+         Verified.all := 0;
+      end if;
       if Code /= Success then
          return Code;
       elsif Workspace = Null_Address or else Solution = null then
@@ -326,14 +409,7 @@ is
          with Address => Start;
       begin
          Copy_In (Problem.all, Memory.Model, Good);
-         if What /= Solve_It then
-            Copy_In (Solution.all, Memory.Answer, Good);
-         end if;
-         if What = Verify_It then
-            Good := Good
-              and then Solution.Objective in Finite_Float
-              and then Solution.Dual_Bound in Finite_Float;
-         end if;
+         Copy_In (What, Solution.all, Memory.Answer, Good);
          if not Good then
             return Invalid_Value;
          end if;
@@ -346,34 +422,33 @@ is
                Copy_Out (Memory.Answer, Solution.all);
 
             when Certify_It =>
-               Certificates.Certify (Memory.Model, Memory.Answer, Slack);
-               Solution.Status := Solve_Status'Pos (Memory.Answer.Status);
-               Solution.Objective := Memory.Answer.Objective;
-               Solution.Dual_Bound := Memory.Answer.Dual_Bound;
+               if Is_Valid (Memory.Model) then
+                  Certificates.Certify (Memory.Model, Memory.Answer, Slack);
+               else
+                  Memory.Answer.Status := Invalid_Model;
+               end if;
+               Copy_Out (Memory.Answer, Solution.all);
 
             when Verify_It =>
-               Memory.Answer.Objective := Solution.Objective;
-               Memory.Answer.Dual_Bound := Solution.Dual_Bound;
-               case Solution.Status is
-                  when Solve_Status'Pos (Optimal_Verified) =>
-                     Verified := Certificates.Verify_LP_Optimal
-                       (Memory.Model, Memory.Answer, Slack);
-                  when Solve_Status'Pos (Infeasible_Verified) =>
-                     Verified := Certificates.Verify_Infeasible
-                       (Memory.Model, Memory.Answer, Slack);
-                  when Solve_Status'Pos (Unbounded_Verified) =>
-                     Verified := Certificates.Verify_Unbounded
-                       (Memory.Model, Memory.Answer, Slack);
-                  when others =>
-                     null;
-               end case;
+               if Is_Valid (Memory.Model) then
+                  case Solution.Status is
+                     when Solve_Status'Pos (Optimal_Verified)    =>
+                        Is_Verified := Certificates.Verify_LP_Optimal
+                          (Memory.Model, Memory.Answer, Slack);
+                     when Solve_Status'Pos (Infeasible_Verified) =>
+                        Is_Verified := Certificates.Verify_Infeasible
+                          (Memory.Model, Memory.Answer, Slack);
+                     when Solve_Status'Pos (Unbounded_Verified)  =>
+                        Is_Verified := Certificates.Verify_Unbounded
+                          (Memory.Model, Memory.Answer, Slack);
+                     when others                                 =>
+                        null;
+                  end case;
+               end if;
+               Verified.all := Boolean'Pos (Is_Verified);
          end case;
          return Success;
       end;
-   exception
-      when others =>
-         Verified := False;
-         return Internal_Error;
    end Run_LP;
 
    function LP_Solve
@@ -384,11 +459,13 @@ is
       Workspace_Size : Size;
       Solution       : Solution_Access) return Result_Code
    is
-      Unused : Boolean;
    begin
       return Run_LP
         (Solve_It, Problem, Max_Iterations, Tolerances, Workspace,
-         Workspace_Size, Solution, Unused);
+         Workspace_Size, Solution, null);
+   exception
+      when others =>
+         return Internal_Error;
    end LP_Solve;
 
    function LP_Certify
@@ -398,11 +475,13 @@ is
       Workspace_Size : Size;
       Solution       : Solution_Access) return Result_Code
    is
-      Unused : Boolean;
    begin
       return Run_LP
         (Certify_It, Problem, 0, Tolerances, Workspace, Workspace_Size,
-         Solution, Unused);
+         Solution, null);
+   exception
+      when others =>
+         return Internal_Error;
    end LP_Certify;
 
    function LP_Verify
@@ -413,17 +492,13 @@ is
       Solution       : Solution_Access;
       Verified       : Flag_Access) return Result_Code
    is
-      Is_Verified : Boolean;
-      Code        : Result_Code;
    begin
-      if Verified = null then
-         return Null_Pointer;
-      end if;
-      Code := Run_LP
+      return Run_LP
         (Verify_It, Problem, 0, Tolerances, Workspace, Workspace_Size,
-         Solution, Is_Verified);
-      Verified.all := Boolean'Pos (Is_Verified);
-      return Code;
+         Solution, Verified);
+   exception
+      when others =>
+         return Internal_Error;
    end LP_Verify;
 
    ------------------------
@@ -437,15 +512,38 @@ is
    end record;
 
    --  It lies in front of that memory once a solution has left it in a state
-   --  that a warm start can use.
+   --  that a warm start can use. Memory of the same size, but with anything
+   --  else in it, could make the solver write where it should not: the sums
+   --  of what is there tell whether it has changed since.
    type QP_Mark is record
       Seal               : Unsigned_64;
       Num_Vars, Num_Rows : Integer_32;
+      Sum, Sum_Of_Sums   : Unsigned_64;
    end record
-   with Convention => C, Size => 128;
+   with Convention => C, Size => 256;
 
-   Mark_Size : constant := 16;
+   Mark_Size : constant := 32;
    Sealed    : constant Unsigned_64 := 16#5150_4164_614F_7074#;
+
+   type C_Words is array (Storage_Count range <>) of Unsigned_64
+   with Convention => C;
+
+   function Mark_Of
+     (Num_Vars : Index; Num_Rows : Dimension; Place : Pointer) return QP_Mark
+   is
+      Memory           : QP_Memory (Num_Vars, Num_Rows)
+      with Import, Address => Place;
+      Words            : C_Words (1 .. Memory'Size / 64)
+      with Import, Address => Place;
+      Sum, Sum_Of_Sums : Unsigned_64 := Sealed;  --  not 0, for zeros
+   begin
+      for Word of Words loop
+         Sum := Sum + Word;
+         Sum_Of_Sums := Sum_Of_Sums + Sum;
+      end loop;
+      return (Sealed, Integer_32 (Num_Vars), Integer_32 (Num_Rows), Sum,
+              Sum_Of_Sums);
+   end Mark_Of;
 
    function QP_Workspace_Size
      (Num_Vars, Num_Rows : Integer_32) return Size
@@ -466,7 +564,7 @@ is
          return 0;
    end QP_Workspace_Size;
 
-   procedure Run_QP
+   procedure Run_In_Memory
      (What           : Job;
       Problem        : C_Problem;
       Q              : Pointer;
@@ -476,20 +574,12 @@ is
       Memory         : in out QP_Memory;
       Solution       : in out C_Solution;
       Good           : in out Boolean;
-      Verified       : out Boolean)
+      Is_Verified    : in out Boolean)
    is
    begin
-      Verified := False;
       Copy_In (Problem, Memory.Model.Linear, Good);
       Copy_In (Q, Memory.Model.Q, Good);
-      if What /= Solve_It then
-         Copy_In (Solution, Memory.Answer, Good);
-      end if;
-      if What = Verify_It then
-         Good := Good
-           and then Solution.Objective in Finite_Float
-           and then Solution.Dual_Bound in Finite_Float;
-      end if;
+      Copy_In (What, Solution, Memory.Answer, Good);
       if not Good then
          return;
       end if;
@@ -508,33 +598,35 @@ is
             Copy_Out (Memory.Answer, Solution);
 
          when Certify_It =>
-            Certificates.Certify (Memory.Model, Memory.Answer, Slack);
-            Solution.Status := Solve_Status'Pos (Memory.Answer.Status);
-            Solution.Objective := Memory.Answer.Objective;
-            Solution.Dual_Bound := Memory.Answer.Dual_Bound;
+            if Is_Valid (Memory.Model) then
+               Certificates.Certify (Memory.Model, Memory.Answer, Slack);
+            else
+               Memory.Answer.Status := Invalid_Model;
+            end if;
+            Copy_Out (Memory.Answer, Solution);
 
          when Verify_It =>
-            Memory.Answer.Objective := Solution.Objective;
-            Memory.Answer.Dual_Bound := Solution.Dual_Bound;
-            case Solution.Status is
-               when Solve_Status'Pos (Optimal_Verified) =>
-                  Verified := Certificates.Verify_QP_Optimal
-                    (Memory.Model, Memory.Answer, Slack);
-               when Solve_Status'Pos (Infeasible_Verified) =>
-                  Verified := Certificates.Verify_Infeasible
-                    (Memory.Model.Linear, Memory.Answer, Slack);
-               when Solve_Status'Pos (Unbounded_Verified) =>
-                  Verified := Certificates.Verify_Unbounded
-                    (Memory.Model, Memory.Answer.X, Memory.Answer.Ray,
-                     Slack);
-               when Solve_Status'Pos (Nonconvex_Objective) =>
-                  Verified := Certificates.Verify_Nonconvex
-                    (Memory.Model, Memory.Answer.Ray);
-               when others =>
-                  null;
-            end case;
+            if Is_Valid (Memory.Model) then
+               case Solution.Status is
+                  when Solve_Status'Pos (Optimal_Verified)    =>
+                     Is_Verified := Certificates.Verify_QP_Optimal
+                       (Memory.Model, Memory.Answer, Slack);
+                  when Solve_Status'Pos (Infeasible_Verified) =>
+                     Is_Verified := Certificates.Verify_Infeasible
+                       (Memory.Model.Linear, Memory.Answer, Slack);
+                  when Solve_Status'Pos (Unbounded_Verified)  =>
+                     Is_Verified := Certificates.Verify_Unbounded
+                       (Memory.Model, Memory.Answer.X, Memory.Answer.Ray,
+                        Slack);
+                  when Solve_Status'Pos (Nonconvex_Objective) =>
+                     Is_Verified := Certificates.Verify_Nonconvex
+                       (Memory.Model, Memory.Answer.Ray);
+                  when others                                 =>
+                     null;
+               end case;
+            end if;
       end case;
-   end Run_QP;
+   end Run_In_Memory;
 
    function Run_QP
      (What           : Job;
@@ -546,12 +638,32 @@ is
       Workspace      : Pointer;
       Workspace_Size : Size;
       Solution       : Solution_Access;
-      Verified       : out Boolean) return Result_Code
+      Verified       : Flag_Access) return Result_Code
+   with No_Inline;
+
+   --  Verified is null unless What is Verify_It.
+   function Run_QP
+     (What           : Job;
+      Problem        : Problem_Access;
+      Q              : Pointer;
+      Warm_Start     : Integer_32;
+      Max_Iterations : Integer_32;
+      Tolerances     : Tolerances_Access;
+      Workspace      : Pointer;
+      Workspace_Size : Size;
+      Solution       : Solution_Access;
+      Verified       : Flag_Access) return Result_Code
    is
-      Code : constant Result_Code := Check (Problem);
-      Good : Boolean := True;
+      Code        : constant Result_Code := Check (Problem);
+      Good        : Boolean := True;
+      Is_Verified : Boolean := False;
    begin
-      Verified := False;
+      if What = Verify_It then
+         if Verified = null then
+            return Null_Pointer;
+         end if;
+         Verified.all := 0;
+      end if;
       if Code /= Success then
          return Code;
       elsif Q = Null_Address or else Workspace = Null_Address
@@ -573,9 +685,7 @@ is
          Mark  : QP_Mark with Import, Address => Start;
          Place : constant Pointer := Start + Mark_Size;
          Warm  : constant Boolean :=
-           Warm_Start = 1 and then Mark.Seal = Sealed
-           and then Mark.Num_Vars = Problem.Num_Vars
-           and then Mark.Num_Rows = Problem.Num_Rows;
+           Warm_Start = 1 and then Mark = Mark_Of (N, M, Place);
       begin
          --  Until this call has ended well
          Mark.Seal := 0;
@@ -583,31 +693,29 @@ is
             declare
                Memory : QP_Memory (N, M) with Import, Address => Place;
             begin
-               Run_QP
+               Run_In_Memory
                  (What, Problem.all, Q, True, Natural (Max_Iterations), Slack,
-                  Memory, Solution.all, Good, Verified);
+                  Memory, Solution.all, Good, Is_Verified);
             end;
          else
             declare
                Memory : QP_Memory (N, M) with Address => Place;
             begin
-               Run_QP
+               Run_In_Memory
                  (What, Problem.all, Q, False, Natural (Max_Iterations),
-                  Slack, Memory, Solution.all, Good, Verified);
+                  Slack, Memory, Solution.all, Good, Is_Verified);
             end;
          end if;
          if not Good then
             return Invalid_Value;
          end if;
          if What = Solve_It then
-            Mark := (Sealed, Problem.Num_Vars, Problem.Num_Rows);
+            Mark := Mark_Of (N, M, Place);
+         elsif What = Verify_It then
+            Verified.all := Boolean'Pos (Is_Verified);
          end if;
          return Success;
       end;
-   exception
-      when others =>
-         Verified := False;
-         return Internal_Error;
    end Run_QP;
 
    function QP_Solve
@@ -620,11 +728,13 @@ is
       Workspace_Size : Size;
       Solution       : Solution_Access) return Result_Code
    is
-      Unused : Boolean;
    begin
       return Run_QP
         (Solve_It, Problem, Q, Warm_Start, Max_Iterations, Tolerances,
-         Workspace, Workspace_Size, Solution, Unused);
+         Workspace, Workspace_Size, Solution, null);
+   exception
+      when others =>
+         return Internal_Error;
    end QP_Solve;
 
    function QP_Certify
@@ -635,11 +745,13 @@ is
       Workspace_Size : Size;
       Solution       : Solution_Access) return Result_Code
    is
-      Unused : Boolean;
    begin
       return Run_QP
         (Certify_It, Problem, Q, 0, 0, Tolerances, Workspace, Workspace_Size,
-         Solution, Unused);
+         Solution, null);
+   exception
+      when others =>
+         return Internal_Error;
    end QP_Certify;
 
    function QP_Verify
@@ -651,17 +763,13 @@ is
       Solution       : Solution_Access;
       Verified       : Flag_Access) return Result_Code
    is
-      Is_Verified : Boolean;
-      Code        : Result_Code;
    begin
-      if Verified = null then
-         return Null_Pointer;
-      end if;
-      Code := Run_QP
+      return Run_QP
         (Verify_It, Problem, Q, 0, 0, Tolerances, Workspace, Workspace_Size,
-         Solution, Is_Verified);
-      Verified.all := Boolean'Pos (Is_Verified);
-      return Code;
+         Solution, Verified);
+   exception
+      when others =>
+         return Internal_Error;
    end QP_Verify;
 
    ----------------------------
@@ -696,7 +804,19 @@ is
          return 0;
    end MIP_Workspace_Size;
 
-   function MIP_Solve
+   function Run_MIP
+     (Problem        : Problem_Access;
+      Is_Integer     : Pointer;
+      Max_Nodes      : Integer_32;
+      Max_Solves     : Integer_32;
+      Max_Iterations : Integer_32;
+      Tolerances     : Tolerances_Access;
+      Workspace      : Pointer;
+      Workspace_Size : Size;
+      Solution       : Mixed_Solution_Access) return Result_Code
+   with No_Inline;
+
+   function Run_MIP
      (Problem        : Problem_Access;
       Is_Integer     : Pointer;
       Max_Nodes      : Integer_32;
@@ -752,6 +872,23 @@ is
          Copy_Out (Memory.Answer.Ray, Solution.Ray);
          return Success;
       end;
+   end Run_MIP;
+
+   function MIP_Solve
+     (Problem        : Problem_Access;
+      Is_Integer     : Pointer;
+      Max_Nodes      : Integer_32;
+      Max_Solves     : Integer_32;
+      Max_Iterations : Integer_32;
+      Tolerances     : Tolerances_Access;
+      Workspace      : Pointer;
+      Workspace_Size : Size;
+      Solution       : Mixed_Solution_Access) return Result_Code
+   is
+   begin
+      return Run_MIP
+        (Problem, Is_Integer, Max_Nodes, Max_Solves, Max_Iterations,
+         Tolerances, Workspace, Workspace_Size, Solution);
    exception
       when others =>
          return Internal_Error;
@@ -927,7 +1064,13 @@ is
          return 0;
    end Assignment_Workspace_Size;
 
-   function Assignment_Solve
+   function Run_Assignment
+     (Problem        : Assignment_Access;
+      Workspace      : Pointer;
+      Workspace_Size : Size) return Result_Code
+   with No_Inline;
+
+   function Run_Assignment
      (Problem        : Assignment_Access;
       Workspace      : Pointer;
       Workspace_Size : Size) return Result_Code
@@ -966,6 +1109,16 @@ is
          Copy_Out (Memory.Answer.Col_Price, Problem.Col_Price);
          return Success;
       end;
+   end Run_Assignment;
+
+   function Assignment_Solve
+     (Problem        : Assignment_Access;
+      Workspace      : Pointer;
+      Workspace_Size : Size) return Result_Code
+   is
+   begin
+      return Run_Assignment
+        (Problem, Workspace, Workspace_Size);
    exception
       when others =>
          return Internal_Error;
@@ -1026,7 +1179,15 @@ is
       Good := Good and then Is_Valid (Net);
    end Copy_In;
 
-   function Flow_Solve
+   function Run_Flow
+     (Network           : Network_Access;
+      Max_Augmentations : Integer_32;
+      Workspace         : Pointer;
+      Workspace_Size    : Size;
+      Solution          : Flow_Solution_Access) return Result_Code
+   with No_Inline;
+
+   function Run_Flow
      (Network           : Network_Access;
       Max_Augmentations : Integer_32;
       Workspace         : Pointer;
@@ -1068,12 +1229,32 @@ is
          Copy_Out (Memory.Answer.Cut, Solution.Cut);
          return Success;
       end;
+   end Run_Flow;
+
+   function Flow_Solve
+     (Network           : Network_Access;
+      Max_Augmentations : Integer_32;
+      Workspace         : Pointer;
+      Workspace_Size    : Size;
+      Solution          : Flow_Solution_Access) return Result_Code
+   is
+   begin
+      return Run_Flow
+        (Network, Max_Augmentations, Workspace, Workspace_Size, Solution);
    exception
       when others =>
          return Internal_Error;
    end Flow_Solve;
 
-   function Flow_Verify
+   function Run_Flow_Check
+     (Network        : Network_Access;
+      Workspace      : Pointer;
+      Workspace_Size : Size;
+      Solution       : Flow_Solution_Access;
+      Verified       : Flag_Access) return Result_Code
+   with No_Inline;
+
+   function Run_Flow_Check
      (Network        : Network_Access;
       Workspace      : Pointer;
       Workspace_Size : Size;
@@ -1139,6 +1320,18 @@ is
          Verified.all := Boolean'Pos (Is_Verified);
          return Success;
       end;
+   end Run_Flow_Check;
+
+   function Flow_Verify
+     (Network        : Network_Access;
+      Workspace      : Pointer;
+      Workspace_Size : Size;
+      Solution       : Flow_Solution_Access;
+      Verified       : Flag_Access) return Result_Code
+   is
+   begin
+      return Run_Flow_Check
+        (Network, Workspace, Workspace_Size, Solution, Verified);
    exception
       when others =>
          return Internal_Error;
@@ -1187,7 +1380,14 @@ is
          return 0;
    end Transportation_Workspace_Size;
 
-   function Transportation_Solve
+   function Run_Transportation
+     (Problem           : Transportation_Access;
+      Max_Augmentations : Integer_32;
+      Workspace         : Pointer;
+      Workspace_Size    : Size) return Result_Code
+   with No_Inline;
+
+   function Run_Transportation
      (Problem           : Transportation_Access;
       Max_Augmentations : Integer_32;
       Workspace         : Pointer;
@@ -1266,6 +1466,17 @@ is
          end if;
          return Success;
       end;
+   end Run_Transportation;
+
+   function Transportation_Solve
+     (Problem           : Transportation_Access;
+      Max_Augmentations : Integer_32;
+      Workspace         : Pointer;
+      Workspace_Size    : Size) return Result_Code
+   is
+   begin
+      return Run_Transportation
+        (Problem, Max_Augmentations, Workspace, Workspace_Size);
    exception
       when others =>
          return Internal_Error;

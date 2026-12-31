@@ -6,6 +6,19 @@ with Interfaces;
 package body Test_Support is
    use Interfaces;
 
+   function Checks_Contracts return Boolean is
+      Result : Boolean := False;
+
+      function Is_Run return Boolean is
+      begin
+         Result := True;
+         return True;
+      end Is_Run;
+   begin
+      pragma Assert (Is_Run);
+      return Result;
+   end Checks_Contracts;
+
    All_Failures, Failures_Before, Checks : Natural := 0;
 
    procedure Check (Condition : Boolean; Message : String) is

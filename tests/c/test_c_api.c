@@ -15,6 +15,7 @@
 static int checks = 0;
 static int failures = 0;
 static int stops = 0;
+static int is_slow = 0;
 
 #define CHECK(condition)                                                    \
     do {                                                                    \
@@ -30,6 +31,13 @@ static int stops = 0;
 static int is_near(double a, double b)
 {
     return fabs(a - b) <= 1e-6;
+}
+
+static void fill(double *values, int count, double value)
+{
+    int i;
+    for (i = 0; i < count; ++i)
+        values[i] = value;
 }
 
 static void *allocate(size_t size)
@@ -144,6 +152,143 @@ static void test_lp(void)
     CHECK(adaopt_lp_solve(&problem, 200, NULL, workspace, size, &solution)
           == ADAOPT_OK);
     CHECK(is_near(solution.objective, -22.0));
+    free(workspace);
+}
+
+/* Certify and verify read what they need, and nothing else: that may be
+ * memory which nobody has written yet. */
+static void test_certificates(void)
+{
+    adaopt_problem problem = lp_problem();
+    const size_t size = adaopt_lp_workspace_size(3, 2);
+    void *workspace = allocate(size);
+    double x[3] = {6.0, 2.0, 0.0}, row_dual[2] = {-2.0, -0.5};
+    double farkas[2], ray[3];
+    adaopt_solution solution;
+    int32_t verified = -1;
+
+    memset(&solution, 0xA5, sizeof solution);
+    solution.objective = NAN;
+    solution.dual_bound = NAN;
+    solution.x = x;
+    solution.row_dual = row_dual;
+    solution.farkas = farkas;
+    solution.ray = ray;
+    fill(farkas, 2, NAN);
+    fill(ray, 3, INFINITY);
+    CHECK(adaopt_lp_certify(&problem, NULL, workspace, size, &solution)
+          == ADAOPT_OK);
+    CHECK(solution.status == ADAOPT_OPTIMAL_VERIFIED);
+    CHECK(solution.iterations == 0);
+    CHECK(is_near(solution.objective, -22.0));
+    CHECK(is_near(solution.dual_bound, -22.0));
+    CHECK(x[0] == 6.0 && x[1] == 2.0 && x[2] == 0.0);
+    CHECK(row_dual[0] == -2.0 && row_dual[1] == -0.5);
+    CHECK(farkas[0] == 0.0 && farkas[1] == 0.0);
+    CHECK(ray[0] == 0.0 && ray[1] == 0.0 && ray[2] == 0.0);
+
+    fill(farkas, 2, NAN);
+    fill(ray, 3, NAN);
+    CHECK(adaopt_lp_verify(&problem, NULL, workspace, size, &solution,
+                           &verified) == ADAOPT_OK && verified == 1);
+    x[2] = NAN;
+    CHECK(adaopt_lp_verify(&problem, NULL, workspace, size, &solution,
+                           &verified) == ADAOPT_INVALID_VALUE
+          && verified == 0);
+    CHECK(adaopt_lp_certify(&problem, NULL, workspace, size, &solution)
+          == ADAOPT_INVALID_VALUE);
+    x[2] = 0.0;
+    solution.status = 77;
+    CHECK(adaopt_lp_verify(&problem, NULL, workspace, size, &solution,
+                           &verified) == ADAOPT_OK && verified == 0);
+
+    /* The sign of a multiplier that its row does not allow is noise: it is
+     * gone afterwards, so that the solution can be verified. */
+    {
+        const double a[9] = {1.0, 1.0, 2.0, 2.0, 0.0, 3.0, 1.0, 0.0, 0.0};
+        const double row_max[3] = {8.0, 12.0, 100.0};
+        double prices[3] = {-2.0, -0.5, 1e-9};
+        const size_t larger = adaopt_lp_workspace_size(3, 3);
+        void *memory = allocate(larger);
+        problem.num_rows = 3;
+        problem.a = a;
+        problem.row_max = row_max;
+        solution.row_dual = prices;
+        solution.farkas = NULL;
+        CHECK(adaopt_lp_certify(&problem, NULL, memory, larger, &solution)
+              == ADAOPT_OK);
+        CHECK(solution.status == ADAOPT_OPTIMAL_VERIFIED);
+        CHECK(prices[2] == 0.0);
+        CHECK(adaopt_lp_verify(&problem, NULL, memory, larger, &solution,
+                               &verified) == ADAOPT_OK && verified == 1);
+        free(memory);
+        solution.row_dual = row_dual;
+        solution.farkas = farkas;
+    }
+
+    /* Infeasible: only farkas counts. */
+    {
+        const double a[6] = {1.0, 1.0, 2.0, 0.0, 0.0, 0.0};
+        const double row_min[2] = {-INFINITY, 1.0};
+        problem = lp_problem();
+        problem.a = a;
+        problem.row_min = row_min;
+        solution.status = ADAOPT_INFEASIBLE_VERIFIED;
+        solution.objective = INFINITY;
+        solution.dual_bound = NAN;
+        fill(x, 3, NAN);
+        fill(row_dual, 2, NAN);
+        fill(ray, 3, NAN);
+        farkas[0] = 0.0;
+        farkas[1] = 1.0;
+        CHECK(adaopt_lp_verify(&problem, NULL, workspace, size, &solution,
+                               &verified) == ADAOPT_OK && verified == 1);
+        farkas[1] = -1.0;
+        CHECK(adaopt_lp_verify(&problem, NULL, workspace, size, &solution,
+                               &verified) == ADAOPT_OK && verified == 0);
+        solution.farkas = NULL;
+        CHECK(adaopt_lp_verify(&problem, NULL, workspace, size, &solution,
+                               &verified) == ADAOPT_OK && verified == 0);
+        solution.farkas = farkas;
+    }
+
+    /* Unbounded: x and ray */
+    problem = lp_problem();
+    problem.num_rows = 0;
+    solution.status = ADAOPT_UNBOUNDED_VERIFIED;
+    fill(x, 3, 1.0);
+    ray[0] = 0.0;
+    ray[1] = 1.0;
+    ray[2] = 0.0;
+    fill(farkas, 2, NAN);
+    CHECK(adaopt_lp_verify(&problem, NULL, workspace, size, &solution,
+                           &verified) == ADAOPT_OK && verified == 1);
+    ray[1] = -1.0;
+    CHECK(adaopt_lp_verify(&problem, NULL, workspace, size, &solution,
+                           &verified) == ADAOPT_OK && verified == 0);
+
+    /* No answer to a problem that contradicts itself is right, though its
+     * bounds may be less than a tolerance apart. */
+    {
+        const double lower[3] = {1.0, 0.0, 0.0};
+        const double upper[3] = {1.0 - 1e-9, 0.0, 0.0};
+        problem = lp_problem();
+        problem.num_rows = 0;
+        problem.lower = lower;
+        problem.upper = upper;
+        x[0] = 1.0;
+        x[1] = 0.0;
+        x[2] = 0.0;
+        CHECK(adaopt_lp_certify(&problem, NULL, workspace, size, &solution)
+              == ADAOPT_OK);
+        CHECK(solution.status == ADAOPT_INVALID_MODEL);
+        CHECK(x[0] == 1.0);
+        solution.status = ADAOPT_OPTIMAL_VERIFIED;
+        solution.objective = -3.0;
+        solution.dual_bound = -3.0;
+        CHECK(adaopt_lp_verify(&problem, NULL, workspace, size, &solution,
+                               &verified) == ADAOPT_OK && verified == 0);
+    }
     free(workspace);
 }
 
@@ -299,11 +444,131 @@ static void test_qp(void)
                           &solution) == ADAOPT_OK);
     CHECK(solution.status == ADAOPT_NONCONVEX_OBJECTIVE);
     CHECK(2.0 * ray[0] * ray[0] - 2.0 * ray[1] * ray[1] < 0.0);
+    CHECK(adaopt_qp_verify(&problem, bent, NULL, workspace, size, &solution,
+                           &verified) == ADAOPT_OK && verified == 1);
+    CHECK(adaopt_qp_verify(&problem, q, NULL, workspace, size, &solution,
+                           &verified) == ADAOPT_OK && verified == 0);
 
     CHECK(adaopt_qp_solve(&problem, NULL, 0, 100, NULL, workspace, size,
                           &solution) == ADAOPT_NULL_POINTER);
     CHECK(adaopt_qp_solve(&problem, q, 2, 100, NULL, workspace, size,
                           &solution) == ADAOPT_INVALID_VALUE);
+    free(workspace);
+}
+
+/* What a warm start does with a workspace that has changed since: the same as
+ * an ordinary start. Each byte (or one in 41) is changed once alone, and once
+ * the rest of the workspace is cleared from there. */
+static void test_warm_start(void)
+{
+    const double q[4] = {2.0, 0.0, 0.0, 2.0};
+    double cost[2] = {-2.0, -5.0};
+    const double a[6] = {-1.0, 2.0, 1.0, 2.0, 1.0, -2.0};
+    const double row_max[3] = {2.0, 6.0, 2.0};
+    const size_t size = adaopt_qp_workspace_size(2, 3);
+    char *workspace = allocate(size);
+    adaopt_problem problem;
+    adaopt_solution solution;
+    double x[2];
+    int32_t ordinary, warm;
+    const size_t step = is_slow ? 41 : 1;
+    size_t place;
+    int trusted = 0, wrong = 0, is_cleared;
+
+    memset(&problem, 0, sizeof problem);
+    problem.num_vars = 2;
+    problem.num_rows = 3;
+    problem.cost = cost;
+    problem.a = a;
+    problem.row_max = row_max;
+    memset(&solution, 0, sizeof solution);
+    solution.x = x;
+    CHECK(adaopt_qp_solve(&problem, q, 0, 100, NULL, workspace, size,
+                          &solution) == ADAOPT_OK);
+    ordinary = solution.iterations;
+    CHECK(adaopt_qp_solve(&problem, q, 1, 100, NULL, workspace, size,
+                          &solution) == ADAOPT_OK);
+    warm = solution.iterations;
+    CHECK(warm < ordinary);
+
+    for (place = 0; place < size; place += step) {
+        for (is_cleared = 0; is_cleared <= 1; ++is_cleared) {
+            if (adaopt_qp_solve(&problem, q, 0, 100, NULL, workspace, size,
+                                &solution) != ADAOPT_OK)
+                ++wrong;
+            if (is_cleared)
+                memset(workspace + place, 0, size - place);
+            else
+                workspace[place] ^= 0x55;
+            if (adaopt_qp_solve(&problem, q, 1, 100, NULL, workspace, size,
+                                &solution) != ADAOPT_OK
+                || solution.status != ADAOPT_OPTIMAL_VERIFIED
+                || !is_near(x[0], 1.4) || !is_near(x[1], 1.7))
+                ++wrong;
+            if (!is_cleared)
+                trusted += solution.iterations != ordinary;
+        }
+    }
+    CHECK(wrong == 0);
+    CHECK(trusted <= 15);   /* the bytes in front of an aligned address */
+
+    /* Certify and verify leave no answer to start from. */
+    CHECK(adaopt_qp_solve(&problem, q, 0, 100, NULL, workspace, size,
+                          &solution) == ADAOPT_OK);
+    CHECK(adaopt_qp_certify(&problem, q, NULL, workspace, size, &solution)
+          == ADAOPT_OK);
+    CHECK(adaopt_qp_solve(&problem, q, 1, 100, NULL, workspace, size,
+                          &solution) == ADAOPT_OK);
+    CHECK(solution.iterations == ordinary);
+    free(workspace);
+}
+
+/* x1^2 + 4 x1 x2 + x2^2 - 6 x1 - 2 x2 with all of its mixed term in one half
+ * of the matrix, and a convex objective to be maximized: neither is a problem
+ * of this kind, whatever the point is. */
+static void test_qp_models(void)
+{
+    const double q[4] = {2.0, 4.0, 0.0, 2.0};
+    const double flat[4] = {0.0, 0.0, 0.0, 0.0};
+    const double cost[2] = {-6.0, -2.0};
+    const double lower[2] = {-INFINITY, -INFINITY};
+    const double upper[2] = {1.0, 1.0};
+    const size_t size = adaopt_qp_workspace_size(2, 0);
+    void *workspace = allocate(size);
+    adaopt_problem problem;
+    adaopt_solution solution;
+    double x[2] = {1.0, 1.0};
+    int32_t verified = -1;
+
+    memset(&problem, 0, sizeof problem);
+    problem.num_vars = 2;
+    problem.cost = cost;
+    problem.lower = lower;
+    memset(&solution, 0, sizeof solution);
+    solution.x = x;
+    CHECK(adaopt_qp_certify(&problem, q, NULL, workspace, size, &solution)
+          == ADAOPT_OK);
+    CHECK(solution.status == ADAOPT_INVALID_MODEL);
+    solution.status = ADAOPT_OPTIMAL_VERIFIED;
+    solution.objective = -4.0;
+    solution.dual_bound = -4.0;
+    CHECK(adaopt_qp_verify(&problem, q, NULL, workspace, size, &solution,
+                           &verified) == ADAOPT_OK && verified == 0);
+
+    problem.lower = NULL;
+    problem.upper = upper;
+    CHECK(adaopt_qp_certify(&problem, flat, NULL, workspace, size, &solution)
+          == ADAOPT_OK);
+    CHECK(solution.status == ADAOPT_OPTIMAL_VERIFIED);
+    CHECK(is_near(solution.objective, -8.0));
+    CHECK(adaopt_qp_verify(&problem, flat, NULL, workspace, size, &solution,
+                           &verified) == ADAOPT_OK && verified == 1);
+    problem.sense = 1;
+    CHECK(adaopt_qp_verify(&problem, flat, NULL, workspace, size, &solution,
+                           &verified) == ADAOPT_OK && verified == 0);
+    CHECK(adaopt_qp_certify(&problem, flat, NULL, workspace, size, &solution)
+          == ADAOPT_OK);
+    CHECK(solution.status == ADAOPT_INVALID_MODEL);
     free(workspace);
 }
 
@@ -479,13 +744,17 @@ static void test_flows(void)
     }
 }
 
-int test_c_api(int stop_at_failure)
+int test_c_api(int stop_at_failure, int slow_library)
 {
     stops = stop_at_failure;
+    is_slow = slow_library;
     CHECK(adaopt_version() == ADAOPT_API_VERSION);
     test_lp();
+    test_certificates();
     test_arguments();
     test_qp();
+    test_warm_start();
+    test_qp_models();
     test_mip();
     test_flows();
     printf("C API: %d checks, %d failures\n", checks, failures);

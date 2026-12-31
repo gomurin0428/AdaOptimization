@@ -6,7 +6,7 @@ AdaOptimization solves optimization problems in pure Ada 2022: assignments,
 minimum-cost flows and transportation (exact, in 64-bit integers), linear
 programs, mixed-integer linear programs and convex quadratic programs. It is
 made for devices and controllers: no heap, no secondary stack and no
-recursion; every buffer has a size that the caller chooses, less than 2 KiB
+recursion; every buffer has a size that the caller chooses, about 2 KiB
 of stack is used, and every solver stops after a number of steps that the
 caller sets.
 

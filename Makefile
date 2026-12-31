@@ -23,10 +23,10 @@ PROOF_JOBS ?= 4
 # Source files to prove alone (gnatprove -u); the whole project when empty.
 PROOF_UNITS ?=
 
-TEST_GROUPS = certificates flow lp mip qp c_api
+TEST_GROUPS = contracts certificates flow lp mip qp c_api
 
 .PHONY: all build c-api example test test-build $(TEST_GROUPS:%=test-%) \
-	c-test csharp-test diff-test check footprint prove mutation \
+	test-fast c-test csharp-test diff-test check footprint prove mutation \
 	mutation-diff clean
 
 all: build
@@ -47,15 +47,20 @@ example:
 	./build/bin/actuator_mpc_step
 	./build/bin/benchmark
 
-# With every contract checked at run time. "make -j6 test" runs the groups at
-# the same time.
-test: $(TEST_GROUPS:%=test-%)
+# With every contract checked at run time, and then with the switches of the
+# library, which leave the time for thousands of random problems. "make -j6
+# test" runs the groups at the same time.
+test: $(TEST_GROUPS:%=test-%) test-fast
 
 test-build:
 	$(GPRBUILD) -p -P optimization_tests.gpr
 
 $(TEST_GROUPS:%=test-%): test-%: test-build
 	./build/bin/test_suite $*
+
+test-fast:
+	$(GPRBUILD) -p -P optimization_tests.gpr -XADAOPT_CONTRACT_CHECKS=proved
+	./build/bin/test_suite_fast
 
 c-test: c-api
 	$(C_GPRBUILD) -P optimization_c_tests.gpr
@@ -80,6 +85,8 @@ check: footprint
 		--subdirs=ada2012 -cargs:Ada -gnatwe -gnat2012
 	$(C_GPRBUILD) -P optimization_c.gpr -cargs:Ada -gnatwe
 	$(GPRBUILD) -p -P optimization_tests.gpr -cargs:Ada -gnatwe
+	$(GPRBUILD) -p -P optimization_tests.gpr -XADAOPT_CONTRACT_CHECKS=proved \
+		-cargs:Ada -gnatwe
 	$(GPRBUILD) -p -P optimization_examples.gpr -cargs:Ada -gnatwe
 
 # Under the restrictions of tests/embedded.adc: no heap, no secondary stack,

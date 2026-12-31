@@ -35,7 +35,8 @@ is
    -----------------------
 
    --  A variable with curvature of its own gets the scale that brings this
-   --  close to one, the others that of their columns in A.
+   --  close to one or, if it is negative, which Find_Bend is to notice, to
+   --  minus one. The others get that of their columns in A.
    procedure Set_Scales (Model : Quadratic_Problem; Work : in out Workspace)
    with
      Global => null,
@@ -45,22 +46,19 @@ is
       Own    : Coeff_Float;
    begin
       for J in 1 .. Work.Num_Vars loop
-         Own := Model.Q (J, J);
+         Own := abs Model.Q (J, J);
          Work.Core.Col_Scale (J) :=
-           (if Own > 0.0
-            then Balance (Long_Float'Min (Own, 1.0), Long_Float'Max (Own, 1.0))
-            else 1.0);
+           Balance (Long_Float'Min (Own, 1.0), Long_Float'Max (Own, 1.0));
       end loop;
       for Pass in 1 .. Passes loop
          Scale_Rows (Model.Linear, Work.Core);
          for J in 1 .. Work.Num_Vars loop
-            if Model.Q (J, J) <= 0.0 then
+            if Model.Q (J, J) = 0.0 then
                Scale_Column (Model.Linear, Work.Core, J);
             end if;
          end loop;
       end loop;
       Scale_Costs (Model.Linear, Work.Core);
-      Work.Core.Cost_Scale := Long_Float'Min (1.0, Work.Core.Cost_Scale);
    end Set_Scales;
 
    --  Every element of Free is a column of a matrix with this many of them.
@@ -279,12 +277,11 @@ is
    procedure Set_Free (Work : in out Workspace)
    with
      Global => null,
-     Pre    => Is_Workspace (Work),
+     Pre    => Is_Workspace (Work) and then Work.Num_Factored = 0,
      Post   => Is_Workspace (Work)
    is
    begin
       Work.Num_Free := 0;
-      Work.Num_Factored := 0;
       for J in 1 .. Work.Num_Vars loop
          pragma Loop_Invariant (Is_Workspace (Work));
          pragma Loop_Invariant (Work.Num_Free < J);
@@ -364,20 +361,16 @@ is
          P := Work.Part (I);
          if I /= Q and then (T /= 0.0 or else P /= 0.0) then
             for J in 1 .. N loop
-               if J /= Q then
-                  Work.H (I, J) := Clamp
-                    (Work.H (I, J)
-                       + (T * Work.Part (J) + P * Work.Core.T (R, J)));
-               end if;
+               Work.H (I, J) := Clamp
+                 (Work.H (I, J)
+                    + (T * Work.Part (J) + P * Work.Core.T (R, J)));
             end loop;
          end if;
       end loop;
       for J in 1 .. N loop
-         if J /= Q then
-            Work.H (Q, J) := Clamp
-              (Plus_Product (Work.H (Q, J), Own, Work.Core.T (R, J)) * Unit);
-            Work.H (J, Q) := Work.H (Q, J);
-         end if;
+         Work.H (Q, J) := Clamp
+           (Plus_Product (Work.H (Q, J), Own, Work.Core.T (R, J)) * Unit);
+         Work.H (J, Q) := Work.H (Q, J);
       end loop;
       Work.H (Q, Q) := Clamp (Clamp (Own * Unit) * Unit);
    end Exchange_Hessian;
@@ -425,6 +418,39 @@ is
    -- Steps --
    -----------
 
+   --  Rounding errors in X become zero. Otherwise they could be all that a
+   --  slope consists of, and its sign would mean nothing. In the scaled
+   --  problem, where the curvature is close to one, the numbers of X are as
+   --  large as the costs if nothing else makes them larger. If the best point
+   --  is the origin, rounding errors are all that there is of X. They become
+   --  smaller with each step, and zero once they are below Least_X.
+   procedure Drop_Dust
+     (Model : Quadratic_Problem; Work : in out Workspace)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
+     Post   => Is_Workspace (Work)
+   is
+      Least_X : constant := 1.0E-25;
+      Largest : Number := 0.0;
+   begin
+      for V in 1 .. Work.Num_Vars loop
+         Largest := Long_Float'Max
+           (Largest,
+            Long_Float'Max
+              (Clamp (abs Work.X (V) / Work.Core.Col_Scale (V)),
+               abs Model.Linear.Cost (V) * Work.Core.Col_Scale (V)));
+         pragma Loop_Invariant (Largest >= 0.0);
+      end loop;
+      for V in 1 .. Work.Num_Vars loop
+         if Clamp (abs Work.X (V) / Work.Core.Col_Scale (V))
+              <= Long_Float'Max (Least_X, Work.Dust * Largest)
+         then
+            Work.X (V) := 0.0;
+         end if;
+      end loop;
+   end Drop_Dust;
+
    --  The point that the values make, and the slopes of the objective there.
    --  Noise is how large the rounding errors of these can be.
    procedure Set_Slopes
@@ -442,6 +468,7 @@ is
       Size             : Number := 0.0;
    begin
       Get_Point (Model.Linear, Work.Core, Work.X);
+      Drop_Dust (Model, Work);
       for I in 1 .. Work.Num_Vars loop
          Sum := Model.Linear.Cost (I);
          Sizes := abs Sum;
@@ -452,7 +479,8 @@ is
          end loop;
          Factor := Work.Core.Col_Scale (I) * Work.Core.Cost_Scale;
          Work.Core.Cost (I) := Clamp (Sum * Factor);
-         Size := Long_Float'Max (Size, Clamp (Sizes * Factor));
+         Work.Core.Cost_Size (I) := Clamp (Sizes * Factor);
+         Size := Long_Float'Max (Size, Work.Core.Cost_Size (I));
          pragma Loop_Invariant (Size >= 0.0);
       end loop;
       Set_Basic_Costs (Work.Core);
@@ -472,7 +500,8 @@ is
    --  The way of the free variables to the point where the objective is
    --  lowest if no bound stops them, which is at the step Reach. Is_Flat: the
    --  objective falls along the way, but has no curvature there, or almost
-   --  none, and Reach is Limit. Uses Part.
+   --  none, and Reach is for Set_Reach to find. On such a way, a rounding
+   --  error could be what curves the objective up in the end. Uses Part.
    procedure Set_Direction
      (Work    : in out Workspace;
       Slack   : Slack_Size;
@@ -536,11 +565,13 @@ is
       Work.Core.N_Way := [others => 0.0];
       if Size >= 1.0E-100 then
          for I in 1 .. Work.Num_Free loop
-            Work.Core.N_Way (Work.Free (I)) := Clamp (Work.Part (I) / Size);
+            Sum := Clamp (Work.Part (I) / Size);
+            if not Is_Flat or else abs Sum > Work.Dust then
+               Work.Core.N_Way (Work.Free (I)) := Sum;
+            end if;
          end loop;
-         Reach := (if Is_Flat then Limit else Size);
+         Reach := Size;
       else
-         Is_Flat := False;
          Reach := 0.0;
       end if;
    end Set_Direction;
@@ -653,6 +684,42 @@ is
       end loop;
    end Choose_Partner;
 
+   --  Where a small step of a free variable moves another one far, and so
+   --  every rounding error does, the two change places.
+   procedure Improve_Basis (Work : in out Workspace)
+   with
+     Global => null,
+     Pre    => Is_Workspace (Work),
+     Post   => Is_Workspace (Work)
+   is
+      Largest : constant := 10.0;
+      Q       : Index;
+      R       : Dimension;
+      Size    : Number;
+   begin
+      for K in 1 .. Work.Num_Free loop
+         pragma Loop_Invariant (Is_Workspace (Work));
+         Q := Work.Free (K);
+         R := 0;
+         Size := Largest;
+         for I in 1 .. Work.Num_Rows loop
+            if abs Work.Core.T (I, Q) > Size then
+               R := I;
+               Size := abs Work.Core.T (I, Q);
+            end if;
+            pragma Loop_Invariant (R <= I);
+            pragma Loop_Invariant (Size >= Largest);
+            pragma Loop_Invariant
+              (if R /= 0 then abs Work.Core.T (R, Q) >= Largest);
+         end loop;
+         if R /= 0 then
+            Swap (Work.Core, R, Q, Work.Core.B_Value (R));
+            Put (Work.Core, Work.Core.N_Var (Q), Between);
+            Exchange_Hessian (Work, R, Q);
+         end if;
+      end loop;
+   end Improve_Basis;
+
    ---------------------------
    -- The active-set method --
    ---------------------------
@@ -694,7 +761,7 @@ is
       Set_Slopes (Model, Work, Noise);
       Factor_Free (Work);
       Set_Direction
-        (Work, Long_Float'Max (Slack, Noise), Is_Flat, Reach);
+        (Work, Long_Float'Max (Work.Least_Slope, Noise), Is_Flat, Reach);
       Set_Basic_Way (Work.Core);
       Choose_Stop
         (Work.Core, False, Slack, Unused_R, Unused_K, Unused_Stop, Step);
@@ -731,15 +798,13 @@ is
 
    --  Ends a step at the bound Stop of column K or of the variable of row R:
    --  this column is not free any more, or a free one takes the place of the
-   --  row. Is_Stuck if no free column has a pivot for that. Is_Fresh if all
-   --  was computed anew.
+   --  row. Is_Stuck if no free column has a pivot for that.
    procedure End_Step
      (Model    : Quadratic_Problem;
       Work     : in out Workspace;
       R, K     : Dimension;
       Stop     : Number;
       Noise    : in out Slack_Size;
-      Is_Fresh : in out Boolean;
       Is_Stuck : out Boolean)
    with
      Global => null,
@@ -768,7 +833,6 @@ is
             Set_Bounds (Model.Linear, Work.Core);
             Set_Values (Work.Core);
             Load (Model, Work, Noise);
-            Is_Fresh := True;
          end if;
       end if;
    end End_Step;
@@ -821,7 +885,7 @@ is
          pragma Loop_Invariant (Count <= Max_Iterations);
          pragma Loop_Variant (Increases => Count, Increases => Is_Fresh);
 
-         Here := Long_Float'Max (Slack, Noise);
+         Here := Long_Float'Max (Work.Least_Slope, Noise);
          Is_Done := False;
          if Full_Steps = Enough or else Is_Settled (Work, Here) then
             Full_Steps := 0;
@@ -844,6 +908,7 @@ is
             Ending := Stopped;
             return;
          else
+            Improve_Basis (Work);
             Factor_Free (Work);
             Set_Direction (Work, Here, Is_Flat, Reach);
             Set_Basic_Way (Work.Core);
@@ -869,7 +934,7 @@ is
               (if Step > 1.0E-12 then 0
                else Natural'Min (Idle, Patience) + 1);
             Take_Step (Work, Step);
-            End_Step (Model, Work, R, K, Stop, Noise, Is_Fresh, Is_Stuck);
+            End_Step (Model, Work, R, K, Stop, Noise, Is_Stuck);
             if Is_Stuck then
                Ending := Failed;
                return;
@@ -880,8 +945,7 @@ is
 
    --  Optimizes from the dictionary in Work and checks the answer. If that
    --  fails, or if rounding misled the method, the dictionary is computed
-   --  again and the method goes on from there, or starts from the beginning,
-   --  with another tolerance.
+   --  again and the method goes on from there with another tolerance.
    procedure Continue
      (Model          : Quadratic_Problem;
       Work           : in out Workspace;
@@ -916,28 +980,31 @@ is
       for Tightness in Positive range 1 .. 4 loop
          pragma Loop_Invariant (Is_Workspace (Work));
          pragma Loop_Invariant (Count <= Max_Iterations);
+         Work.Dust :=
+           (case Tightness is
+               when 1 => 1.0E-14, when 2 => 0.0, when 3 => 1.0E-12,
+               when others => 1.0E-14);
+         Work.Least_Slope :=
+           (if Tightness = 1 then Pass_Slack (1, Slack) else 0.0);
          Run
-           (Model, Work,
-            (case Tightness is
-               when 1 | 2 => 1.0E-9, when 3 => 1.0E-11, when others => 1.0E-7),
-            Max_Iterations, Count, Ending);
+           (Model, Work, Pass_Slack (Tightness, Slack), Max_Iterations,
+            Count, Ending);
          Keep_Values (Work.Core);
          Clear (Result, Numerical_Difficulties, Count);
          case Ending is
             when Optimal =>
                Set_Slopes (Model, Work, Unused_Noise);
                Result.X := Work.X;
+               Set_Row_Prices (Model.Linear, Work.Core, Phase_One => False);
                Get_Multipliers
-                 (Model.Linear, Work.Core, 1.0 / Work.Core.Cost_Scale,
-                  Result.Row_Dual);
+                 (Work.Core, 1.0 / Work.Core.Cost_Scale, Result.Row_Dual);
                Certificates.Certify (Model, Result, Slack);
                if Result.Status = Optimal_Verified then
                   return;
                end if;
 
             when Infeasible =>
-               Get_Multipliers
-                 (Model.Linear, Work.Core, 1.0, Result.Farkas);
+               Get_Multipliers (Work.Core, 1.0, Result.Farkas);
                Result.Status := Infeasible_Verified;
                if Certificates.Verify_Infeasible
                     (Model.Linear, Result, Slack)
@@ -962,11 +1029,7 @@ is
             when Failed =>
                null;
          end case;
-         if Tightness = 2 then
-            Tableau.Start (Model.Linear, Work.Core);
-         else
-            Refactor (Model.Linear, Work.Core);
-         end if;
+         Refactor (Model.Linear, Work.Core);
       end loop;
       Clear (Result, Numerical_Difficulties, Count);
    end Continue;

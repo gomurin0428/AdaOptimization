@@ -13,9 +13,10 @@ with Optimization.Types;
 --  the problem or of the search. Each node's linear program is solved from the
 --  basis of the one before, and is only ever left out on the word of a
 --  certificate: a proved bound that is not better than the best point found,
---  or a proof that the node is empty.
+--  or a proof that the node is empty. That the nodes together are the whole
+--  problem is tested, not proved.
 package Optimization.MIP
-  with SPARK_Mode
+  with SPARK_Mode, Always_Terminates
 is
    pragma Assertion_Policy (Pre => Check);  --  in every build
 
@@ -32,11 +33,13 @@ is
    --  Status:
    --    Optimal_Verified: X is feasible, its whole numbers are exact, and its
    --      value is within Slack.Gap of Dual_Bound
-   --    Feasible_Suboptimal: the same, but the search ended early (after
-   --      Max_Solves nodes, or since the pool was full) with a larger gap
+   --    Feasible_Suboptimal: the same, but with a larger gap, since nodes
+   --      were left undecided: after Max_Solves of them, because the pool was
+   --      full, or because of rounding errors
    --    Infeasible_Verified: every node was proved to be empty
    --    Unbounded_Verified: X is feasible, and Ray improves it without end
-   --    Iteration_Limit: Max_Solves nodes, and no feasible point yet
+   --    Iteration_Limit: Max_Solves nodes, or Max_Iterations for one of
+   --      them, and no feasible point yet
    --    Numerical_Difficulties: no feasible point, but nodes that rounding
    --      errors or the size of the pool left undecided
    --    Invalid_Model: not Is_Valid (Model)
@@ -118,7 +121,17 @@ is
      Pre    => Model.Num_Rows = 1
        and then Value'First = 1 and then Value'Last = Model.Num_Vars
        and then Weight'First = 1 and then Weight'Last = Model.Num_Vars
-       and then Copies'First = 1 and then Copies'Last = Model.Num_Vars;
+       and then Copies'First = 1 and then Copies'Last = Model.Num_Vars,
+     Post   => Model.Linear.Sense = Maximize
+       and then not Has_Lower (Model.Linear.Row_Min (1))
+       and then Model.Linear.Row_Max (1) = Capacity
+       and then
+       (for all J in 1 .. Model.Num_Vars =>
+          Model.Is_Integer (J)
+          and then Model.Linear.Cost (J) = Value (J)
+          and then Model.Linear.A (1, J) = Weight (J)
+          and then Model.Linear.Lower (J) = 0.0
+          and then Model.Linear.Upper (J) = Long_Float (Copies (J)));
 
    --------------------
    -- Lot assignment --
@@ -133,6 +146,30 @@ is
      Global => null,
      Pre    => Line <= Num_Lines and then Lot <= Max_Dimension / Num_Lines,
      Post   => Choice'Result <= Lot * Num_Lines;
+
+   --  Column J of A, and its cost in C, are those of sending Lot to Line: it
+   --  counts once in the row of the lot, which are the first ones, and with
+   --  its load in the row of the line.
+   function Is_Choice
+     (Cost, Load : Matrix;
+      C          : Coeff_Vector;
+      A          : Matrix;
+      Lot, Line  : Index;
+      J          : Index) return Boolean
+   is
+     (C (J) = Cost (Lot, Line)
+      and then
+      (for all I in A'Range (1) =>
+         A (I, J) = (if I = Lot then 1.0
+                     elsif I = Cost'Last (1) + Line then Load (Lot, Line)
+                     else 0.0)))
+   with
+     Ghost,
+     Global => null,
+     Pre    => Lot in Cost'Range (1) and then Line in Cost'Range (2)
+       and then Lot in Load'Range (1) and then Line in Load'Range (2)
+       and then Cost'Last (1) in Index
+       and then J in C'Range and then J in A'Range (2);
 
    procedure Set_Lot_Assignment
      (Cost, Load : Matrix;
@@ -149,7 +186,28 @@ is
        and then Capacity'Last = Cost'Last (2)
        and then Cost'Last (1) <= Max_Dimension / Cost'Last (2)
        and then Model.Num_Vars = Cost'Last (1) * Cost'Last (2)
-       and then Model.Num_Rows = Cost'Last (1) + Cost'Last (2);
+       and then Model.Num_Rows = Cost'Last (1) + Cost'Last (2),
+     Post   => Model.Linear.Sense = Minimize
+       and then
+       (for all J in 1 .. Model.Num_Vars =>
+          Model.Is_Integer (J)
+          and then Model.Linear.Lower (J) = 0.0
+          and then Model.Linear.Upper (J) = 1.0)
+       and then
+       (for all Lot in Cost'Range (1) =>
+          Model.Linear.Row_Min (Lot) = 1.0
+          and then Model.Linear.Row_Max (Lot) = 1.0)
+       and then
+       (for all Line in Cost'Range (2) =>
+          not Has_Lower (Model.Linear.Row_Min (Cost'Last (1) + Line))
+          and then
+            Model.Linear.Row_Max (Cost'Last (1) + Line) = Capacity (Line))
+       and then
+       (for all Lot in Cost'Range (1) =>
+          (for all Line in Cost'Range (2) =>
+             Is_Choice
+               (Cost, Load, Model.Linear.Cost, Model.Linear.A, Lot, Line,
+                Choice (Cost'Last (2), Lot, Line))));
 
    -------------------
    -- Cutting stock --
@@ -171,8 +229,9 @@ is
    --  Patterns (K, P) is the number of pieces P in pattern K, for K up to
    --  Last: all patterns that leave no room for another piece, or Is_All is
    --  False. That happens if there are more of them than Patterns has rows
-   --  but one (the last row is for the search), or if the search took more
-   --  than Max_Steps. Each cut turns Kerf of the length into chips.
+   --  but one (the last row is for the search), if the search took more than
+   --  Max_Steps, or if a stock length has room for more pieces than a Count
+   --  can be. Each cut turns Kerf of the length into chips.
    procedure Make_Patterns
      (Stock     : Length;
       Pieces    : Length_Vector;
@@ -215,6 +274,22 @@ is
      Post   => Used_Length'Result >= 0,
      Subprogram_Variant => (Decreases => Last);
 
+   --  How often pattern K can be of use: then there are enough of each of its
+   --  pieces.
+   function Most_Uses
+     (Patterns : Pattern_Table; Demand : Count_Vector; K : Positive)
+      return Count
+   with
+     Global => null,
+     Pre    => Patterns'First (2) = 1 and then Demand'First = 1
+       and then Patterns'Last (2) = Demand'Last
+       and then K in Patterns'Range (1),
+     Post   =>
+       (for all P in Demand'Range =>
+          (if Patterns (K, P) > 0
+           then Int64 (Most_Uses'Result) * Int64 (Patterns (K, P))
+                  >= Int64 (Demand (P))));
+
    --  The least number of stock lengths that give Demand (P) of each piece P
    --  or more: variable K is how often to use pattern K.
    procedure Set_Cutting_Stock
@@ -227,14 +302,25 @@ is
        and then Demand'First = 1
        and then Patterns'Last (1) >= Model.Num_Vars
        and then Patterns'Last (2) = Demand'Last
-       and then Model.Num_Rows = Demand'Last;
+       and then Model.Num_Rows = Demand'Last,
+     Post   => Model.Linear.Sense = Minimize
+       and then
+       (for all P in Demand'Range =>
+          Model.Linear.Row_Min (P) = Long_Float (Demand (P))
+          and then not Has_Upper (Model.Linear.Row_Max (P)))
+       and then
+       (for all K in 1 .. Model.Num_Vars =>
+          Model.Is_Integer (K)
+          and then Model.Linear.Cost (K) = 1.0
+          and then Model.Linear.Lower (K) = 0.0
+          and then Model.Linear.Upper (K)
+                     = Long_Float (Most_Uses (Patterns, Demand, K)))
+       and then
+       (for all P in Demand'Range =>
+          (for all K in 1 .. Model.Num_Vars =>
+             Model.Linear.A (P, K) = Long_Float (Patterns (K, P))));
 
 private
-
-   --  How a variable that is a fraction in a linear program becomes a whole
-   --  number: Up and Down where no row can mind that
-   type Rounding is (To_Nearest, Up, Down);
-   type Rounding_Vector is array (Positive range <>) of Rounding;
 
    type Bound_Table is
      array (Positive range <>, Positive range <>) of Bound_Float;
@@ -253,9 +339,10 @@ private
         [others => [others => 0.0]];
       Floor     : Vector (1 .. Max_Nodes) := [others => 0.0];
 
-      --  A point to try
+      --  A point to try, and the variables that can be larger without a row
+      --  that minds
       Point     : Vector (1 .. Num_Vars) := [others => 0.0];
-      Roundings : Rounding_Vector (1 .. Num_Vars) := [others => To_Nearest];
+      Can_Rise  : Flag_Vector (1 .. Num_Vars) := [others => False];
    end record;
 
 end Optimization.MIP;

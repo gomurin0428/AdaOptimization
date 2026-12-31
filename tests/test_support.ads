@@ -3,6 +3,11 @@ pragma Ada_2022;
 --  Checks that count, and random numbers that are the same on every platform
 package Test_Support is
 
+   --  Whether this build checks every contract (see optimization_tests.gpr).
+   --  One that does not is many times faster, and the tests use it for
+   --  thousands of random problems.
+   function Checks_Contracts return Boolean;
+
    --  Prints Message if Condition is False. The tests go on, or stop with
    --  Test_Failed if Stop_At_Failure is set.
    procedure Check (Condition : Boolean; Message : String);

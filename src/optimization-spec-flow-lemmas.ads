@@ -7,7 +7,7 @@ pragma Assertion_Policy (Ghost => Ignore);
 --  Theorems about Optimization.Spec.Flow: why its certificates prove that no
 --  other assignment and no other flow is cheaper
 package Optimization.Spec.Flow.Lemmas
-  with Ghost, SPARK_Mode
+  with Ghost, SPARK_Mode, Always_Terminates
 is
    --  An answer that Proves_Least costs no more than any other assignment.
    procedure Theorem_Least_Assignment

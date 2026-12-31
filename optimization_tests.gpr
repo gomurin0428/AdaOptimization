@@ -1,27 +1,52 @@
 --  The tests compile the library's sources themselves, not through
---  optimization.gpr, so that they run with every contract checked: the
---  library build leaves all but the public preconditions out (contracts.adc).
---  What the sources mark as proof only is not run here either.
+--  optimization.gpr. "all", the default, builds test_suite, which checks every
+--  contract at run time but those that the sources mark as proof only.
+--  "proved" builds test_suite_fast, with the switches of the library: it
+--  solves thousands of random problems in the time that test_suite needs for
+--  a few.
 project Optimization_Tests is
    for Languages use ("Ada", "C");
    for Source_Dirs use ("tests", "tests/c", "src", "src/c_api");
    for Excluded_Source_Files use ("main.c");
-   for Object_Dir use "build/test-obj";
    for Exec_Dir use "build/bin";
    for Main use ("test_suite.adb");
 
+   type Contract_Checks_Kind is ("proved", "all");
+   Contract_Checks : Contract_Checks_Kind :=
+     external ("ADAOPT_CONTRACT_CHECKS", "all");
+
+   case Contract_Checks is
+      when "all" =>
+         for Object_Dir use "build/test-obj";
+      when "proved" =>
+         for Object_Dir use "build/test-obj-fast";
+   end case;
+
    package Builder is
-      for Global_Configuration_Pragmas use "tests/initialize_scalars.adc";
-      for Global_Compilation_Switches ("Ada") use ("-gnatVa");
+      case Contract_Checks is
+         when "all" =>
+            for Global_Configuration_Pragmas use
+              "tests/initialize_scalars.adc";
+            for Global_Compilation_Switches ("Ada") use ("-gnatVa");
+         when "proved" =>
+            for Executable ("test_suite.adb") use "test_suite_fast";
+      end case;
    end Builder;
 
+   Switches := ("-O2", "-gnat2022", "-gnatW8", "-gnatwa", "-g",
+                "-ffp-contract=off");
+
    package Compiler is
-      for Default_Switches ("Ada") use
-        ("-O2", "-gnat2022", "-gnatW8", "-gnata", "-gnatwa", "-g",
-         "-ffp-contract=off");
       for Default_Switches ("C") use
         ("-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-g",
          "-DADAOPT_STATIC");
+      case Contract_Checks is
+         when "all" =>
+            for Default_Switches ("Ada") use Switches & ("-gnata");
+         when "proved" =>
+            for Default_Switches ("Ada") use Switches & ("-gnatn");
+            for Local_Configuration_Pragmas use "contracts.adc";
+      end case;
    end Compiler;
 
    package Binder is

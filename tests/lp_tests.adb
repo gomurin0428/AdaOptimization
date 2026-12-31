@@ -17,22 +17,49 @@ package body LP_Tests is
 
    No_Bound : constant := Infinity_Bound;
 
+   --  Of all random problems: the pivots, and how many were left without an
+   --  answer (Numerical_Difficulties), which only hard and large ones may be
+   Pivots   : Natural := 0;
+   Unsolved : Natural := 0;
+
+   --  Tolerances not far from the size of rounding errors, and how many hard
+   --  problems were left without an answer that is as exact as that
+   Fine          : constant Tolerances :=
+     (Primal => 1.0E-11, Dual => 1.0E-13, Gap => 1.0E-11);
+   Unsolved_Fine : Natural := 0;
+
    procedure Expect
      (Name      : String;
       Model     : Dense_Problem;
       Status    : Solve_Status;
-      Objective : Long_Float := 0.0)
+      Objective : Long_Float := 0.0;
+      Is_Hard   : Boolean := False;
+      Slack     : Tolerances := Default_Tolerances)
    is
       Work   : LP.Workspace (Model.Num_Vars, Model.Num_Rows);
       Result : LP.Solve_Result (Model.Num_Vars, Model.Num_Rows);
    begin
-      LP.Solve (Model, Work, Result);
+      Fill (Result);
+      LP.Solve (Model, Work, Result, Slack => Slack);
+      Pivots := Pivots + Result.Iterations;
+      Check (Is_Clear (Result),
+             Name & ": something that means nothing is not zero");
+      if Is_Hard
+        and then Result.Status in Iteration_Limit | Numerical_Difficulties
+      then
+         if Slack = Fine then
+            Unsolved_Fine := Unsolved_Fine + 1;
+         else
+            Unsolved := Unsolved + 1;
+         end if;
+         return;
+      end if;
       Check (Result.Status = Status,
              Name & ": " & Result.Status'Image & ", not " & Status'Image);
       if Status = Optimal_Verified then
          Check
            (abs (Result.Objective - Objective)
-              <= 1.0E-7 * Long_Float'Max (1.0, abs Objective),
+              <= Slack.Gap * Long_Float'Max (1.0, abs Objective),
             Name & ": a value of" & Result.Objective'Image & ", not"
             & Objective'Image);
       end if;
@@ -164,6 +191,15 @@ package body LP_Tests is
                   [0.0, 0.0, 1.0, 0.0]];
       Model.Row_Max := [0.0, 0.0, 1.0];
       Expect ("Beale", Model, Optimal_Verified, -0.05);
+      for Number in Circle loop
+         declare
+            Round : Dense_Problem (5, 4);
+            Best  : Long_Float;
+         begin
+            Set_Circle (Round, Number, Best);
+            Expect ("circle" & Number'Image, Round, Optimal_Verified, Best);
+         end;
+      end loop;
 
       --  Bounds that leave a single point, and rows that repeat each other
       Model.Lower := [1.0, 2.0, 3.0, 4.0];
@@ -193,6 +229,65 @@ package body LP_Tests is
       Expect ("free variables, maximized", Model, Optimal_Verified, 8.0);
    end Test_Known;
 
+   --  Data of very different sizes, where the rounding error of one number is
+   --  as large as another number
+   procedure Test_Sizes is
+      Small : Dense_Problem (2, 2);
+      Point : Dense_Problem (2, 3);
+      Loops : Dense_Problem (2, 5);
+      Parts : Dense_Problem (3, 4);
+      Level : Dense_Problem (5, 2);
+   begin
+      --  Costs that are worth 20000 and 0.8
+      Small.Sense := Maximize;
+      Small.Cost := [200.0, 8.0E-8];
+      Small.A := [[40.0, 0.0], [0.0, 0.5]];
+      Small.Row_Max := [4000.0, 5.0E6];
+      Expect ("a small cost", Small, Optimal_Verified, 20_000.8);
+
+      --  The only point is (0, 3.0E7).
+      Point.Cost := [2.0, 9.0];
+      Point.A := [[1.0, 20.0], [-30.0, 0.0], [-90.0, -70.0]];
+      Point.Row_Min := [-No_Bound, 0.0, -2.1E9];
+      Point.Row_Max := [6.0E8, No_Bound, -2.1E9];
+      Expect ("a single point far away", Point, Optimal_Verified, 2.7E8);
+
+      --  The only point is (8.0E7, 5). Rounding makes it look feasible from
+      --  one basis and infeasible from the next, and back again.
+      Loops.Cost := [8.0, 9.0];
+      Loops.A := [[700.0, -6.0], [9000.0, 1000.0], [0.0, -100.0],
+                  [0.0, -4.0], [0.0, 100.0]];
+      Loops.Row_Min := [55_999_999_970.0, 720_000_005_000.0, -500.0, -20.0,
+                        500.0];
+      Loops.Row_Max := [55_999_999_970.0, No_Bound, No_Bound, No_Bound,
+                        500.0];
+      Expect ("a point that seems to come and go", Loops, Optimal_Verified,
+              640_000_045.0);
+
+      --  Three parts that add up to one only within the tolerance
+      Parts.Cost := [1.0, 2.0, 3.0];
+      Parts.A := [[1.0, 1.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0],
+                  [0.0, 0.0, 1.0]];
+      Parts.Row_Min := [1.0, 0.33333333, 0.33333333, 0.33333333];
+      Parts.Row_Max := Parts.Row_Min;
+      Expect ("rounded thirds", Parts, Optimal_Verified, 2.0);
+      Parts.Row_Min (4) := 0.33333;
+      Parts.Row_Max (4) := 0.33333;
+      Expect ("thirds with too few digits", Parts, Infeasible_Verified);
+
+      --  The costs are 8.0E9 times one equation plus 7000 times the other,
+      --  and so the objective is the same everywhere.
+      Level.A := [[1.0, -70.0, -5000.0, -40.0, 1.0],
+                  [0.0, 9000.0, -9.0, 0.0, -600.0]];
+      for J in 1 .. 5 loop
+         Level.Cost (J) := 8.0E9 * Level.A (1, J) + 7000.0 * Level.A (2, J);
+      end loop;
+      Level.Row_Min := [-25_080.0, -45.0];
+      Level.Row_Max := Level.Row_Min;
+      Expect ("a level objective", Level, Optimal_Verified,
+              -200_640_000_315_000.0);
+   end Test_Sizes;
+
    --  V. Klee and G. J. Minty, 1972: a cube that some rules visit every
    --  corner of
    procedure Test_Klee_Minty is
@@ -215,9 +310,13 @@ package body LP_Tests is
    --  last variable or row
    procedure Test_Validity is
       procedure Expect_Invalid (Name : String; Model : Dense_Problem) is
+         Work   : LP.Workspace (Model.Num_Vars, Model.Num_Rows);
+         Result : LP.Solve_Result (Model.Num_Vars, Model.Num_Rows);
       begin
          Check (not Is_Valid (Model), Name);
          Expect (Name, Model, Invalid_Model);
+         LP.Solve_Again (Model, Work, Result);
+         Check (Result.Status = Invalid_Model, Name & ", solved again");
       end Expect_Invalid;
 
       Right : Dense_Problem (3, 3);  --  the problem that is only declared
@@ -274,90 +373,199 @@ package body LP_Tests is
       Expect ("many rows, too much", Many, Infeasible_Verified);
    end Test_Shapes;
 
-   procedure Test_Limits is
-      Model  : Dense_Problem (8, 6);
-      Answer : Solution (8, 6);
-      Work   : LP.Workspace (8, 6);
-      Result : LP.Solve_Result (8, 6);
-      Needed : Natural;
+   ---------------------
+   -- Random problems --
+   ---------------------
+
+   --  Numbers of very different sizes. The answer is known, but rounding
+   --  errors can hide it.
+   procedure Try_Hard (Number : Positive) is
    begin
-      for Number in 1 .. 20 loop
-         Set_Planted (Model, Answer);
-         LP.Solve (Model, Work, Result);
-         Needed := Result.Iterations;
-         for Limit in 0 .. Needed loop
-            LP.Solve (Model, Work, Result, Max_Iterations => Limit);
-            Check (Result.Iterations <= Limit, "more pivots than allowed");
-            Check
-              ((if Limit = Needed then Result.Status = Optimal_Verified
-                else Result.Status = Iteration_Limit),
-               "a limit of" & Limit'Image & " of" & Needed'Image & ": "
-               & Result.Status'Image);
-         end loop;
-
-         --  From the answer to a problem that differs a little
-         LP.Solve (Model, Work, Result);
-         Model.Cost (Int (1, 8)) := Model.Cost (Int (1, 8)) + 1.0;
-         LP.Solve_Again (Model, Work, Result);
-         Expect ("solved again", Model, Result.Status, Result.Objective);
-      end loop;
-
-      --  Without a call before
+      Seed (Number);
       declare
-         New_Work : LP.Workspace (8, 6);
+         N      : constant Index := Int (1, Most (9, Number));
+         M      : constant Dimension := Int (0, Most (8, Number));
+         Model  : Dense_Problem (N, M);
+         Answer : Solution (N, M);
       begin
-         LP.Solve_Again (Model, New_Work, Result);
-         Expect ("solved again without a first time", Model, Result.Status,
-                 Result.Objective);
+         Set_Hard (Model, Answer);
+         if Chance (50) then
+            Change_Units (Model);
+         end if;
+         Expect ("hard LP" & Number'Image, Model, Optimal_Verified,
+                 Answer.Objective, Is_Hard => True);
       end;
-   end Test_Limits;
+   end Try_Hard;
 
-   procedure Test_Random is
+   --  Nothing is known but that there is an answer.
+   procedure Try_Any (Number : Positive) is
    begin
-      for Number in 1 .. 100 loop
-         declare
-            N      : constant Index := Int (1, 9);
-            M      : constant Dimension := Int (0, 9);
-            Rows   : constant Index := Index'Max (M, 1);
-            Name   : constant String := "random LP" & Number'Image;
-            Model  : Dense_Problem (N, M);
-            Answer : Solution (N, M);
-            Work   : LP.Workspace (N, M);
-            Result : LP.Solve_Result (N, M);
-            Worse  : Dense_Problem (N, Rows);
-            Reason : Solution (N, Rows);
-         begin
-            Set_Planted (Model, Answer);
-            Answer.Objective := 0.0;
-            for J in 1 .. N loop
-               Answer.Objective :=
-                 Answer.Objective + Model.Cost (J) * Answer.X (J);
-            end loop;
-            Expect (Name, Model, Optimal_Verified, Answer.Objective);
-
-            --  The best point is the only one, and so are the multipliers
-            --  unless too many rows meet there.
-            LP.Solve (Model, Work, Result);
-            Check
-              ((for all I in 1 .. M =>
-                  (if Answer.Row_Dual (I) = 0.0
-                   then abs Result.Row_Dual (I) <= 1.0E-6)),
-               Name & ": a price for a row that is not at a bound");
-
-            Set_Unbounded (Model, Answer);
-            Expect (Name & ", unbounded", Model, Unbounded_Verified);
-            Set_Infeasible (Worse, Reason);
-            Expect (Name & ", infeasible", Worse, Infeasible_Verified);
-
-            Set_Random (Model);
-            LP.Solve (Model, Work, Result);
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, Most (9, Number));
+         M      : constant Dimension := Int (0, Most (8, Number));
+         Model  : Dense_Problem (N, M);
+         Work   : LP.Workspace (N, M);
+         Result : LP.Solve_Result (N, M);
+      begin
+         Set_Random (Model);
+         Change_Units (Model);
+         LP.Solve (Model, Work, Result);
+         Pivots := Pivots + Result.Iterations;
+         if N > 9 and then Result.Status = Numerical_Difficulties then
+            Unsolved := Unsolved + 1;
+         else
             Check
               (Result.Status in Optimal_Verified | Infeasible_Verified
                  | Unbounded_Verified,
-               Name & ": " & Result.Status'Image);
-         end;
+               "LP" & Number'Image & ": " & Result.Status'Image);
+         end if;
+      end;
+   end Try_Any;
+
+   --  Small whole numbers, and one problem for each answer
+   procedure Try_Small (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, Most (9, Number));
+         M      : constant Dimension := Int (0, Most (9, Number));
+         Rows   : constant Index := Index'Max (M, 1);
+         Name   : constant String := "small LP" & Number'Image;
+         Model  : Dense_Problem (N, M);
+         Answer : Solution (N, M);
+         Work   : LP.Workspace (N, M);
+         Result : LP.Solve_Result (N, M);
+         Worse  : Dense_Problem (N, Rows);
+         Reason : Solution (N, Rows);
+      begin
+         Set_Planted (Model, Answer);
+         Expect (Name, Model, Optimal_Verified, Answer.Objective);
+
+         --  The best point is the only one, and so are the multipliers
+         --  unless too many rows meet there.
+         LP.Solve (Model, Work, Result);
+         Check
+           ((for all I in 1 .. M =>
+               (if Answer.Row_Dual (I) = 0.0
+                then abs Result.Row_Dual (I) <= 1.0E-6)),
+            Name & ": a price for a row that is not at a bound");
+
+         Set_Unbounded (Model, Answer);
+         Expect (Name & ", unbounded", Model, Unbounded_Verified);
+         Set_Infeasible (Worse, Reason);
+         Expect (Name & ", infeasible", Worse, Infeasible_Verified);
+      end;
+   end Try_Small;
+
+   --  With as many pivots as the answer needs, and with fewer
+   procedure Try_Limit (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, 8);
+         M      : constant Dimension := Int (0, 6);
+         Name   : constant String := "limited LP" & Number'Image;
+         Model  : Dense_Problem (N, M);
+         Answer : Solution (N, M);
+         Work   : LP.Workspace (N, M);
+         Result : LP.Solve_Result (N, M);
+         Needed : Natural;
+         Limit  : Natural;
+         Other  : Dense_Problem (N, M);
+         Memory : LP.Workspace (N, M);
+         Again  : LP.Solve_Result (N, M);
+      begin
+         Set_Planted (Model, Answer);
+         LP.Solve (Model, Work, Result);
+         LP.Solve_Again (Model, Memory, Again);
+         Check (Again = Result, Name & ": Solve_Again with a new workspace");
+         Set_Random (Other);
+         LP.Solve (Other, Memory, Again);
+         LP.Solve (Model, Memory, Again);
+         Check (Again = Result, Name & ": Solve after another problem");
+         Needed := Result.Iterations;
+         LP.Solve (Model, Work, Result, Max_Iterations => Needed);
+         Check (Result.Status = Optimal_Verified,
+                Name & ": " & Result.Status'Image & " after all pivots");
+         if Needed > 0 then
+            Limit := Int (0, Needed - 1);
+            LP.Solve (Model, Work, Result, Max_Iterations => Limit);
+            Check (Result.Status = Iteration_Limit
+                   and then Result.Iterations = Limit,
+                   Name & ": " & Result.Status'Image & " after"
+                   & Result.Iterations'Image & " pivots, not" & Limit'Image);
+         end if;
+      end;
+   end Try_Limit;
+
+   procedure Try_Fine (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, 8);
+         M      : constant Dimension := Int (0, 6);
+         Name   : constant String := "LP" & Number'Image & ", exactly";
+         Model  : Dense_Problem (N, M);
+         Answer : Solution (N, M);
+      begin
+         Set_Planted (Model, Answer);
+         Expect (Name, Model, Optimal_Verified, Answer.Objective,
+                 Slack => Fine);
+         Set_Hard (Model, Answer);
+         Expect ("hard " & Name, Model, Optimal_Verified, Answer.Objective,
+                 Is_Hard => True, Slack => Fine);
+      end;
+   end Try_Fine;
+
+   --  One workspace for problems that differ a little from the one before
+   procedure Try_Rounds
+     (Name : String; N : Index; M : Dimension; Rounds : Positive)
+   is
+      Model  : Dense_Problem (N, M);
+      Answer : Solution (N, M);
+      Work   : LP.Workspace (N, M);
+      Result : LP.Solve_Result (N, M);
+      J, I   : Index;
+   begin
+      Set_Planted (Model, Answer);
+      LP.Solve (Model, Work, Result);
+      for Round in 1 .. Rounds loop
+         J := Int (1, N);
+         Model.Cost (J) := Coeff_Float (Int (-9, 9));
+         Model.Lower (J) := Coeff_Float (Int (-9, 0));
+         Model.Upper (J) := Coeff_Float (Int (1, 9));
+         if M > 0 then
+            I := Int (1, M);
+            Model.Row_Min (I) := Coeff_Float (Int (-40, 0));
+            Model.Row_Max (I) := Coeff_Float (Int (1, 40));
+         end if;
+         LP.Solve_Again (Model, Work, Result);
+         Pivots := Pivots + Result.Iterations;
+         Check (Result.Status in Optimal_Verified | Infeasible_Verified
+                  | Unbounded_Verified,
+                Name & ", round" & Round'Image & ": " & Result.Status'Image);
+         Expect (Name & ", round" & Round'Image, Model, Result.Status,
+                 Result.Objective);
       end loop;
-   end Test_Random;
+   end Try_Rounds;
+
+   procedure Try_Again (Number : Positive) is
+   begin
+      Seed (Number);
+      Try_Rounds ("LP" & Number'Image, N => Int (1, 7), M => Int (0, 6),
+                  Rounds => 3);
+   end Try_Again;
+
+   procedure Try (Number : Positive) is
+   begin
+      Try_Hard (Number);
+      Try_Any (Number);
+      Try_Small (Number);
+      Try_Limit (Number);
+      Try_Fine (Number);
+      Try_Again (Number);
+   end Try;
 
    procedure Run is
    begin
@@ -365,11 +573,26 @@ package body LP_Tests is
       Test_Example;
       Test_Sparse;
       Test_Known;
+      Test_Sizes;
       Test_Klee_Minty;
       Test_Validity;
       Test_Shapes;
-      Test_Limits;
-      Test_Random;
+      if Checks_Contracts then
+         for Number in 1 .. 5 loop
+            Try (Number);
+         end loop;
+      else
+         --  More pivots with one tableau than until it is computed again
+         Try_Rounds ("many rounds", N => 5, M => 4, Rounds => 200);
+         for Number in 1 .. 20_000 loop
+            Try (Number);
+         end loop;
+         Check (Pivots <= 956_100,
+                "a slower method:" & Pivots'Image & " pivots");
+         Check (Unsolved <= 6 and then Unsolved_Fine <= 57,
+                "problems without an answer:" & Unsolved'Image
+                & Unsolved_Fine'Image);
+      end if;
       Report ("lp");
    end Run;
 
