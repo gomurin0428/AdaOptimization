@@ -2,7 +2,8 @@
 """Check the rules for the sources that no compiler checks.
 
 - The core (src/*.ad?) is SPARK in every unit, assumes nothing, and uses
-  nothing outside itself but the exact numbers of its ghost code.
+  nothing outside itself but the exact numbers of its ghost code. The same
+  holds for the callers that test its contracts (tests/proof).
 - The specification packages (Optimization.Spec and below) are ghost and do
   not depend on the code that is proved against them.
 - The C header says the same as the Ada types.
@@ -17,6 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = sorted((ROOT / "src").glob("*.ad[bs]"))
+CALLERS = sorted((ROOT / "tests" / "proof").glob("*.ad[bs]"))
 C_LAYER = sorted((ROOT / "src" / "c_api").glob("*.ad[bs]"))
 OTHERS = sorted(path for folder in ("tests", "examples")
                 for path in (ROOT / folder).glob("*.ad[bs]"))
@@ -166,9 +168,9 @@ def check_header() -> None:
 
 
 def main() -> int:
-    for path in CORE:
+    for path in CORE + CALLERS:
         check_core(path, code_of(path.read_text(encoding="utf-8")))
-    for path in CORE + C_LAYER + OTHERS:
+    for path in CORE + CALLERS + C_LAYER + OTHERS:
         text = path.read_text(encoding="utf-8")
         if not text.startswith("pragma Ada_2022;"):
             # A caller's project may be Ada 2012, and reads the units then.
@@ -180,9 +182,10 @@ def main() -> int:
     check_header()
 
     project = (ROOT / "proof.gpr").read_text(encoding="utf-8")
-    if not re.search(r'for Source_Dirs use \("src"\);', project) \
+    if not re.search(r'for Source_Dirs use \("src", "tests/proof"\);',
+                     project) \
             or "Source_Files" in project or "Excluded" in project:
-        failures.append("proof.gpr does not prove all of src")
+        failures.append("proof.gpr does not prove all of src and tests/proof")
     if failures:
         sys.exit("source check failed:\n  " + "\n  ".join(failures))
     print(f"{len(CORE)} core sources: SPARK, no assumptions, no other units; "

@@ -14,18 +14,26 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# What proof.gpr proves: the library, but not src/c_api, and the callers that
+# test its contracts
+FOLDERS = [ROOT / "src", ROOT / "tests" / "proof"]
+
+
+def proved_files() -> list[Path]:
+    return [path for folder in FOLDERS
+            for path in sorted(folder.glob("*.ad[bs]"))]
 
 
 def proved_sources() -> set[str]:
-    """The files that proof.gpr proves: all of src, but not src/c_api."""
-    return {path.name for path in (ROOT / "src").glob("*.ad[bs]")}
+    """The names of the files that proof.gpr proves"""
+    return {path.name for path in proved_files()}
 
 
 def mutated_units() -> set[str]:
     """The proved files that adamutant.toml mutates: not the root package,
-    which has nothing to mutate, nor the theorems"""
+    which has nothing to mutate, nor the theorems and the callers"""
     return {name for name in proved_sources()
-            if name != "optimization.ads" and "lemmas" not in name}
+            if name.startswith("optimization-") and "lemmas" not in name}
 
 
 def unit_file(name: str) -> str:

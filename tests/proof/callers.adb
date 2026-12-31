@@ -1,0 +1,469 @@
+pragma Ada_2022;
+pragma Assertion_Policy (Ghost => Ignore);
+
+with Optimization.Certificates;
+with Optimization.Spec.Flow.Lemmas;
+
+package body Callers
+  with SPARK_Mode
+is
+   ---------------------
+   -- Linear programs --
+   ---------------------
+
+   --  How far along a ray a goal is
+   procedure Find_Step
+     (Model  : Dense_Problem;
+      X, Ray : Vector;
+      Slack  : Tolerances;
+      Goal   : Real;
+      Step   : out Real)
+   with
+     Global => null,
+     Pre    => X'First = 1 and then X'Last = Model.Num_Vars
+       and then Ray'First = 1 and then Ray'Last = Model.Num_Vars
+       and then Proves_Unbounded (Model, X, Ray, Slack),
+     Post   => Is_Reached (Model, X, Ray, Slack, Goal, Step);
+
+   procedure Find_Step
+     (Model  : Dense_Problem;
+      X, Ray : Vector;
+      Slack  : Tolerances;
+      Goal   : Real;
+      Step   : out Real)
+   is
+      Start : constant Real := Value_Of (Model, Exact (X));
+      Rate  : constant Real := Descent (Model, Ray);
+   begin
+      Theorem_Unbounded (Model, X, Ray, Slack, 0.0);
+      Step := (if Start <= Goal then 0.0 else (Start - Goal) / Rate);
+      pragma Assert (if Start > Goal then Step * Rate = Start - Goal);
+      Theorem_Unbounded (Model, X, Ray, Slack, Step);
+   end Find_Step;
+
+   --  What the checks of an answer say
+   procedure Compare
+     (Model  : Dense_Problem;
+      Result : Solution;
+      Slack  : Tolerances;
+      Other  : Real_Vector)
+   with
+     Global => null,
+     Pre    => Same_Shape (Model, Result) and then Is_Point (Model, Other),
+     Post   =>
+       (if Certificates.Verify_LP_Optimal (Model, Result, Slack)
+        then Is_Best (Model, Result, Slack, Other))
+       and then
+       (if Certificates.Verify_Infeasible (Model, Result, Slack)
+        then Is_Excluded (Model, Result, Slack, Other));
+
+   procedure Compare
+     (Model  : Dense_Problem;
+      Result : Solution;
+      Slack  : Tolerances;
+      Other  : Real_Vector)
+   is
+   begin
+      if Certificates.Verify_LP_Optimal (Model, Result, Slack)
+        and then Is_Feasible (Model, Other, 0.0)
+      then
+         Theorem_Optimal (Model, Result, Slack, Other);
+      end if;
+      if Certificates.Verify_Infeasible (Model, Result, Slack) then
+         Theorem_Infeasible (Model, Result.Farkas, Slack, Other);
+      end if;
+   end Compare;
+
+   procedure Solve_LP
+     (Model          : Dense_Problem;
+      Work           : in out LP.Workspace;
+      Result         : out Solution;
+      Max_Iterations : Natural;
+      Slack          : Tolerances;
+      Is_Warm        : Boolean;
+      Other          : Real_Vector;
+      Goal           : Real;
+      Step           : out Real)
+   is
+   begin
+      if Is_Warm then
+         LP.Solve_Again (Model, Work, Result, Max_Iterations, Slack);
+      else
+         LP.Solve (Model, Work, Result, Max_Iterations, Slack);
+      end if;
+      Compare (Model, Result, Slack, Other);
+      Step := 0.0;
+      if Result.Status = Unbounded_Verified then
+         Find_Step (Model, Result.X, Result.Ray, Slack, Goal, Step);
+      end if;
+   end Solve_LP;
+
+   procedure Certify_LP
+     (Model  : Dense_Problem;
+      Answer : in out Solution;
+      Slack  : Tolerances;
+      Other  : Real_Vector)
+   is
+   begin
+      Certificates.Certify (Model, Answer, Slack);
+      Compare (Model, Answer, Slack, Other);
+   end Certify_LP;
+
+   procedure Bound_LP
+     (Model    : Dense_Problem;
+      Row_Dual : Vector;
+      Slack    : Tolerance;
+      Bound    : out Finite_Float;
+      Proved   : out Boolean;
+      Other    : Real_Vector)
+   is
+   begin
+      Certificates.Get_Dual_Bound (Model, Row_Dual, Slack, Bound, Proved);
+      if Proved and then Is_Feasible (Model, Other, 0.0) then
+         Lemma_Weak_Duality
+           (Model, Min_Cost (Model), Sizes (Min_Cost (Model)),
+            Oriented (Model.Sense, Row_Dual), Other, 0.0, Exact (Slack));
+         Lemma_Nothing_Loose
+           (Model, Sizes (Min_Cost (Model)),
+            Oriented (Model.Sense, Row_Dual), Other);
+      end if;
+   end Bound_LP;
+
+   procedure Check_LP
+     (Model            : Dense_Problem;
+      X                : Vector;
+      Objective, Bound : Finite_Float;
+      Slack            : Tolerance;
+      Good             : out Boolean)
+   is
+   begin
+      Good := Certificates.Verify_Feasible (Model, X, Slack)
+        and then Certificates.Verify_Objective (Model, X, Objective, Slack)
+        and then
+          Certificates.Verify_Gap (Model.Sense, Objective, Bound, Slack);
+   end Check_LP;
+
+   ------------------------
+   -- Quadratic programs --
+   ------------------------
+
+   procedure Compare
+     (Model  : Quadratic_Problem;
+      Result : Solution;
+      Slack  : Tolerances;
+      Other  : Real_Vector)
+   with
+     Global => null,
+     Pre    => Same_Shape (Model.Linear, Result)
+       and then Is_Point (Model.Linear, Other)
+       and then Certificates.Verify_QP_Optimal (Model, Result, Slack),
+     Post   => Is_Best (Model, Result, Slack, Other);
+
+   procedure Compare
+     (Model  : Quadratic_Problem;
+      Result : Solution;
+      Slack  : Tolerances;
+      Other  : Real_Vector)
+   is
+   begin
+      if Is_Feasible (Model.Linear, Other, 0.0)
+        and then Curvature (Model, Difference (Other, Exact (Result.X))) >= 0.0
+      then
+         Theorem_QP_Optimal (Model, Result, Slack, Other);
+      end if;
+   end Compare;
+
+   procedure Solve_QP
+     (Model          : Quadratic_Problem;
+      Work           : in out QP.Workspace;
+      Result         : out Solution;
+      Max_Iterations : Natural;
+      Slack          : Tolerances;
+      Is_Warm        : Boolean;
+      Other          : Real_Vector;
+      Step           : Real)
+   is
+   begin
+      if Is_Warm then
+         QP.Solve_Again (Model, Work, Result, Max_Iterations, Slack);
+      else
+         QP.Solve (Model, Work, Result, Max_Iterations, Slack);
+      end if;
+      case Result.Status is
+         when Optimal_Verified    =>
+            Compare (Model, Result, Slack, Other);
+         when Infeasible_Verified =>
+            Compare (Model.Linear, Result, Slack, Other);
+         when Unbounded_Verified  =>
+            Theorem_QP_Unbounded (Model, Result.X, Result.Ray, Slack, Step);
+         when others              =>
+            null;
+      end case;
+   end Solve_QP;
+
+   procedure Certify_QP
+     (Model  : Quadratic_Problem;
+      Answer : in out Solution;
+      Slack  : Tolerances;
+      Other  : Real_Vector)
+   is
+   begin
+      Certificates.Certify (Model, Answer, Slack);
+      if Answer.Status = Optimal_Verified then
+         Compare (Model, Answer, Slack, Other);
+      end if;
+   end Certify_QP;
+
+   procedure Bound_QP
+     (Model    : Quadratic_Problem;
+      X        : Vector;
+      Row_Dual : Vector;
+      Slack    : Tolerance;
+      Bound    : out Finite_Float;
+      Proved   : out Boolean)
+   is
+   begin
+      Certificates.Get_Dual_Bound (Model, X, Row_Dual, Slack, Bound, Proved);
+   end Bound_QP;
+
+   procedure Check_QP
+     (Model     : Quadratic_Problem;
+      X         : Vector;
+      Objective : Finite_Float;
+      Slack     : Tolerance;
+      Good      : out Boolean)
+   is
+   begin
+      Good := Certificates.Verify_Objective (Model, X, Objective, Slack);
+   end Check_QP;
+
+   ----------------------------
+   -- Mixed-integer programs --
+   ----------------------------
+
+   procedure Solve_MIP
+     (Model          : Mixed_Problem;
+      Work           : in out MIP.Workspace;
+      Result         : out Mixed_Solution;
+      Max_Solves     : Natural;
+      Max_Iterations : Natural;
+      Slack          : Tolerances;
+      Goal           : Real;
+      Step           : out Real)
+   is
+   begin
+      MIP.Solve (Model, Work, Result, Max_Solves, Max_Iterations, Slack);
+      Step := 0.0;
+      if Result.Status = Unbounded_Verified then
+         Find_Step (Model.Linear, Result.X, Result.Ray, Slack, Goal, Step);
+      end if;
+   end Solve_MIP;
+
+   -----------------
+   -- Assignments --
+   -----------------
+
+   procedure Assign
+     (Cost   : Cost_Matrix;
+      Work   : out Optimization.Flow.Assignment_Workspace;
+      Answer : out Assignment;
+      Other  : Match_Vector)
+   is
+   begin
+      Optimization.Flow.Solve_Assignment (Cost, Work, Answer);
+      Spec.Flow.Lemmas.Theorem_Least_Assignment (Cost, Answer, Other);
+   end Assign;
+
+   -------------------
+   -- Network flows --
+   -------------------
+
+   procedure Send
+     (Net               : Network;
+      Work              : out Optimization.Flow.Flow_Workspace;
+      Answer            : out Flow_Solution;
+      Max_Augmentations : Natural;
+      Other             : Flow_Vector)
+   is
+   begin
+      Optimization.Flow.Solve (Net, Work, Answer, Max_Augmentations);
+      if Answer.Status = Optimal_Verified
+        and then Spec.Flow.Is_Flow (Net, Other)
+      then
+         Spec.Flow.Lemmas.Theorem_Least_Flow (Net, Answer, Other);
+      elsif Answer.Status = Infeasible_Verified then
+         Spec.Flow.Lemmas.Theorem_No_Flow (Net, Answer.Cut, Other);
+      end if;
+   end Send;
+
+   procedure Check_Flow
+     (Net      : Network;
+      Answer   : Flow_Solution;
+      Work     : out Optimization.Flow.Flow_Workspace;
+      Verified : out Boolean;
+      Other    : Flow_Vector)
+   is
+   begin
+      Optimization.Flow.Verify (Net, Answer, Work, Verified);
+      if Verified and then Answer.Status = Optimal_Verified
+        and then Spec.Flow.Is_Flow (Net, Other)
+      then
+         Spec.Flow.Lemmas.Theorem_Least_Flow (Net, Answer, Other);
+      elsif Verified and then Answer.Status = Infeasible_Verified then
+         Spec.Flow.Lemmas.Theorem_No_Flow (Net, Answer.Cut, Other);
+      end if;
+   end Check_Flow;
+
+   --------------------------------------
+   -- Problems that are given in parts --
+   --------------------------------------
+
+   procedure Ship
+     (Cost           : Cost_Matrix;
+      Supply, Demand : Flow_Vector;
+      Net            : out Network;
+      Good           : out Boolean;
+      I, J           : Index;
+      Go, Stay       : out Index)
+   is
+      use Optimization.Flow;
+   begin
+      Set_Transportation (Cost, Supply, Demand, Net, Good);
+      Go := Route (Supply'Last, Demand'Last, I, J);
+      Stay := Route (Supply'Last, Demand'Last, I, Demand'Last + 1);
+      pragma Assert (Is_Route (Cost, Supply, Demand, Net, I, J, Go));
+      pragma Assert
+        (Is_Route (Cost, Supply, Demand, Net, I, Demand'Last + 1, Stay));
+   end Ship;
+
+   procedure Pack
+     (Value, Weight : Coeff_Vector;
+      Copies        : Match_Vector;
+      Capacity      : Coeff_Float;
+      Model         : out Mixed_Problem;
+      Other         : Real_Vector)
+   is
+      W : constant Real_Vector := Oriented (Minimize, Weight);
+      V : constant Real_Vector := Oriented (Maximize, Value);
+   begin
+      MIP.Set_Knapsack (Value, Weight, Copies, Capacity, Model);
+      declare
+         C : constant Real_Vector := Min_Cost (Model.Linear);
+      begin
+         for J in 1 .. Model.Num_Vars loop
+            pragma Assert (Exact (Model.Linear.A (1, J)) = W (J));
+            pragma Assert (C (J) = V (J));
+            pragma Loop_Invariant
+              (Row_Product (Model.Linear.A, 1, Other, J) = Dot (W, Other, J));
+            pragma Loop_Invariant (Dot (C, Other, J) = Dot (V, Other, J));
+         end loop;
+      end;
+   end Pack;
+
+   procedure Assign_Lots
+     (Cost, Load : Matrix;
+      Capacity   : Coeff_Vector;
+      Model      : out Mixed_Problem;
+      Lot, Line  : Index;
+      I          : Index;
+      J          : out Index)
+   is
+      pragma Unreferenced (I);
+   begin
+      MIP.Set_Lot_Assignment (Cost, Load, Capacity, Model);
+      pragma Assert
+        (Model.Linear.Row_Max (Cost'Last (1) + Line) = Capacity (Line));
+      pragma Assert
+        (not Has_Lower (Model.Linear.Row_Min (Cost'Last (1) + Line)));
+      J := MIP.Choice (Cost'Last (2), Lot, Line);
+      pragma Assert
+        (MIP.Is_Choice
+           (Cost, Load, Model.Linear.Cost, Model.Linear.A, Lot, Line, J));
+      pragma Assert
+        (for all Row in 1 .. Model.Num_Rows =>
+           Model.Linear.A (Row, J) =
+             (if Row = Lot then 1.0
+              elsif Row = Cost'Last (1) + Line then Load (Lot, Line)
+              else 0.0));
+   end Assign_Lots;
+
+   procedure Find_Patterns
+     (Stock     : MIP.Length;
+      Pieces    : MIP.Length_Vector;
+      Kerf      : MIP.Kerf_Width;
+      Patterns  : out MIP.Pattern_Table;
+      Last      : out Dimension;
+      Is_All    : out Boolean;
+      Max_Steps : Natural;
+      K         : Index)
+   is
+      pragma Unreferenced (K);
+   begin
+      MIP.Make_Patterns
+        (Stock, Pieces, Kerf, Patterns, Last, Is_All, Max_Steps);
+   end Find_Patterns;
+
+   --  Row P of the model counts pieces P.
+   procedure Count_Pieces
+     (Patterns : MIP.Pattern_Table;
+      P        : Index;
+      Model    : Dense_Problem;
+      X        : Real_Vector)
+   with
+     Global => null,
+     Pre    => Patterns'First (1) = 1 and then Patterns'First (2) = 1
+       and then Patterns'Last (1) >= Model.Num_Vars
+       and then P <= Patterns'Last (2) and then P <= Model.Num_Rows
+       and then Is_Point (Model, X)
+       and then
+       (for all K in 1 .. Model.Num_Vars =>
+          Model.A (P, K) = Long_Float (Patterns (K, P))),
+     Post   => Row_Product (Model.A, P, X, Model.Num_Vars)
+       = Pieces_Cut (Patterns, P, X, Model.Num_Vars);
+
+   procedure Count_Pieces
+     (Patterns : MIP.Pattern_Table;
+      P        : Index;
+      Model    : Dense_Problem;
+      X        : Real_Vector)
+   is
+   begin
+      for K in 1 .. Model.Num_Vars loop
+         pragma Assert (Model.A (P, K) = Long_Float (Patterns (K, P)));
+         pragma Loop_Invariant
+           (Row_Product (Model.A, P, X, K) = Pieces_Cut (Patterns, P, X, K));
+      end loop;
+   end Count_Pieces;
+
+   procedure Cut_Stock
+     (Patterns       : MIP.Pattern_Table;
+      Demand         : MIP.Count_Vector;
+      Model          : out Mixed_Problem;
+      Other          : Real_Vector;
+      Pattern, Piece : Index)
+   is
+      pragma Unreferenced (Pattern, Piece);
+   begin
+      MIP.Set_Cutting_Stock (Patterns, Demand, Model);
+      for P in Demand'Range loop
+         Count_Pieces (Patterns, P, Model.Linear, Other);
+         pragma Loop_Invariant
+           (for all Q in 1 .. P =>
+              Row_Product (Model.Linear.A, Q, Other, Model.Num_Vars)
+                = Pieces_Cut (Patterns, Q, Other, Model.Num_Vars));
+      end loop;
+   end Cut_Stock;
+
+   procedure Unpack
+     (S    : Sparse_Matrix;
+      A    : out Matrix;
+      I, J : Index;
+      K    : Entry_Count)
+   is
+      pragma Unreferenced (I, K);
+   begin
+      Sparse.Unpack (S, A);
+      pragma Assert (Sparse.Is_Same_Column (S, A, J));
+   end Unpack;
+
+end Callers;

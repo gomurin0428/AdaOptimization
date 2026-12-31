@@ -3,16 +3,16 @@
 
 Usage: proof_shards.py K/N
 
-Deals the units in src to N shards with about the same work each: the lines of
-a unit, times its factor in SLOW. Every unit lands in exactly one shard,
-including units added later.
+Deals the units that proof.gpr proves to N shards with about the same work
+each: the lines of a unit, times its factor in SLOW. Every unit lands in
+exactly one shard, including units added later.
 """
 
 import re
 import sys
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+from mutation_units import proved_files
+
 # The units whose lines take longer to prove than those of the others: how
 # many times as long, from the seconds of all provers in the summary that
 # tests/proof_steps.py writes
@@ -28,7 +28,9 @@ def main() -> int:
     if not match or not 1 <= int(match[1]) <= int(match[2]):
         sys.exit(__doc__)
     work: dict[str, float] = {}
-    for spec in (ROOT / "src").glob("*.ads"):
+    for spec in proved_files():
+        if spec.suffix != ".ads":
+            continue
         body = spec.with_suffix(".adb")
         unit = body if body.is_file() else spec
         lines = sum(
