@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Which units a mutation run mutates and the proof covers.
+"""Which files a mutation run mutates and the proof covers.
 
 AdaMutant's proof with proof warnings, which looks for where the proof proves
-anything, proves them (tests/mutant_prove.py reads ADAOPT_MUTATION_UNITS).
+anything, proves their units (tests/mutant_prove.py reads
+ADAOPT_MUTATION_UNITS).
 
 Usage: mutation_units.py (--all | --since BASE | [--mutate] FILE...)
-prints the bodies in src that are both.
+prints the files in src that are both.
 """
 
 import subprocess
@@ -21,9 +22,16 @@ def proved_sources() -> set[str]:
 
 
 def mutated_units() -> set[str]:
-    """The proved bodies that adamutant.toml mutates: those that run."""
-    return {name for name in proved_sources() if name.endswith(".adb")
-            and not name.startswith("optimization-spec")}
+    """The proved files that adamutant.toml mutates: not the root package,
+    which has nothing to mutate, nor the theorems"""
+    return {name for name in proved_sources()
+            if name != "optimization.ads" and "lemmas" not in name}
+
+
+def unit_file(name: str) -> str:
+    """What GNATprove wants for the unit of a file: its body, if it has one"""
+    body = Path(name).with_suffix(".adb").name
+    return body if body in proved_sources() else name
 
 
 def changed_units(base: str) -> set[str]:

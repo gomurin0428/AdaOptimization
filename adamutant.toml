@@ -4,15 +4,18 @@
 # only the mutants that the tests do not detect go to the proof. Nothing is
 # excluded by hand: the undetected mutants are listed for a person to judge.
 
-# The bodies, with the contracts in them. The bodies of the units under
-# Optimization.Spec are proofs of lemmas: ghost code that never runs, and that
-# the proof of the whole project already checks.
-mutate = ["src/optimization-*.adb", "src/c_api/*.adb"]
-exclude = ["src/optimization-spec*.adb"]
+# The code, the contracts and the ghost functions that they use. Left out are
+# the theorems about Optimization.Spec, whose proofs are ghost code that never
+# runs. They judge the mutants of Optimization.Spec: a certificate that asks
+# for too little no longer implies its theorem.
+mutate = [
+  "src/optimization-*.adb", "src/optimization-*.ads", "src/c_api/*.adb",
+]
+exclude = ["src/optimization-spec*.adb", "src/optimization-spec*lemmas.ads"]
 build = "gprbuild -q -p -P optimization_tests.gpr"
-# GNATprove on the mutated unit, with counterexamples and, when PROOF_CACHE
-# is set, the proof cache (see tests/mutant_prove.py). AdaMutant's switches
-# (ADAMUTANT_PROVE_SWITCHES) let it look for where the proof proves
+# GNATprove on what the mutant can change, with counterexamples and, when
+# PROOF_CACHE is set, the proof cache (see tests/mutant_prove.py). AdaMutant's
+# switches (ADAMUTANT_PROVE_SWITCHES) let it look for where the proof proves
 # anything, in a proof of the units to mutate of its own.
 prove = "python tests/mutant_prove.py $ADAMUTANT_PROVE_SWITCHES"
 # A mutant whose object code at -O2 is the same as before is equivalent.

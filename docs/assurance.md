@@ -64,4 +64,4 @@ Every solver ends after a number of steps that the caller sets. The time of a st
 - **Contracts at run time**: `tests/test_suite.adb` solves known, random and degenerate problems with every contract checked, and changes certificates in single places to see that the checker rejects them.
 - **HiGHS**: `tests/differential` solves random problems of 16 kinds with this library and with HiGHS and compares status and objective value: with and without degeneracy, infeasible, unbounded, tied costs, integer variables, singular `Q`. The checker also has to accept the answers of HiGHS.
 - **The C API** from C and C#, including wrong arguments and calls from several threads.
-- **Mutation testing**: AdaMutant changes the code and the contracts in thousands of single places. The tests or the proof have to notice.
+- **Mutation testing**: AdaMutant changes the code, the contracts and the ghost functions in thousands of single places. The tests or the proof have to notice. This also tests the definitions of the certificates: one that asks for too little no longer implies its theorem.

@@ -13,6 +13,11 @@ small files share a shard; a file with many mutants goes to several, each
 with some of the mutators, so that every shard has about the same amount of
 work. Every mutant runs in exactly one shard, also in a file added later.
 
+The mutants of the specifications have shards of their own, which leave out
+the long tests of the solvers that a specification does not belong to: the
+tests of the C API call every solver with every contract checked, and what
+they do not notice goes to the proof.
+
 With --since, only the lines count that changed since the merge base of REF
 and HEAD, as in AdaMutant. With --mutate, only the files named count.
 """
@@ -41,6 +46,15 @@ MUTANT = re.compile(r"^#\d+ (\S+):\d+:\d+ (\w+)\b(?!.*\(ignored\)$)", re.M)
 TOGETHER = {"LogicalOperator": "ConditionalExpression"}
 # The tests hardly ever detect a contract that says less, so the proof runs.
 CONTRACTS = {"ConjunctDeletion", "AssertionDeletion"}
+# The long tests, and the specifications whose shards run them
+LONG_TESTS = re.compile(r"^(lp|mip|qp) = .*\n", re.M)
+OWN_TESTS = {
+    "optimization-lp.ads": {"lp"},
+    "optimization-mip.ads": {"mip"},
+    "optimization-qp.ads": {"qp"},
+    "optimization-sparse.ads": {"lp"},
+    "optimization-types.ads": {"lp", "mip", "qp"},
+}
 
 
 def output(*command: str) -> str:
@@ -77,18 +91,36 @@ def work_of(file: str, mutator: str) -> float:
     return 2 if mutator in CONTRACTS else 1
 
 
+Work = dict[str, Counter[str]]  # by file and mutator
+
+
+def amount(work: Work) -> float:
+    return sum(sum(w.values()) for w in work.values())
+
+
 def deal(mutants: Counter[tuple[str, str]],
          shards: int) -> list[tuple[list[str], list[str], bool]]:
     """The files and the mutators of each shard, and whether it is the first
     one with these files"""
-    work: dict[str, Counter[str]] = {}
+    bodies: Work = {}
+    specs: Work = {}
     for (file, mutator), count in mutants.items():
+        work = specs if file.endswith(".ads") else bodies
         work.setdefault(file, Counter())[TOGETHER.get(mutator, mutator)] += (
             count * work_of(file, mutator))
+    if not bodies or not specs or shards == 1:
+        return deal_work(bodies | specs, shards)
+    part = amount(specs) / (amount(bodies) + amount(specs))
+    for_specs = min(max(round(part * shards), 1), shards - 1)
+    return (deal_work(bodies, shards - for_specs)
+            + deal_work(specs, for_specs))
 
+
+def deal_work(work: Work,
+              shards: int) -> list[tuple[list[str], list[str], bool]]:
     # Small files share a shard: the two with the least work, while they have
     # no more than an even share.
-    share = sum(sum(w.values()) for w in work.values()) / shards
+    share = amount(work) / shards
     groups = [([file], work[file]) for file in sorted(work)]
     while len(groups) > 1:
         groups.sort(key=lambda group: sum(group[1].values()))
@@ -129,9 +161,14 @@ def run(shard: int, shards: int, files: list[str], since: str | None,
         print("no mutants for this shard")
         return 0
     mine, mutators, first = dealt[shard - 1]
-    SHARD_CONFIG.write_text(
-        f"mutators = {json.dumps(mutators)}\n"
-        + CONFIG.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+    config = CONFIG.read_text(encoding="utf-8")
+    if all(name.endswith(".ads") for name in mine):
+        own = set().union(*(OWN_TESTS.get(Path(name).name, set())
+                            for name in mine))
+        config = LONG_TESTS.sub(
+            lambda test: test[0] if test[1] in own else "", config)
+    SHARD_CONFIG.write_text(f"mutators = {json.dumps(mutators)}\n{config}",
+                            encoding="utf-8", newline="\n")
     print(f"shard {shard} of {shards}: {' '.join(mine)}; "
           f"{', '.join(mutators)}", flush=True)
     # One shard for each file looks for where the proof proves anything

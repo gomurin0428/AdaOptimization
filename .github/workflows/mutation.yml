@@ -6,7 +6,7 @@ on:
   # The lines that a pull request changes
   pull_request:
     paths:
-      - 'src/**.adb'
+      - 'src/**.ad[bs]'
       - 'adamutant.toml'
       - '.github/workflows/mutation.yml'
   # Run by hand, it can take the files to mutate; by default it mutates every
