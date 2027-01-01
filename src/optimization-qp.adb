@@ -210,14 +210,106 @@ is
 
    --  An element of the scaled Q
    function Scaled
-     (Model : Quadratic_Problem; Work : Workspace; I, J : Index) return Number
+     (Model : Quadratic_Problem; D : Dictionary; I, J : Index) return Number
    is
-     (Model.Q (I, J) * Work.Core.Col_Scale (I) * Work.Core.Col_Scale (J)
-        * Work.Core.Cost_Scale)
+     (Model.Q (I, J) * D.Col_Scale (I) * D.Col_Scale (J) * D.Cost_Scale)
    with
      Global => null,
-     Pre    => Same_Size (Model, Work)
-       and then I <= Work.Num_Vars and then J <= Work.Num_Vars;
+     Pre    => Same_Size (Model.Linear, D)
+       and then I <= D.Num_Vars and then J <= D.Num_Vars;
+
+   --  Adds Factor times row From of Source to row To of Target. In a call,
+   --  this loop would be slower.
+   procedure Add_Row
+     (Target : in out Number_Matrix;
+      To     : Index;
+      Factor : Number;
+      Source : Number_Matrix;
+      From   : Index)
+   with
+     Inline_Always,
+     Global => null,
+     Pre    => To in Target'Range (1) and then From in Source'Range (1)
+       and then Target'First (2) = Source'First (2)
+       and then Target'Last (2) = Source'Last (2)
+   is
+   begin
+      for J in Target'Range (2) loop
+         Target (To, J) :=
+           Plus_Product (Target (To, J), Factor, Source (From, J));
+      end loop;
+   end Add_Row;
+
+   --  X = Z * (the variables outside the basis) gives the objective H = Z' *
+   --  Q * Z in these. This is QZ = Q * Z for the scaled Q.
+   procedure Set_Products
+     (Model : Quadratic_Problem;
+      D     : Dictionary;
+      QZ    : out Number_Matrix)
+   with
+     Global => null,
+     Pre    => Same_Size (Model.Linear, D) and then Is_Dictionary (D)
+       and then QZ'First (1) = 1 and then QZ'Last (1) = D.Num_Vars
+       and then QZ'First (2) = 1 and then QZ'Last (2) = D.Num_Vars
+   is
+      V      : Variable;
+      Factor : Number;
+   begin
+      QZ := [others => [others => 0.0]];
+      for I in 1 .. D.Num_Vars loop
+         for J in 1 .. D.Num_Vars loop
+            V := D.N_Var (J);
+            if not Is_Row (D, V) then
+               QZ (I, J) := Scaled (Model, D, I, V);
+            end if;
+         end loop;
+         for K in 1 .. D.Num_Rows loop
+            V := D.B_Var (K);
+            if not Is_Row (D, V) then
+               Factor := Scaled (Model, D, I, V);
+               if Factor /= 0.0 then
+                  Add_Row (QZ, I, Factor, D.T, K);
+               end if;
+            end if;
+         end loop;
+      end loop;
+   end Set_Products;
+
+   --  H = Z' * QZ
+   procedure Multiply_Products
+     (D : Dictionary; QZ : Number_Matrix; H : out Number_Matrix)
+   with
+     Global => null,
+     Pre    => Is_Dictionary (D)
+       and then QZ'First (1) = 1 and then QZ'Last (1) = D.Num_Vars
+       and then QZ'First (2) = 1 and then QZ'Last (2) = D.Num_Vars
+       and then H'First (1) = 1 and then H'Last (1) = D.Num_Vars
+       and then H'First (2) = 1 and then H'Last (2) = D.Num_Vars
+   is
+      V      : Variable;
+      Factor : Number;
+   begin
+      H := [others => [others => 0.0]];
+      for I in 1 .. D.Num_Vars loop
+         V := D.N_Var (I);
+         if not Is_Row (D, V) then
+            for J in 1 .. D.Num_Vars loop
+               H (I, J) := QZ (V, J);
+            end loop;
+         end if;
+      end loop;
+      for K in 1 .. D.Num_Rows loop
+         V := D.B_Var (K);
+         if not Is_Row (D, V) then
+            for I in 1 .. D.Num_Vars loop
+               Factor := D.T (K, I);
+               if Factor /= 0.0 then
+                  Add_Row (H, I, Factor, QZ, V);
+               end if;
+            end loop;
+         end if;
+      end loop;
+   end Multiply_Products;
 
    --  H for the basis at hand; uses L.
    procedure Set_Hessian (Model : Quadratic_Problem; Work : in out Workspace)
@@ -226,59 +318,10 @@ is
      Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
      Post   => Is_Workspace (Work) and then Work.Num_Factored = 0
    is
-      N      : constant Index := Work.Num_Vars;
-      V      : Variable;
-      Factor : Number;
    begin
       Work.Num_Factored := 0;
-
-      --  L = Q * Z, where X = Z * (the variables outside the basis)
-      Work.L := [others => [others => 0.0]];
-      for I in 1 .. N loop
-         for J in 1 .. N loop
-            V := Work.Core.N_Var (J);
-            if not Is_Row (Work.Core, V) then
-               Work.L (I, J) := Scaled (Model, Work, I, V);
-            end if;
-         end loop;
-         for K in 1 .. Work.Num_Rows loop
-            V := Work.Core.B_Var (K);
-            if not Is_Row (Work.Core, V) then
-               Factor := Scaled (Model, Work, I, V);
-               if Factor /= 0.0 then
-                  for J in 1 .. N loop
-                     Work.L (I, J) := Plus_Product
-                       (Work.L (I, J), Factor, Work.Core.T (K, J));
-                  end loop;
-               end if;
-            end if;
-         end loop;
-      end loop;
-
-      --  H = Z' * L
-      Work.H := [others => [others => 0.0]];
-      for I in 1 .. N loop
-         V := Work.Core.N_Var (I);
-         if not Is_Row (Work.Core, V) then
-            for J in 1 .. N loop
-               Work.H (I, J) := Work.L (V, J);
-            end loop;
-         end if;
-      end loop;
-      for K in 1 .. Work.Num_Rows loop
-         V := Work.Core.B_Var (K);
-         if not Is_Row (Work.Core, V) then
-            for I in 1 .. N loop
-               Factor := Work.Core.T (K, I);
-               if Factor /= 0.0 then
-                  for J in 1 .. N loop
-                     Work.H (I, J) := Plus_Product
-                       (Work.H (I, J), Factor, Work.L (V, J));
-                  end loop;
-               end if;
-            end loop;
-         end if;
-      end loop;
+      Set_Products (Model, Work.Core, QZ => Work.L);
+      Multiply_Products (Work.Core, QZ => Work.L, H => Work.H);
    end Set_Hessian;
 
    --  Lists the free columns; a variable without bounds becomes one of them.
@@ -343,6 +386,45 @@ is
       end loop;
    end Drop;
 
+   --  The same H in other variables: the old one of column Q is the sum of
+   --  T (R, J) times the new one of column J, over all J. Part is just room.
+   procedure Exchange
+     (H    : in out Number_Matrix;
+      T    : Number_Matrix;
+      R, Q : Index;
+      Part : out Number_Vector)
+   with
+     Global => null,
+     Pre    => H'First (1) = 1 and then H'Last (1) = Part'Last
+       and then H'First (2) = 1 and then H'Last (2) = Part'Last
+       and then T'First (2) = 1 and then T'Last (2) = Part'Last
+       and then Part'First = 1
+       and then R in T'Range (1) and then Q <= Part'Last
+   is
+      Own  : constant Number := H (Q, Q);
+      Unit : constant Number := T (R, Q);
+      A, P : Number;
+   begin
+      for J in Part'Range loop
+         Part (J) := Plus_Product (H (Q, J), Clamp (0.5 * Own), T (R, J));
+      end loop;
+      for I in Part'Range loop
+         A := T (R, I);
+         P := Part (I);
+         if I /= Q and then (A /= 0.0 or else P /= 0.0) then
+            for J in Part'Range loop
+               H (I, J) := Clamp
+                 (H (I, J) + (A * Part (J) + P * T (R, J)));
+            end loop;
+         end if;
+      end loop;
+      for J in Part'Range loop
+         H (Q, J) := Clamp (Plus_Product (H (Q, J), Own, T (R, J)) * Unit);
+         H (J, Q) := H (Q, J);
+      end loop;
+      H (Q, Q) := Clamp (Clamp (Own * Unit) * Unit);
+   end Exchange;
+
    --  H after Tableau.Swap has exchanged the variables of row R and column Q.
    --  Uses Part.
    procedure Exchange_Hessian (Work : in out Workspace; R, Q : Index)
@@ -352,35 +434,9 @@ is
        and then R <= Work.Num_Rows and then Q <= Work.Num_Vars,
      Post   => Is_Workspace (Work)
    is
-      N    : constant Index := Work.Num_Vars;
-      Own  : constant Number := Work.H (Q, Q);
-      Unit : constant Number := Work.Core.T (R, Q);
-      T, P : Number;
    begin
-      --  The old variable of column Q is the sum of T (R, J) times that of
-      --  column J, over all J.
+      Exchange (Work.H, Work.Core.T, R, Q, Work.Part);
       Work.Num_Factored := 0;
-      for J in 1 .. N loop
-         Work.Part (J) := Plus_Product
-           (Work.H (Q, J), Clamp (0.5 * Own), Work.Core.T (R, J));
-      end loop;
-      for I in 1 .. N loop
-         T := Work.Core.T (R, I);
-         P := Work.Part (I);
-         if I /= Q and then (T /= 0.0 or else P /= 0.0) then
-            for J in 1 .. N loop
-               Work.H (I, J) := Clamp
-                 (Work.H (I, J)
-                    + (T * Work.Part (J) + P * Work.Core.T (R, J)));
-            end loop;
-         end if;
-      end loop;
-      for J in 1 .. N loop
-         Work.H (Q, J) := Clamp
-           (Plus_Product (Work.H (Q, J), Own, Work.Core.T (R, J)) * Unit);
-         Work.H (J, Q) := Work.H (Q, J);
-      end loop;
-      Work.H (Q, Q) := Clamp (Clamp (Own * Unit) * Unit);
    end Exchange_Hessian;
 
    --  Completes L and Pivot for all free columns.
@@ -459,6 +515,63 @@ is
       end loop;
    end Drop_Dust;
 
+   --  Slope: how fast the objective rises at X along the variable I. Sizes
+   --  and Sums: what the rounding error of this sum depends on, as in
+   --  Dictionary.
+   procedure Get_Slope
+     (Model              : Quadratic_Problem;
+      X                  : Vector;
+      I                  : Index;
+      Slope, Sizes, Sums : out Finite_Float)
+   with
+     Global => null,
+     Pre    => I <= Model.Num_Vars
+       and then X'First = 1 and then X'Last = Model.Num_Vars
+   is
+      Term : Finite_Float;
+   begin
+      Slope := Model.Linear.Cost (I);
+      Sizes := abs Slope;
+      Sums := 0.0;
+      for J in 1 .. Model.Num_Vars loop
+         Term := Plus_Wide (0.0, Model.Q (I, J), X (J));
+         if Term /= 0.0 then
+            Slope := Plus_Wide (Slope, Term, 1.0);
+            Sizes := Plus_Wide (Sizes, abs Term, 1.0);
+            Sums := Plus_Wide (Sums, abs Term, 1.0);
+            Sums := Plus_Wide (Sums, abs Slope, 1.0);
+         end if;
+      end loop;
+   end Get_Slope;
+
+   --  The slopes of the objective at X become the costs. Size is the largest
+   --  Cost_Size.
+   procedure Set_Costs
+     (Model : Quadratic_Problem;
+      X     : Vector;
+      D     : in out Dictionary;
+      Size  : out Number)
+   with
+     Global => null,
+     Pre    => Same_Size (Model.Linear, D) and then Is_Dictionary (D)
+       and then X'First = 1 and then X'Last = Model.Num_Vars,
+     Post   => Is_Dictionary (D) and then Size >= 0.0
+   is
+      Slope, Sizes, Sums : Finite_Float;
+      Factor             : Number;
+   begin
+      Size := 0.0;
+      for I in 1 .. D.Num_Vars loop
+         Get_Slope (Model, X, I, Slope, Sizes, Sums);
+         Factor := D.Col_Scale (I) * D.Cost_Scale;
+         D.Cost (I) := Clamp (Slope * Factor);
+         D.Cost_Size (I) := Clamp (Sizes * Factor);
+         D.Cost_Sums (I) := Clamp (Sums * Factor);
+         Size := Long_Float'Max (Size, D.Cost_Size (I));
+         pragma Loop_Invariant (Size >= 0.0);
+      end loop;
+   end Set_Costs;
+
    --  The point that the values make, and the slopes of the objective there.
    --  Noise is how large the rounding errors of these can be.
    procedure Set_Slopes
@@ -471,33 +584,11 @@ is
      Post   => Is_Workspace (Work)
    is
       Part_Of_All : constant := 1.0E-13;
-      Sum, Term   : Finite_Float;
-      Sizes, Sums : Finite_Float;
-      Factor      : Number;
-      Size        : Number := 0.0;
+      Size        : Number;
    begin
       Get_Point (Model.Linear, Work.Core, Work.X);
       Drop_Dust (Model, Work);
-      for I in 1 .. Work.Num_Vars loop
-         Sum := Model.Linear.Cost (I);
-         Sizes := abs Sum;
-         Sums := 0.0;
-         for J in 1 .. Work.Num_Vars loop
-            Term := Plus_Wide (0.0, Model.Q (I, J), Work.X (J));
-            if Term /= 0.0 then
-               Sum := Plus_Wide (Sum, Term, 1.0);
-               Sizes := Plus_Wide (Sizes, abs Term, 1.0);
-               Sums := Plus_Wide (Sums, abs Term, 1.0);
-               Sums := Plus_Wide (Sums, abs Sum, 1.0);
-            end if;
-         end loop;
-         Factor := Work.Core.Col_Scale (I) * Work.Core.Cost_Scale;
-         Work.Core.Cost (I) := Clamp (Sum * Factor);
-         Work.Core.Cost_Size (I) := Clamp (Sizes * Factor);
-         Work.Core.Cost_Sums (I) := Clamp (Sums * Factor);
-         Size := Long_Float'Max (Size, Work.Core.Cost_Size (I));
-         pragma Loop_Invariant (Size >= 0.0);
-      end loop;
+      Set_Costs (Model, Work.X, Work.Core, Size);
       Set_Basic_Costs (Work.Core);
       Set_Prices (Work.Core, Phase_One => False);
       Noise := Long_Float'Min (1.0, Size * Part_Of_All);
@@ -559,6 +650,66 @@ is
       end loop;
    end Set_Own_Slopes;
 
+   --  Solves L * C * L' * X = Part, where C has the diagonal Pivot, for the
+   --  first N variables, and puts X into Part. Is_Flat: a variable without
+   --  curvature is left with a slope, and X is a way down that has none.
+   procedure Solve_Factored
+     (L         : Number_Matrix;
+      Pivot     : Number_Vector;
+      N         : Dimension;
+      Tolerance : Small_Number;
+      Part      : in out Number_Vector;
+      Is_Flat   : out Boolean)
+   with
+     Global => null,
+     Pre    => L'First (1) = 1 and then L'First (2) = 1
+       and then Pivot'First = 1 and then Part'First = 1
+       and then N <= L'Last (1) and then N <= L'Last (2)
+       and then N <= Pivot'Last and then N <= Part'Last
+   is
+      Flat : Dimension := 0;
+      Size : Number := Tolerance;
+      Sum  : Number;
+   begin
+      --  Part = Part / L'. For a variable without curvature this leaves the
+      --  slope along the way on which the others make up for it.
+      for I in 1 .. N loop
+         Sum := Part (I);
+         for K in 1 .. I - 1 loop
+            Sum := Plus_Product (Sum, -L (I, K), Part (K));
+         end loop;
+         Part (I) := Sum;
+         if Pivot (I) = 0.0 and then abs Sum > Size then
+            Flat := I;
+            Size := abs Sum;
+         end if;
+      end loop;
+
+      Is_Flat := Flat /= 0;
+      for I in 1 .. N loop
+         if Is_Flat then
+            Part (I) :=
+              (if I /= Flat then 0.0
+               elsif Part (I) > 0.0 then 1.0
+               else -1.0);
+         elsif Pivot (I) >= Pivot_Limit then
+            Part (I) := Clamp (Part (I) / Pivot (I));
+         else
+            Part (I) := 0.0;
+         end if;
+      end loop;
+
+      --  Part = Part / L
+      for I in reverse 1 .. N loop
+         Sum := Part (I);
+         if Sum /= 0.0 then
+            for K in 1 .. I - 1 loop
+               Part (K) := Plus_Product (Part (K), -L (I, K), Sum);
+            end loop;
+         end if;
+      end loop;
+   end Solve_Factored;
+
    --  The way of the free variables to the point where the objective is
    --  lowest if no bound stops them, which is at the step Reach. Is_Flat: the
    --  objective falls along the way, but has no curvature there, or almost
@@ -575,50 +726,14 @@ is
        and then Work.Num_Factored = Work.Num_Free,
      Post   => Is_Workspace (Work)
    is
-      Flat : Dimension := 0;
-      Size : Number := Tolerance;
+      Size : Number := 0.0;
       Sum  : Number;
    begin
-      --  Part = -Price / L'. For a variable without curvature this leaves the
-      --  slope along the way on which the others make up for it.
       for I in 1 .. Work.Num_Free loop
-         Sum := -Work.Core.Price (Work.Free (I));
-         for K in 1 .. I - 1 loop
-            Sum := Plus_Product (Sum, -Work.L (I, K), Work.Part (K));
-         end loop;
-         Work.Part (I) := Sum;
-         if Work.Pivot (I) = 0.0 and then abs Sum > Size then
-            Flat := I;
-            Size := abs Sum;
-         end if;
+         Work.Part (I) := -Work.Core.Price (Work.Free (I));
       end loop;
-
-      Is_Flat := Flat /= 0;
-      for I in 1 .. Work.Num_Free loop
-         if Is_Flat then
-            Work.Part (I) :=
-              (if I /= Flat then 0.0
-               elsif Work.Part (I) > 0.0 then 1.0
-               else -1.0);
-         elsif Work.Pivot (I) >= Pivot_Limit then
-            Work.Part (I) := Clamp (Work.Part (I) / Work.Pivot (I));
-         else
-            Work.Part (I) := 0.0;
-         end if;
-      end loop;
-
-      --  Part = Part / L
-      for I in reverse 1 .. Work.Num_Free loop
-         Sum := Work.Part (I);
-         if Sum /= 0.0 then
-            for K in 1 .. I - 1 loop
-               Work.Part (K) :=
-                 Plus_Product (Work.Part (K), -Work.L (I, K), Sum);
-            end loop;
-         end if;
-      end loop;
-
-      Size := 0.0;
+      Solve_Factored
+        (Work.L, Work.Pivot, Work.Num_Free, Tolerance, Work.Part, Is_Flat);
       for I in 1 .. Work.Num_Free loop
          Size := Long_Float'Max (Size, abs Work.Part (I));
       end loop;

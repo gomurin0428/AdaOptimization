@@ -395,16 +395,15 @@ is
       end loop;
    end Set_Prices;
 
-   --  Col_Price and Col_Size for the costs of the phase at hand
-   procedure Set_Column_Prices
-     (Model : Dense_Problem; D : in out Dictionary; Phase_One : Boolean)
+   --  Col_Price, Col_Size and Col_Sums from the costs of the phase at hand
+   --  alone, without the rows
+   procedure Set_Column_Costs (D : in out Dictionary; Phase_One : Boolean)
    with
      Global => null,
-     Pre    => Same_Size (Model, D) and then Is_Dictionary (D),
+     Pre    => Is_Dictionary (D),
      Post   => Is_Dictionary (D)
    is
-      V            : Variable;
-      Factor, Term : Number;
+      V : Variable;
    begin
       for J in 1 .. D.Num_Vars loop
          D.Col_Price (J) := Clamp
@@ -425,18 +424,49 @@ is
             end if;
          end loop;
       end if;
+   end Set_Column_Costs;
+
+   --  Takes Factor times row I of A away from Price. Size gets the sizes of
+   --  these terms, and Sums also those of what is left each time.
+   procedure Take_Row
+     (Model             : Dense_Problem;
+      I                 : Index;
+      Factor            : Number;
+      Price, Size, Sums : in out Number_Vector)
+   with
+     Global => null,
+     Pre    => I <= Model.Num_Rows
+       and then Price'First = 1 and then Price'Last = Model.Num_Vars
+       and then Size'First = 1 and then Size'Last = Model.Num_Vars
+       and then Sums'First = 1 and then Sums'Last = Model.Num_Vars
+   is
+      Term : Number;
+   begin
+      for J in 1 .. Model.Num_Vars loop
+         if Model.A (I, J) /= 0.0 then
+            Term := Clamp (Factor * Model.A (I, J));
+            Price (J) := Clamp (Price (J) - Term);
+            Size (J) := Clamp (Size (J) + abs Term);
+            Sums (J) := Clamp (Sums (J) + (abs Term + abs Price (J)));
+         end if;
+      end loop;
+   end Take_Row;
+
+   --  Col_Price, Col_Size and Col_Sums for the costs of the phase at hand
+   procedure Set_Column_Prices
+     (Model : Dense_Problem; D : in out Dictionary; Phase_One : Boolean)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D) and then Is_Dictionary (D),
+     Post   => Is_Dictionary (D)
+   is
+      Factor : Number;
+   begin
+      Set_Column_Costs (D, Phase_One);
       for I in 1 .. D.Num_Rows loop
          Factor := Clamp (D.Row_Price (I) * D.Row_Scale (I));
          if Factor /= 0.0 then
-            for J in 1 .. D.Num_Vars loop
-               if Model.A (I, J) /= 0.0 then
-                  Term := Clamp (Factor * Model.A (I, J));
-                  D.Col_Price (J) := Clamp (D.Col_Price (J) - Term);
-                  D.Col_Size (J) := Clamp (D.Col_Size (J) + abs Term);
-                  D.Col_Sums (J) := Clamp
-                    (D.Col_Sums (J) + (abs Term + abs D.Col_Price (J)));
-               end if;
-            end loop;
+            Take_Row (Model, I, Factor, D.Col_Price, D.Col_Size, D.Col_Sums);
          end if;
       end loop;
       for J in 1 .. D.Num_Vars loop
