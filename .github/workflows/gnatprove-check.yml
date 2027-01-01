@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, ubuntu-24.04]
+        os: [windows-2025, macos-15]
     defaults:
       run:
         shell: bash
@@ -36,6 +36,7 @@ jobs:
           alr -n init --lib trial > /dev/null 2>&1
           cd trial
           cp "$GITHUB_WORKSPACE/check/src/q.ads" src/
+          printf 'package Small with SPARK_Mode is\n   function Next (X : Integer) return Integer is (X + 1)\n   with Pre => X < 10;\nend Small;\n' > src/small.ads
           alr -n with gnatprove=16.2.0 > /dev/null 2>&1
           alr -n build
           here=$PWD
@@ -62,3 +63,7 @@ jobs:
           mkdir -p cache
           try --report=all "--memcached-server=file:$here/cache"
           try --report=all "--memcached-server=file:$here/cache" --counterexamples=off
+          echo "#### a check that every prover proves"
+          try --report=statistics -u small.ads --prover=cvc5,z3 --counterexamples=off
+          try --report=statistics -u small.ads --prover=cvc5,z3 --counterexamples=off "--memcached-server=file:$here/cache"
+          try --report=statistics -u small.ads --prover=cvc5,z3 "--memcached-server=file:$here/cache"
