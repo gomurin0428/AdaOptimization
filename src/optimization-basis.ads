@@ -11,8 +11,11 @@ with Optimization.Types;
 --  or a unit vector, make up a square matrix B. Solve and Solve_Transposed
 --  solve equations with it in about as many steps as its factors have entries.
 --
---  Unlike the rest of the library, this unit is not proved yet: GNAT checks
---  its indices and ranges at run time.
+--  Nothing here is proved about the solutions. What is proved is that every
+--  step ends, stays within its arrays and overflows nothing, whatever the
+--  memory of the caller has in it: an index from a list is held to the size
+--  of the problem where it is read, since a check of all lists before would
+--  take longer than most calls.
 private package Optimization.Basis
   with SPARK_Mode, Always_Terminates
 is
@@ -188,7 +191,7 @@ is
 
    --  Y: row R of the inverse of B. Update needs what this keeps.
    procedure Solve_Row
-     (F : in out Factors; R : Index; Y : in out Number_Vector)
+     (F : in out Factors; R : Index; Y : out Number_Vector)
    with
      Global => null,
      Pre    => Y'First = 1 and then Y'Last = F.Num_Rows

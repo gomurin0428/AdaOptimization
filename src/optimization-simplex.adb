@@ -38,9 +38,7 @@ is
    --  How much is to be gained from a row whose value misses its bound by
    --  Miss, or from a column with the price Miss, if it has this weight
    function Worth (Miss, Weight : Number) return Number is
-     (Clamp
-        (Long_Float'Min (1.0E40, abs Miss) * Long_Float'Min (1.0E40, abs Miss)
-         / Long_Float'Max (Least_Weight, Weight)))
+     (Ratio (Plus_Product (0.0, Miss, Miss), Larger (Least_Weight, Weight)))
    with Global => null;
 
    --  Weight * (Rate / Pivot) ** 2
@@ -118,43 +116,71 @@ is
    -- The state --
    ---------------
 
+   --  The scales of the rows that even out the sizes of their entries
+   procedure Scale_Rows (Model : Dense_Problem; F : in out Factors)
+   with Global => null, Pre => Same_Size (Model, F)
+   is
+      Least, Greatest, Size : Number;
+      J                     : Index;
+   begin
+      for I in 1 .. F.Num_Rows loop
+         Least := Limit;
+         Greatest := 0.0;
+         for E in 1 .. Row_Length (F, I) loop
+            J := Col_Of (F, F.Row_Col (I, E));
+            Size := Scaled_Size (Model.A (I, J), F.Col_Scale (J));
+            Least := Smaller (Least, Size);
+            Greatest := Larger (Greatest, Size);
+         end loop;
+         F.Row_Scale (I) := Balance (Least, Greatest);
+      end loop;
+   end Scale_Rows;
+
+   --  The same for the columns
+   procedure Scale_Columns (Model : Dense_Problem; F : in out Factors)
+   with Global => null, Pre => Same_Size (Model, F)
+   is
+      Least, Greatest, Size : Number;
+      I                     : Index;
+   begin
+      for J in 1 .. F.Num_Vars loop
+         Least := Limit;
+         Greatest := 0.0;
+         for E in 1 .. Col_Length (F, J) loop
+            I := Row_Of (F, F.Col_Row (J, E));
+            Size := Scaled_Size (Model.A (I, J), F.Row_Scale (I));
+            Least := Smaller (Least, Size);
+            Greatest := Larger (Greatest, Size);
+         end loop;
+         F.Col_Scale (J) := Balance (Least, Greatest);
+      end loop;
+   end Scale_Columns;
+
+   --  The size of the largest cost, for the scales of the columns
+   function Largest_Cost (Model : Dense_Problem; F : Factors) return Number
+   with Global => null, Pre => Same_Size (Model, F)
+   is
+      Largest : Number := 0.0;
+   begin
+      for J in 1 .. F.Num_Vars loop
+         Largest := Larger
+           (Largest, Scaled_Size (Model.Cost (J), F.Col_Scale (J)));
+      end loop;
+      return Largest;
+   end Largest_Cost;
+
    procedure Set_Scales (Model : Dense_Problem; S : in out State)
    with Global => null, Pre => Same_Size (Model, S)
    is
-      Least, Greatest, Size : Number;
-      I, J                  : Index;
+      Largest : Number;
    begin
       S.F.Col_Scale := [others => 1.0];
       for Pass in 1 .. 2 loop
-         for I in 1 .. S.Num_Rows loop
-            Least := Limit;
-            Greatest := 0.0;
-            for E in 1 .. Row_Length (S.F, I) loop
-               J := Col_Of (S.F, S.F.Row_Col (I, E));
-               Size := Scaled_Size (Model.A (I, J), S.F.Col_Scale (J));
-               Least := Smaller (Least, Size);
-               Greatest := Larger (Greatest, Size);
-            end loop;
-            S.F.Row_Scale (I) := Balance (Least, Greatest);
-         end loop;
-         for J in 1 .. S.Num_Vars loop
-            Least := Limit;
-            Greatest := 0.0;
-            for E in 1 .. Col_Length (S.F, J) loop
-               I := Row_Of (S.F, S.F.Col_Row (J, E));
-               Size := Scaled_Size (Model.A (I, J), S.F.Row_Scale (I));
-               Least := Smaller (Least, Size);
-               Greatest := Larger (Greatest, Size);
-            end loop;
-            S.F.Col_Scale (J) := Balance (Least, Greatest);
-         end loop;
+         Scale_Rows (Model, S.F);
+         Scale_Columns (Model, S.F);
       end loop;
-      Greatest := 0.0;
-      for J in 1 .. S.Num_Vars loop
-         Greatest := Larger
-           (Greatest, Scaled_Size (Model.Cost (J), S.F.Col_Scale (J)));
-      end loop;
-      S.Cost_Scale := Balance (Greatest, Greatest);
+      Largest := Largest_Cost (Model, S.F);
+      S.Cost_Scale := Balance (Largest, Largest);
    end Set_Scales;
 
    procedure Start (Model : Dense_Problem; S : in out State) is
@@ -503,8 +529,9 @@ is
      Global => null,
      Post   => R <= S.Num_Rows
    is
-      Best, Miss : Number := 0.0;
-      Below      : Boolean;
+      Best  : Number := 0.0;
+      Miss  : Number;
+      Below : Boolean;
    begin
       R := 0;
       Is_Low := False;
@@ -1071,21 +1098,22 @@ is
       end loop;
    end Choose_Stop;
 
-   --  From any basis, in two phases. Is_Fresh: the values come from the
-   --  factors, and not from the values before the last pivot.
+   --  From any basis, in two phases. Starts_Fresh: the values come from the
+   --  factors, and not from the values before a pivot.
    procedure Run_Primal
      (Model          : Dense_Problem;
       S              : in out State;
       Slack          : Slack_Size;
       Max_Iterations : Natural;
       Count          : in out Natural;
-      Is_Fresh       : in out Boolean;
+      Starts_Fresh   : Boolean;
       Ending         : out Outcome)
    with
      Global => null,
      Pre    => Same_Size (Model, S) and then Count <= Max_Iterations,
      Post   => Count <= Max_Iterations
    is
+      Is_Fresh   : Boolean := Starts_Fresh;
       Phase_One  : Boolean;
       Was_One    : Boolean := True;
 
@@ -1228,7 +1256,6 @@ is
       Before     : constant Natural := Count;
       Is_Dual    : Boolean := False;
       Is_Shifted : Boolean := False;
-      Is_Fresh   : Boolean;
    begin
       Set_Bounds (Model, S);
       if Use_Dual then
@@ -1249,8 +1276,9 @@ is
       if Ending in Infeasible | Stopped then
          return;
       end if;
-      Is_Fresh := Count = Before;
-      Run_Primal (Model, S, Slack, Max_Iterations, Count, Is_Fresh, Ending);
+      Run_Primal
+        (Model, S, Slack, Max_Iterations, Count,
+         Starts_Fresh => Count = Before, Ending => Ending);
    end Run;
 
    -------------
@@ -1263,46 +1291,85 @@ is
      (Long_Float'Max (Model.Lower (V), Long_Float'Min (Model.Upper (V), X)))
    with Global => null, Pre => V <= Model.Num_Vars;
 
+   --  Row I of A times X
+   function Row_Times
+     (Model : Dense_Problem; F : Factors; I : Index; X : Vector)
+      return Finite_Float
+   with
+     Global => null,
+     Pre    => Same_Size (Model, F) and then I <= F.Num_Rows
+       and then X'First = 1 and then X'Last = F.Num_Vars
+   is
+      Sum : Finite_Float := 0.0;
+      J   : Index;
+   begin
+      for E in 1 .. Row_Length (F, I) loop
+         J := Col_Of (F, F.Row_Col (I, E));
+         Sum := Plus_Wide (Sum, Model.A (I, J), X (J));
+      end loop;
+      return Sum;
+   end Row_Times;
+
+   --  The point that the values of the basic variables belong to
+   procedure Set_Point (Model : Dense_Problem; S : State; X : in out Vector)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, S)
+       and then X'First = 1 and then X'Last = S.Num_Vars
+   is
+      V : Variable;
+   begin
+      for J in 1 .. S.Num_Vars loop
+         X (J) := (case S.Col_Place (J) is
+                      when At_Lower => Model.Lower (J),
+                      when At_Upper => Model.Upper (J),
+                      when others   => 0.0);
+      end loop;
+      for I in 1 .. S.Num_Rows loop
+         V := Basic_At (S, I);
+         if V <= S.Num_Vars then
+            X (V) := Within_Bounds
+              (Model, V, S.B_Value (I) * S.F.Col_Scale (V));
+         end if;
+      end loop;
+   end Set_Point;
+
+   --  Other: how far X is from the bounds at which the slacks outside the
+   --  basis are. Largest: the largest size in it
+   procedure Set_Misses
+     (Model   : Dense_Problem;
+      S       : in out State;
+      X       : Vector;
+      Largest : out Number)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, S)
+       and then X'First = 1 and then X'Last = S.Num_Vars
+   is
+   begin
+      Largest := 0.0;
+      for I in 1 .. S.Num_Rows loop
+         S.Other (I) := 0.0;
+         if S.Row_Place (I) /= Basic then
+            S.Other (I) := Clamp
+              (-Row_Times (Model, S.F, I, X) * S.F.Row_Scale (I)
+               - Held (S.Row_Place (I), S.Row_Low (I), S.Row_High (I)));
+            Largest := Larger (Largest, abs S.Other (I));
+         end if;
+      end loop;
+   end Set_Misses;
+
    --  Two corrections make up for the errors of the factors.
    procedure Get_Point
      (Model : Dense_Problem; S : in out State; X : in out Vector)
    is
       Passes  : constant := 3;
-      V       : Variable;
-      Sum     : Finite_Float;
-      J       : Index;
       Largest : Number;
    begin
       for Pass in 1 .. Passes loop
-         for J in 1 .. S.Num_Vars loop
-            X (J) := (case S.Col_Place (J) is
-                         when At_Lower => Model.Lower (J),
-                         when At_Upper => Model.Upper (J),
-                         when others   => 0.0);
-         end loop;
-         for I in 1 .. S.Num_Rows loop
-            V := Basic_At (S, I);
-            if V <= S.Num_Vars then
-               X (V) := Within_Bounds
-                 (Model, V, S.B_Value (I) * S.F.Col_Scale (V));
-            end if;
-         end loop;
+         Set_Point (Model, S, X);
          exit when Pass = Passes;
-         Largest := 0.0;
-         for I in 1 .. S.Num_Rows loop
-            S.Other (I) := 0.0;
-            if S.Row_Place (I) /= Basic then
-               Sum := 0.0;
-               for E in 1 .. Row_Length (S.F, I) loop
-                  J := Col_Of (S.F, S.F.Row_Col (I, E));
-                  Sum := Plus_Wide (Sum, Model.A (I, J), X (J));
-               end loop;
-               S.Other (I) := Clamp
-                 (-Sum * S.F.Row_Scale (I)
-                  - Held (S.Row_Place (I), S.Row_Low (I), S.Row_High (I)));
-               Largest := Larger (Largest, abs S.Other (I));
-            end if;
-         end loop;
+         Set_Misses (Model, S, X, Largest);
          exit when Largest = 0.0;
          Solve (S.F, S.Other);
          for I in 1 .. S.Num_Rows loop
@@ -1319,36 +1386,53 @@ is
       end loop;
    end Get_Multipliers;
 
+   --  The direction that the rates of the basic variables belong to
+   procedure Set_Ray (S : State; Ray : in out Vector)
+   with
+     Global => null,
+     Pre    => Ray'First = 1 and then Ray'Last = S.Num_Vars
+   is
+      V : Variable;
+   begin
+      for J in 1 .. S.Num_Vars loop
+         Ray (J) := S.Line (J) * S.F.Col_Scale (J);
+      end loop;
+      for I in 1 .. S.Num_Rows loop
+         V := Basic_At (S, I);
+         if V <= S.Num_Vars then
+            Ray (V) := S.B_Way (I) * S.F.Col_Scale (V);
+         end if;
+      end loop;
+   end Set_Ray;
+
+   --  Other: what the direction changes in rows whose slacks are outside the
+   --  basis, beyond the change of the slack itself in Row
+   procedure Set_Ray_Misses
+     (Model : Dense_Problem; S : in out State; Ray : Vector)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, S)
+       and then Ray'First = 1 and then Ray'Last = S.Num_Vars
+   is
+   begin
+      for I in 1 .. S.Num_Rows loop
+         S.Other (I) :=
+           (if S.Row_Place (I) = Basic then 0.0
+            else Clamp
+                   (-Row_Times (Model, S.F, I, Ray) * S.F.Row_Scale (I)
+                    - S.Row (I)));
+      end loop;
+   end Set_Ray_Misses;
+
    procedure Get_Ray
      (Model : Dense_Problem; S : in out State; Ray : in out Vector)
    is
       Passes : constant := 3;
-      V      : Variable;
-      J      : Index;
-      Miss   : Number;
    begin
       for Pass in 1 .. Passes loop
-         for J in 1 .. S.Num_Vars loop
-            Ray (J) := S.Line (J) * S.F.Col_Scale (J);
-         end loop;
-         for I in 1 .. S.Num_Rows loop
-            V := Basic_At (S, I);
-            if V <= S.Num_Vars then
-               Ray (V) := S.B_Way (I) * S.F.Col_Scale (V);
-            end if;
-         end loop;
+         Set_Ray (S, Ray);
          exit when Pass = Passes;
-         for I in 1 .. S.Num_Rows loop
-            Miss := 0.0;
-            if S.Row_Place (I) /= Basic then
-               for E in 1 .. Row_Length (S.F, I) loop
-                  J := Col_Of (S.F, S.F.Row_Col (I, E));
-                  Miss := Clamp (Miss - Clamp (Model.A (I, J) * Ray (J)));
-               end loop;
-               Miss := Clamp (Miss * S.F.Row_Scale (I) - S.Row (I));
-            end if;
-            S.Other (I) := Miss;
-         end loop;
+         Set_Ray_Misses (Model, S, Ray);
          Solve (S.F, S.Other);
          for I in 1 .. S.Num_Rows loop
             S.B_Way (I) := Clamp (S.B_Way (I) + S.Other (I));

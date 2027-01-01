@@ -2,7 +2,7 @@
 
 AdaOptimization rests on three kinds of evidence, in this order:
 
-1. **Proof.** GNATprove proves the contracts of all units in `src`, but for [two that are new](#what-is-not-proved-yet), for every input that meets the preconditions, at once for all sizes. It proves the code that runs, not a model of it.
+1. **Proof.** GNATprove proves the contracts of all units in `src` for every input that meets the preconditions, at once for all sizes. It proves the code that runs, not a model of it.
 2. **Checks of the built code.** Scripts look at the sources and the object code for what is no matter of proof: assumptions, heap, recursion, stack.
 3. **Tests.** They run with the contracts checked, and compare with HiGHS and with brute force. They are the only evidence for the C API, and for the few claims below that are marked "tested".
 
@@ -13,8 +13,6 @@ AdaOptimization rests on three kinds of evidence, in this order:
 "Run-time errors" are index, range and overflow errors, divisions by zero, reads of uninitialized data and failed preconditions. No NaN and no infinity can occur, since no floating-point type here has them as values.
 
 Every call ends: each package has the aspect `Always_Terminates`, so GNATprove proves it for every subprogram and every loop.
-
-What the table says about `LP` and `MIP` holds except for run-time errors and the end of a call inside the revised simplex method, as the [next section](#what-is-not-proved-yet) explains.
 
 | Unit | Proved | Not proved |
 |---|---|---|
@@ -27,16 +25,6 @@ What the table says about `LP` and `MIP` holds except for run-time errors and th
 | `MIP` | No run-time errors, an end after `Max_Solves` nodes at the latest, no access outside the node pool. The point in an answer has whole numbers where it must, exactly, satisfies the constraints within the primal tolerance, and has the objective value that the answer says; the gap between that and `Dual_Bound` is what the status says. If every variable has two bounds, as integer variables always have, nothing is lost in the search: no solution is better than `Dual_Bound`, also when the search was cut short, and an `Infeasible_Verified` problem has none. The builders make the problems that their descriptions say | That the search comes to an end before one of its limits. With a continuous variable that lacks a bound, that nothing is lost: every bound and every proof that a node is empty is a certificate that was accepted, and that the nodes together are the whole problem is tested, against HiGHS and brute force. So is that `Make_Patterns` finds every pattern |
 | `Sparse` | No run-time errors. The dense matrix has the entries of the sparse one, and zeros everywhere else | |
 | `Optimization_C` | Nothing: it is not SPARK. It checks and copies all input before the solvers see it (tested from C, C# and Python) | That pointers are valid and arrays as long as the caller says, which no library can check |
-
-### What is not proved yet
-
-`Optimization.Simplex` and `Optimization.Basis`, the revised simplex method and the factors of its basis, are new and not proved yet. The workflow Proof fails for as long as this is so. For `LP`, and for `MIP`, which solves its linear programs with it, this means:
-
-- **A verified answer is as certain as before.** It comes with a certificate that `Certificates` has accepted, and that proof does not depend on the method that found the answer.
-- **That no run-time error occurs in the method is tested, not proved.** GNAT checks every index and range, so that an error raises an exception, or calls the last chance handler of a small runtime. It does not touch other memory. The C API returns `ADAOPT_INTERNAL_ERROR`. Do not switch the checks off with `-gnatp` or `pragma Suppress`.
-- **That a call ends is tested, not proved.** The method counts its pivots and stops at the limit.
-
-`Flow`, `QP` and `Certificates` do not use these units.
 
 ### From an answer to what it means
 

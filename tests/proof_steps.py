@@ -15,6 +15,10 @@ leaves half of its steps to spare. tests/prove_singly.py checks that they
 suffice. A subprogram that needs more steps is not listed: its mutants are
 proved with the switches of `make prove`.
 
+A step is not the same for every prover: Z3 needs few, but each takes long. So
+a proof that took more than QUICK seconds counts only if no prover was faster:
+on a slower machine, it could run out of time.
+
 Usage: proof_steps.py                  the summary
        proof_steps.py --write-limits   writes tests/proof_limits.txt
 Both look only at the units that have results. The summary also names the
@@ -31,6 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "build" / "proof-obj" / "gnatprove"
 LIMITS_FILE = ROOT / "tests" / "proof_limits.txt"
 LIMITS = [10000, 20000, 50000, 100000, 200000, 400000]
+QUICK = 10
 
 
 class Proof(NamedTuple):
@@ -64,12 +69,14 @@ class Unit:
         for node in tree:
             attempts = node["proof_attempts"]
             self.spent[subprogram] += sum(a["time"] for a in attempts.values())
+            valid = {prover: attempt for prover, attempt in attempts.items()
+                     if attempt["result"] == "Valid" and prover != "Trivial"}
+            quick = {prover: attempt for prover, attempt in valid.items()
+                     if attempt["time"] <= QUICK}
             for most, measure in ((self.steps, "steps"),
                                   (self.seconds, "time")):
                 proofs = [Proof(attempt[measure], prover, place)
-                          for prover, attempt in attempts.items()
-                          if attempt["result"] == "Valid"
-                          and prover != "Trivial"]
+                          for prover, attempt in (quick or valid).items()]
                 if proofs:
                     most[subprogram] = max(most[subprogram], min(proofs))
             for transformation in node["transformations"].values():

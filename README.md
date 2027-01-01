@@ -8,7 +8,7 @@
 Optimization solvers in pure Ada 2022, for programs that have to trust the answer: assignments and network flows, linear programs, mixed-integer linear programs and convex quadratic programs.
 
 - **No wrong "optimal".** Every answer comes with a certificate, such as dual prices or a Farkas proof, and a separate checker has accepted it. GNATprove proves that the checker is right in exact real arithmetic, rounding errors included.
-- **Proved free of run-time errors.** The solvers are SPARK, and GNATprove proves the code that runs: no overflow, no index out of range, no NaN, and an end after a number of steps that you set. There is no `pragma Assume` and no justified message. One part is still missing: the revised simplex method, which linear and mixed-integer programs use, is new and [not proved yet](docs/assurance.md#what-is-not-proved-yet).
+- **Proved free of run-time errors.** The solvers are SPARK, and GNATprove proves the code that runs: no overflow, no index out of range, no NaN, and an end after a number of steps that you set. There is no `pragma Assume` and no justified message.
 - **Made for devices.** No heap, no recursion, about 2 KiB of stack for any problem size. You declare all memory, and an unlucky problem ends with a status, not with an exception.
 - **No dependencies** but the GNAT runtime. A C API comes as a shared library.
 
@@ -150,7 +150,7 @@ Linear programs use sparse factors of the basis, so that a step takes much less 
 
 ## How it is checked
 
-- **Proof**: GNATprove 16.1 proves every check, thousands of them, in all units but [the two that are new](docs/assurance.md#what-is-not-proved-yet). [docs/proof-report.md](docs/proof-report.md) has the details, and the [Proof workflow](.github/workflows/proof.yml) repeats the proof for every change.
+- **Proof**: GNATprove 16.1 proves every check, thousands of them. [docs/proof-report.md](docs/proof-report.md) has the details, and the [Proof workflow](.github/workflows/proof.yml) repeats the proof for every change.
 - **Tests** on Linux, Windows and macOS: with every contract checked at run time, and on tens of thousands of random problems without.
 - **Comparison with HiGHS**: thousands of random linear, mixed-integer and quadratic programs, assignments and flows, including degenerate, infeasible and unbounded ones.
 - **Built code**: no heap, no secondary stack, no recursion, fixed stack frames.
