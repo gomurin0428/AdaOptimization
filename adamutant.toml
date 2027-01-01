@@ -7,12 +7,20 @@
 # The code, the contracts and the ghost functions that they use. Left out are
 # the theorems about Optimization.Spec, whose proofs are ghost code that never
 # runs. They judge the mutants of Optimization.Spec: a certificate that asks
-# for too little no longer implies its theorem.
+# for too little no longer implies its theorem. Left out is also what runs when
+# the shared library is loaded, which only the tests in C and C# do.
 mutate = [
   "src/optimization-*.adb", "src/optimization-*.ads", "src/c_api/*.adb",
 ]
-exclude = ["src/optimization-spec*.adb", "src/optimization-spec*lemmas.ads"]
-build = "gprbuild -q -p -P optimization_tests.gpr -XADAOPT_CONTRACT_CHECKS=proved && gprbuild -q -p -P optimization_tests.gpr"
+exclude = [
+  "src/optimization-spec*.adb", "src/optimization-spec*lemmas.ads",
+  "src/c_api/optimization_c_loading.adb",
+]
+# The linker script makes the mutants in ghost packages link.
+build = "gprbuild -q -p -P optimization_tests.gpr -XADAOPT_CONTRACT_CHECKS=proved && gprbuild -q -p -P optimization_tests.gpr -largs $PWD/tests/mutation_ghost.ld"
+# One build holds all mutants of a file. With those of optimization-types.ads,
+# which every unit uses, it takes more than AdaMutant's ten minutes.
+build_timeout_ms = 3600000
 # GNATprove on what the mutant can change, with counterexamples and, when
 # PROOF_CACHE is set, the proof cache (see tests/mutant_prove.py). AdaMutant's
 # switches (ADAMUTANT_PROVE_SWITCHES) let it look for where the proof proves
