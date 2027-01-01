@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   highspy-only:
+    if: false  # done in the first run
     name: HiGHS without the library (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -41,7 +42,7 @@ jobs:
           path: probe
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 1df0bc5
+          ref: 1df0bc5cb0aef58f3af6731880c275e26bf3a294
           path: library
       - name: Install Ada toolchain
         working-directory: library
