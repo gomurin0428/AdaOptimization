@@ -143,6 +143,11 @@ package body QP_Tests is
       Model.Linear.Upper := [1.0, 1.0E7];
       Model.Linear.Row_Max := [No_Bound];
       Expect ("a level valley", Model, Optimal_Verified, -2.0 / 9.0);
+      Model.Linear.Lower := [-No_Bound, -1.0];
+      Model.Linear.Upper := [No_Bound, 1.0E7];
+      Model.Q := [[9.0, 9.0], [9.0, 9.0]];
+      Model.Linear.Cost := [-1.0, -1.0];
+      Expect ("another level valley", Model, Optimal_Verified, -1.0 / 18.0);
       declare
          Far     : Quadratic_Problem (2, 2);
          Endless : Quadratic_Problem (3, 1);
@@ -729,16 +734,16 @@ package body QP_Tests is
          --  Here a number would go below the range of the dictionary. In some
          --  of those before, one would go above it.
          Try_Extreme (33_302);
-         Check (Stops >= 100_000 and then Points >= 48_000
+         Check (Stops >= 100_000 and then Points >= 47_900
                 and then Worse = 0,
                 "parts with a limit:" & Stops'Image & ", with a point:"
                 & Points'Image & ", with points that get worse:"
                 & Worse'Image);
-         Check (Steps <= 1_126_000,
+         Check (Steps <= 1_129_000,
                 "a slower method:" & Steps'Image & " steps");
          Check (Unsolved <= 18 and then Unsolved_Fine <= 60
-                and then Unsolved_Flat <= 2_840
-                and then Unsolved_Again <= 215,
+                and then Unsolved_Flat <= 2_845
+                and then Unsolved_Again <= 185,
                 "problems without an answer:" & Unsolved'Image
                 & Unsolved_Fine'Image & Unsolved_Flat'Image
                 & Unsolved_Again'Image);

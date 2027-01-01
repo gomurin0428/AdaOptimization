@@ -248,12 +248,13 @@ is
      Global => null,
      Pre    => V <= D.Num_Vars + D.Num_Rows;
 
-   --  The bound that is closer to zero. Far from it, the values of the basic
-   --  variables would lose the digits that matter.
-   function Nearer_Bound (Low, High : Number) return Place is
-     (if abs High < abs Low then At_Upper
-      elsif Has_Low (Low) then At_Lower
-      else At_Zero)
+   --  Where a variable starts: as close to zero as its bounds allow. Far from
+   --  there, the values of the basic variables would lose the digits that
+   --  matter.
+   function First_Place (Low, High : Number) return Place is
+     (if Low < 0.0 and then High > 0.0 then At_Zero
+      elsif abs High < abs Low then At_Upper
+      else At_Lower)
    with Global => null;
 
    procedure Set_Bounds (Model : Dense_Problem; D : in out Dictionary) is
@@ -283,7 +284,7 @@ is
             if not ((Where = At_Lower and then Has_Low (Low))
                     or else (Where = At_Upper and then Has_High (High)))
             then
-               Where := Nearer_Bound (Low, High);
+               Where := First_Place (Low, High);
             end if;
             D.N_Value (J) :=
               (case Where is

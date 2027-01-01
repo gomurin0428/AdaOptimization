@@ -200,8 +200,9 @@ is
    subtype Variable is Positive range 1 .. 2 * Max_Dimension;
    type Variable_Vector is array (Positive range <>) of Variable;
 
-   --  A variable outside the basis is at one of its bounds, at zero if it has
-   --  none, or anywhere: only a quadratic objective needs Between.
+   --  A variable outside the basis is at one of its bounds, at zero, or
+   --  anywhere. Only a quadratic objective needs the last two for a variable
+   --  that has bounds.
    type Place is (Basic, At_Lower, At_Upper, At_Zero, Between);
    type Place_Vector is array (Positive range <>) of Place;
 
@@ -390,10 +391,10 @@ is
      Pre    => Is_Dictionary (D),
      Post   => Is_Dictionary (D);
 
-   --  Puts every variable outside the basis at one of its bounds, the one it
-   --  was at if that still exists, else the one that is closer to zero, or as
-   --  close to its kept value as its bounds allow if it is Between them. The
-   --  others become Basic.
+   --  Puts every variable outside the basis at the bound that it was at, if
+   --  that still exists, or as close to its kept value as its bounds allow if
+   --  it was Between them. If it was nowhere yet, it starts as close to zero
+   --  as they allow. The others become Basic.
    procedure Set_Bounds (Model : Dense_Problem; D : in out Dictionary)
    with
      Global => null,
