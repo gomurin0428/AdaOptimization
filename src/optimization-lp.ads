@@ -6,8 +6,8 @@ private with Optimization.Simplex;
 
 --  Linear programs of a fixed size: the revised simplex method, with sparse
 --  factors of the basis and with bounds on variables and rows handled
---  directly. It takes the dual method where the basis allows that, as the last
---  one does after a change of the bounds.
+--  directly. The dual method comes first; if the basis does not allow that,
+--  some costs are shifted for a while. The primal method does the rest.
 --
 --  All memory is in the workspace, which the caller declares: nothing is
 --  allocated, and the stack use does not depend on the size of the problem.

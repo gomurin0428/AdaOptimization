@@ -4,8 +4,9 @@ with Optimization.Basis;
 with Optimization.Tableau;
 with Optimization.Types;
 
---  The revised simplex method for linear programs: the dual method from any
---  basis whose prices have the right signs, and the primal one from others.
+--  The revised simplex method for linear programs: the dual method first, with
+--  some costs shifted if the prices do not have the right signs for it, and
+--  then the primal method for what is left.
 --
 --  Nothing here is proved to find an optimum; the answers are for
 --  Optimization.Certificates to check. Unlike the rest of the library, this

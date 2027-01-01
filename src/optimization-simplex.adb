@@ -430,16 +430,33 @@ is
    -- The dual method --
    ---------------------
 
-   --  Puts each variable with two bounds where its price has the right sign.
-   --  Is_Dual: then all have it.
-   procedure Turn (S : in out State; Is_Dual : out Boolean)
+   --  Gives V another cost, for which its price is zero. Only for a variable
+   --  X outside the basis: then no other price changes.
+   procedure Shift_Cost (S : in out State; V : Variable; Done : out Boolean)
+   with Global => null, Pre => V <= Num_All (S)
+   is
+   begin
+      Done := V <= S.Num_Vars;
+      if Done then
+         S.Cost (V) := Clamp (S.Cost (V) - S.Col_Price (V));
+         S.Col_Price (V) := 0.0;
+      end if;
+   end Shift_Cost;
+
+   --  Gives the prices the right signs for the dual method: a variable goes
+   --  to its other bound, or gets another cost if it has none. Is_Shifted:
+   --  some costs are not those of the problem any more. Is_Dual: all prices
+   --  have the right signs
+   procedure Turn (S : in out State; Is_Dual, Is_Shifted : out Boolean)
    with Global => null
    is
       Price     : Number;
       Low, High : Number;
       Where     : Place;
+      Done      : Boolean;
    begin
       Is_Dual := True;
+      Is_Shifted := False;
       for V in 1 .. Num_All (S) loop
          Where := Place_Of (S, V);
          Low := Low_Of (S, V);
@@ -450,13 +467,17 @@ is
                if Has_High (High) then
                   Put (S, V, At_Upper);
                else
-                  Is_Dual := False;
+                  Shift_Cost (S, V, Done);
+                  Is_Dual := Is_Dual and then Done;
+                  Is_Shifted := Is_Shifted or else Done;
                end if;
             elsif Price > Floor and then Where /= At_Lower then
                if Has_Low (Low) then
                   Put (S, V, At_Lower);
                else
-                  Is_Dual := False;
+                  Shift_Cost (S, V, Done);
+                  Is_Dual := Is_Dual and then Done;
+                  Is_Shifted := Is_Shifted or else Done;
                end if;
             end if;
          end if;
@@ -1137,22 +1158,29 @@ is
       Count          : in out Natural;
       Ending         : out Outcome)
    is
-      Before   : constant Natural := Count;
-      Is_Dual  : Boolean := False;
-      Is_Fresh : Boolean;
+      Before     : constant Natural := Count;
+      Is_Dual    : Boolean := False;
+      Is_Shifted : Boolean := False;
+      Is_Fresh   : Boolean;
    begin
       Set_Bounds (Model, S);
       if Use_Dual then
          Set_Basic_Costs (S);
          Set_Prices (Model, S, Phase_One => False);
-         Turn (S, Is_Dual);
+         Turn (S, Is_Dual, Is_Shifted);
       end if;
       Set_Values (Model, S);
+      Ending := Failed;
       if Is_Dual then
          Run_Dual (Model, S, Slack, Max_Iterations, Count, Ending);
-         if Ending in Infeasible | Stopped then
-            return;
-         end if;
+      end if;
+      if Is_Shifted then
+         --  The values are within their bounds now, whatever the costs are.
+         --  The primal method goes on from there with those of the problem.
+         Set_Costs (Model, S);
+      end if;
+      if Ending in Infeasible | Stopped then
+         return;
       end if;
       Is_Fresh := Count = Before;
       Run_Primal (Model, S, Slack, Max_Iterations, Count, Is_Fresh, Ending);
