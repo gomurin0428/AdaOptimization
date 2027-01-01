@@ -1,0 +1,64 @@
+# A temporary experiment: on macOS the comparison with HiGHS once did not end
+# after its last line (run 53051727890). Which process waits, and for what?
+name: Exit check
+
+on:
+  push:
+    branches: [claude/macos-exit-check]
+
+permissions:
+  contents: read
+
+jobs:
+  highspy-only:
+    name: HiGHS without the library (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install HiGHS
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --disable-pip-version-check highspy==1.16.1 numpy
+          .venv/bin/python --version
+      - name: Rounds
+        run: |
+          for variant in "highs highs" "none highs" "highs none" "highs absent" "none none"; do
+            .venv/bin/python probe.py 80 30 3 "$variant" .venv/bin/python case.py $variant
+          done
+
+  comparison:
+    name: The comparison (macOS)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: probe
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 1df0bc5
+          path: library
+      - name: Install Ada toolchain
+        working-directory: library
+        run: bash .github/scripts/install-ada.sh "$HOME/ada-toolchain" gnat_native=16.1.0 gprbuild=26.0.1
+      - name: Install HiGHS
+        working-directory: library
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --disable-pip-version-check -r tests/differential/requirements.txt
+          site=$(.venv/bin/python -c "import site; print(site.getsitepackages()[0])")
+          printf 'import faulthandler, sys\nfaulthandler.dump_traceback_later(50, file=sys.__stderr__)\n' > "$site/sitecustomize.py"
+      - name: Build
+        working-directory: library
+        run: make diff-test PYTHON=.venv/bin/python DIFF_JOBS=3 DIFF_COUNT=5
+      - name: Rounds
+        working-directory: library
+        run: |
+          python=.venv/bin/python
+          $python ../probe/probe.py 240 60 3 "short" $python tests/differential/run_highs_oracle.py --count 5 --seed 1 --jobs 3
+          $python ../probe/probe.py 240 60 1 "as in the run" $python tests/differential/run_highs_oracle.py --count 300 --seed 1 --jobs 3
