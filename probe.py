@@ -36,6 +36,9 @@ def look(group):
             text = shell(f"sudo gdb -p {pid} -batch -ex 'thread apply all bt'"
                          " 2>/dev/null | grep '^#\\|^Thread'")
         print(f"---- stacks of {pid}\n{text[:7000]}", flush=True)
+        if sys.platform == "darwin" and len(text) < 300:
+            text = shell(f"sudo lldb -p {pid} --batch -o 'bt all' 2>&1")
+            print(f"---- lldb on {pid}\n{text[:5000]}", flush=True)
 
 
 running, rounds, stuck, failed, longest = [], 0, 0, 0, 0.0
@@ -65,5 +68,8 @@ while running or time.monotonic() - start < seconds:
             process.wait()
             running.remove(entry)
     time.sleep(0.02)
+if sys.platform == "darwin" and (stuck or failed):
+    print(shell("ls -lt ~/Library/Logs/DiagnosticReports"
+                " /Library/Logs/DiagnosticReports 2>/dev/null | head -12"))
 print(f"RESULT {name}: {rounds} rounds, {stuck} stuck, {failed} failed, "
       f"longest good one {longest:.1f} s", flush=True)

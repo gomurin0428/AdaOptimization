@@ -1,5 +1,5 @@
-# A temporary experiment: on macOS the comparison with HiGHS once did not end
-# after its last line (run 53051727890). Which process waits, and for what?
+# A temporary experiment: on macOS the comparison with HiGHS sometimes does not
+# end after its last line (run 53051727890). Which process waits, and for what?
 name: Exit check
 
 on:
@@ -10,32 +10,10 @@ permissions:
   contents: read
 
 jobs:
-  highspy-only:
-    if: false  # done in the first run
-    name: HiGHS without the library (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install HiGHS
-        run: |
-          python3 -m venv .venv
-          .venv/bin/python -m pip install --disable-pip-version-check highspy==1.16.1 numpy
-          .venv/bin/python --version
-      - name: Rounds
-        run: |
-          for variant in "highs highs" "none highs" "highs none" "highs absent" "none none"; do
-            .venv/bin/python probe.py 80 30 3 "$variant" .venv/bin/python case.py $variant
-          done
-
   comparison:
     name: The comparison (macOS)
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,23 +21,40 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: 1df0bc5cb0aef58f3af6731880c275e26bf3a294
-          path: library
+          path: new
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 3a9feff64c5f790b2b341c69e446c7b286722b26
+          path: old
       - name: Install Ada toolchain
-        working-directory: library
+        working-directory: new
         run: bash .github/scripts/install-ada.sh "$HOME/ada-toolchain" gnat_native=16.1.0 gprbuild=26.0.1
       - name: Install HiGHS
-        working-directory: library
         run: |
           python3 -m venv .venv
-          .venv/bin/python -m pip install --disable-pip-version-check -r tests/differential/requirements.txt
-          site=$(.venv/bin/python -c "import site; print(site.getsitepackages()[0])")
-          printf 'import faulthandler, sys\nfaulthandler.dump_traceback_later(50, file=sys.__stderr__)\n' > "$site/sitecustomize.py"
-      - name: Build
-        working-directory: library
-        run: make diff-test PYTHON=.venv/bin/python DIFF_JOBS=3 DIFF_COUNT=5
-      - name: Rounds
-        working-directory: library
+          .venv/bin/python -m pip install --disable-pip-version-check highspy==1.16.1 numpy
+      - name: Build both versions of the library
         run: |
-          python=.venv/bin/python
-          $python ../probe/probe.py 240 60 3 "short" $python tests/differential/run_highs_oracle.py --count 5 --seed 1 --jobs 3
-          $python ../probe/probe.py 240 60 1 "as in the run" $python tests/differential/run_highs_oracle.py --count 300 --seed 1 --jobs 3
+          for version in new old; do (cd $version && make c-api > ../$version.log 2>&1 || tail -20 ../$version.log); done
+          ls -la new/build/c-lib old/build/c-lib
+          for version in new old; do nm -m $version/build/c-lib/libadaoptimization.dylib | grep -i "sigaltstack\|sigaction\|pthread\|atexit" | head; otool -l $version/build/c-lib/libadaoptimization.dylib | grep -A3 "mod_init\|mod_term\|init_offsets" | head; done
+      - name: Put a watch into the scripts
+        run: |
+          for version in new old; do
+            file=$version/tests/differential/run_highs_oracle.py
+            { echo 'import faulthandler, sys'; echo 'faulthandler.dump_traceback_later(15, file=sys.__stderr__)'; cat $file; } > patched.py
+            mv patched.py $file
+          done
+      - name: Rounds
+        run: |
+          python=$PWD/.venv/bin/python
+          new=$PWD/new/build/c-lib/libadaoptimization.dylib
+          old=$PWD/old/build/c-lib/libadaoptimization.dylib
+          run() { $python probe/probe.py "$@"; }
+          run 60 25 1 "new scripts, new library" $python new/tests/differential/run_highs_oracle.py --count 5 --seed 1 --jobs 3 --library $new
+          run 60 25 1 "new scripts, old library" $python new/tests/differential/run_highs_oracle.py --count 5 --seed 1 --jobs 3 --library $old
+          run 40 25 1 "old scripts, old library" $python old/tests/differential/run_highs_oracle.py --count 5 --seed 1 --jobs 3 --library $old
+          for what in one pool both; do
+            run 30 25 1 "$what new" $python probe/load.py $what $new
+            run 30 25 1 "$what old" $python probe/load.py $what $old
+          done
