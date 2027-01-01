@@ -1,0 +1,66 @@
+# A temporary experiment, see README.md: why the package of run 53141382476
+# finds its runtime, but gets nothing from gnatwhy3. That run put together
+# SPARK 42554fc241 (January 2026) and Why3 of fsf-16 (May 2026).
+name: GNATprove look
+
+on:
+  push:
+    branches: [claude/gnatprove-cache-check]
+    paths: [.github/workflows/gnatprove-look.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  look:
+    name: What gnatwhy3 says
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: The package that was built
+        uses: actions/download-artifact@v8
+        with:
+          name: gnatprove-release-packages_windows-2022
+          path: new
+          run-id: 53141382476
+          github-token: ${{ github.token }}
+      - name: The released package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir old; cd old; gh release download gnatprove-16.2.0-1 -R alire-project/GNAT-FSF-builds -p 'gnatprove-x86_64-windows64-16.2.0-1.tar.gz'
+      - name: The files of both
+        run: |
+          set +e +o pipefail
+          for d in old new; do
+            (cd $d; f=$(find . -name 'gnatprove-*.tar.gz'); echo "$f"; tar -xzf "$f"; cd gnatprove-*/; find . -type f | sort > ../../$d.txt)
+          done
+          wc -l old.txt new.txt; diff old.txt new.txt | grep -v '16.2.0/ad' | head -80
+          ls -la new/gnatprove-*/libexec/spark/bin old/gnatprove-*/libexec/spark/bin
+      - name: Run gnatwhy3 itself
+        run: |
+          set +e +o pipefail
+          mkdir -p t/src; cd t
+          printf 'package Small with SPARK_Mode is\n   function Next (X : Integer) return Integer is (X + 1)\n   with Pre => X < 10;\nend Small;\n' > src/small.ads
+          printf 'project P is\n   for Source_Dirs use ("src");\n   for Object_Dir use "obj";\nend P;\n' > p.gpr
+          for d in new old; do
+            echo "== $d"
+            (root=$(cd ../$d/gnatprove-*/; pwd); export PATH="$root/bin:$root/libexec/spark/bin:$PATH"
+             gnatwhy3.exe --help | head -5; echo "gnatwhy3 --help: exit ${PIPESTATUS[0]}"
+             gnatprove -P p.gpr -f -d --output=oneline > ../$d-out.txt 2>&1; echo "gnatprove: exit $?"; cat ../$d-out.txt
+             line=$(grep -m 1 -- '--entity' ../$d-out.txt | tr -d '\r'); echo "LINE $line"
+             cd obj/gnatprove; ls; find . -name '*.gnat-json'
+             if [ -n "$line" ]; then
+               python - "$line" <<'PY'
+          import subprocess, sys
+          args = sys.argv[1].split()
+          print(args)
+          p = subprocess.run(args, capture_output=True)
+          print("exit", p.returncode, hex(p.returncode & 0xFFFFFFFF)); print(p.stdout.decode(errors="replace")[:3000]); print(p.stderr.decode(errors="replace")[:3000])
+          PY
+             fi)
+          done
