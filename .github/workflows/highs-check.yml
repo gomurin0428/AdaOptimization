@@ -1,5 +1,5 @@
-# A temporary experiment: where does the wrong "Infeasible" of HiGHS for
-# mip/false_infeasible.mps come from, and does a small change repair it?
+# A temporary experiment: what does HiGHS store for mip/false_infeasible.mps,
+# and which random programs does it get wrong?
 name: HiGHS check
 
 on:
@@ -11,30 +11,30 @@ permissions:
 
 jobs:
   solve:
-    name: HiGHS ${{ matrix.name }}
+    name: HiGHS latest of 2026-12-31
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: 1.15.1, ref: v1.15.1, repair: no }
-          - { name: latest of 2026-12-31, ref: de342aaa351f708fc9d3f6b3e15173ecf8ac3944, repair: yes }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Get the sources
         run: |
           mkdir highs build
-          curl -sSfL "https://github.com/ERGO-Code/HiGHS/archive/${{ matrix.ref }}.tar.gz" | tar -xz -C highs --strip-components=1
+          curl -sSfL "https://github.com/ERGO-Code/HiGHS/archive/de342aaa351f708fc9d3f6b3e15173ecf8ac3944.tar.gz" | tar -xz -C highs --strip-components=1
       - name: Build
         run: |
           cmake -S highs -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF > cmake.log 2>&1 || { tail -30 cmake.log; exit 1; }
           cmake --build build --parallel 4 > build.log 2>&1 || { tail -30 build.log; exit 1; }
-      - name: As it is
-        run: bash solve.sh
-      - name: With the repair
-        if: matrix.repair == 'yes'
+      - name: Random programs
         run: |
-          python3 repair.py highs/highs/mip/HighsCliqueTable.cpp
+          LIB=$(dirname "$(find build -name 'libhighs.so*' | head -1)")
+          g++ -O2 -std=c++17 -I highs/highs -I build hunt.cpp -L "$LIB" -lhighs -Wl,-rpath,"$PWD/$LIB" -o hunt
+          for part in 0 1 2 3; do ./hunt $((part * 450000)) 450000 > hunt_$part.txt & done
+          wait
+          grep -h "^ *[0-9]* \(right\|WRONG\)" hunt_?.txt | awk '{n = $1; $1 = ""; seen[$0] += n} END {for (k in seen) printf "%8d%s\n", seen[k], k}' | sort -k2
+          grep -h -A40 "^number" hunt_?.txt | grep -v "^ *[0-9]* \(right\|WRONG\)"
+      - name: With a trace
+        run: |
+          python3 trace.py highs/highs/mip/HighsCliqueTable.cpp
           cmake --build build --parallel 4 > build.log 2>&1 || { tail -30 build.log; exit 1; }
-          bash solve.sh
+          HIGHS=$(find build -name highs -type f -perm -u+x | head -1)
+          "$HIGHS" mip/false_infeasible.mps
