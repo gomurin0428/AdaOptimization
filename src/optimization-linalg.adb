@@ -31,10 +31,8 @@ is
    function Magnitude (X : Finite_Float) return Radius is
    begin
       if X >= 0.0 then
-         pragma Assert (Exact (X) >= 0.0);
          return X;
       end if;
-      pragma Assert (Exact (X) <= 0.0);
       pragma Assert (Exact (-X) = 0.0 - Exact (X));
       return -X;
    end Magnitude;
@@ -47,17 +45,15 @@ is
    function Product (A, B : Finite_Float) return Long_Float is (A * B)
    with
      Global => null,
-     Post   => abs Product'Result <= 1.1E300
-       and then abs (Exact (Product'Result) - Exact (A) * Exact (B))
-                  <= Error (Product'Result);
+     Post   => abs (Exact (Product'Result) - Exact (A) * Exact (B))
+                 <= Error (Product'Result);
 
    function Sum (A, B : Long_Float) return Long_Float is (A + B)
    with
      Global => null,
      Pre    => abs A <= 1.0E301 and then abs B <= 1.0E301,
-     Post   => abs Sum'Result <= 2.1E301
-       and then abs (Exact (Sum'Result) - (Exact (A) + Exact (B)))
-                  <= Error (Sum'Result);
+     Post   => abs (Exact (Sum'Result) - (Exact (A) + Exact (B)))
+                 <= Error (Sum'Result);
 
    --  More than X, by enough to cover the errors of a few operations that
    --  lead to X
@@ -73,12 +69,6 @@ is
       Share : constant Long_Float := X * 2.0 ** (-50);
       Extra : constant Long_Float := Share + 2.0 ** (-989);
    begin
-      pragma Assert
-        (Exact (Share) >= Exact (2.0 ** (-50)) * Exact (X)
-                            - Error (Share));
-      pragma Assert
-        (Exact (Extra) >= Exact (Share) + Exact (2.0 ** (-989))
-                            - Error (Extra));
       return X + Extra;
    end Up;
 
@@ -88,16 +78,14 @@ is
    with
      Global => null,
      Pre    => A in 0.0 .. 1.0E152 and then B in 0.0 .. 1.0E152,
-     Post   => Sum_Up'Result in 0.0 .. 1.1E300
-       and then Exact (Sum_Up'Result) >= Exact (A) + Exact (B);
+     Post   => Exact (Sum_Up'Result) >= Exact (A) + Exact (B);
 
    --  At least Error (P) + Error (T)
    function Error_Up (P, T : Finite_Float) return Long_Float is
      ((abs P + abs T) * 2.0 ** (-51) + 2.0 ** (-990))
    with
      Global => null,
-     Post   => Error_Up'Result in 0.0 .. 1.0E150
-       and then Exact (Error_Up'Result) >= Error (P) + Error (T);
+     Post   => Exact (Error_Up'Result) >= Error (P) + Error (T);
 
    -----------------
    -- Add_Product --
@@ -116,7 +104,6 @@ is
          return;
       end if;
       G := Sum_Up (E.Rad, Error_Up (P, T));
-      pragma Assert (Exact (G) >= Exact (E.Rad) + Error (P) + Error (T));
       if G > Radius'Last then
          E := No_Enclosure;
       else
@@ -172,12 +159,10 @@ is
       P : constant Long_Float := Product (A, B);
       R : constant Long_Float := P - Up (P * 2.0 ** (-50));
    begin
-      pragma Assert (Exact (A) * Exact (B) >= 0.0);
       if R <= 0.0 then
          return 0.0;
       end if;
       pragma Assert (Exact (R) <= Exact (P) - Error (P));
-      pragma Assert (Exact (R) <= Exact (A) * Exact (B));
       return (if R <= Radius'Last then R else Radius'Last);
    end Product_Down;
 

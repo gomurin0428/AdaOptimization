@@ -109,7 +109,8 @@ package body Flow_Tests is
          Net.Supply (B) := Net.Supply (B) - Amount;
       end loop;
       if Chance (5) then
-         Net.Supply (1) := Net.Supply (1) + 1;
+         --  More than the nodes need together, or less
+         Net.Supply (1) := Net.Supply (1) + (if Chance (50) then 1 else -1);
       end if;
       for A in 1 .. Net.Num_Arcs loop
          Net.From (A) := Int (1, Net.Num_Nodes);

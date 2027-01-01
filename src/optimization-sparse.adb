@@ -33,8 +33,6 @@ is
    begin
       for K in First .. S.Col_End (J) loop
          A (S.Row (K), J) := S.Value (K);
-         pragma Assert (Is_In_Column (S, K, J));
-         pragma Assert (Has_Entry (S, S.Row (K), J));
 
          --  The rows of a column increase, so that no entry comes on top of
          --  another one.
@@ -45,10 +43,6 @@ is
          pragma Loop_Invariant
            (for all I in 1 .. S.Num_Rows =>
               (if not Has_Entry (S, I, J) then A (I, J) = 0.0));
-         pragma Loop_Invariant
-           (for all I in 1 .. S.Num_Rows =>
-              (for all C in 1 .. S.Num_Cols =>
-                 (if C /= J then A (I, C) = A'Loop_Entry (I, C))));
       end loop;
    end Unpack_Column;
 
@@ -73,14 +67,6 @@ is
    begin
       for C in 1 .. Last loop
          pragma Assert (Is_Same_Column (S, Before, C));
-         for K in 1 .. S.Num_Entries loop
-            pragma Assert (A (S.Row (K), C) = Before (S.Row (K), C));
-            pragma Loop_Invariant
-              (for all L in 1 .. K =>
-                 (if Is_In_Column (S, L, C)
-                  then A (S.Row (L), C) = S.Value (L)));
-         end loop;
-         pragma Assert (Is_Same_Column (S, A, C));
          pragma Loop_Invariant
            (for all D in 1 .. C => Is_Same_Column (S, A, D));
       end loop;

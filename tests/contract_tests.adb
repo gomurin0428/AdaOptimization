@@ -767,6 +767,35 @@ package body Contract_Tests is
       end;
    end Test_Shapes;
 
+   --  A dense column is that of a sparse matrix only if all of its numbers
+   --  are right, also those without an entry.
+   procedure Test_Columns is
+      S     : constant Sparse_Matrix :=
+        (Num_Rows    => 2,
+         Num_Cols    => 3,
+         Num_Entries => 4,
+         Col_End     => [0, 2, 3, 4],
+         Row         => [1, 2, 1, 2],
+         Value       => [5.0, 6.0, 7.0, 8.0]);
+      Right : constant Matrix (1 .. 2, 1 .. 3) :=
+        [[5.0, 7.0, 0.0], [6.0, 0.0, 8.0]];
+      Wrong : Matrix (1 .. 2, 1 .. 3);
+   begin
+      for J in Right'Range (2) loop
+         for I in Right'Range (1) loop
+            pragma Assert
+              (Sparse.Has_Entry (S, I, J) = (Right (I, J) /= 0.0));
+            Wrong := Right;
+            Wrong (I, J) := 9.0;
+            for C in Right'Range (2) loop
+               pragma Assert (Sparse.Is_Same_Column (S, Right, C));
+               pragma Assert
+                 (Sparse.Is_Same_Column (S, Wrong, C) = (C /= J));
+            end loop;
+         end loop;
+      end loop;
+   end Test_Columns;
+
    --  Which networks for a transportation have room for their arcs
    procedure Test_Transportation_Sizes is
       Half : constant := Max_Dimension / 2;
@@ -934,6 +963,7 @@ package body Contract_Tests is
       Test_Refusals;
       Test_Defaults;
       Test_Shapes;
+      Test_Columns;
       Test_Transportation_Sizes;
       Test_Whole_Numbers;
       Test_Proved;

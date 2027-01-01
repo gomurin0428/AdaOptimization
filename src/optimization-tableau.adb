@@ -219,7 +219,6 @@ is
       V : Variable;
    begin
       for J in 1 .. D.Num_Vars loop
-         pragma Loop_Invariant (Is_Dictionary (D));
          V := D.N_Var (J);
          if Is_Row (D, V) then
             D.Row_Value (V - D.Num_Vars) := D.N_Value (J);
@@ -446,7 +445,6 @@ is
       end loop;
 
       for Pass in 1 .. Passes loop
-         pragma Loop_Invariant (Is_Dictionary (D));
          Set_Column_Prices (Model, D, Phase_One);
          D.Price := [others => 0.0];
          D.Noise := [others => 0.0];
@@ -921,8 +919,7 @@ is
    procedure Copy_Way (D : Dictionary; Ray : in out Vector)
    with
      Global => null,
-     Pre    => Is_Dictionary (D)
-       and then Ray'First = 1 and then Ray'Last = D.Num_Vars;
+     Pre    => Ray'First = 1 and then Ray'Last = D.Num_Vars;
 
    --  Price: by how much the rows outside the basis miss their way if X goes
    --  along Ray. Noise: the sizes of the terms of that.
@@ -965,7 +962,6 @@ is
       Miss, Size, Term : Number;
    begin
       for J in 1 .. D.Num_Vars loop
-         pragma Loop_Invariant (Is_Dictionary (D));
          V := D.N_Var (J);
          Miss := 0.0;
          Size := 0.0;
@@ -989,7 +985,6 @@ is
       Way, Size : Number;
    begin
       for I in 1 .. D.Num_Rows loop
-         pragma Loop_Invariant (Is_Dictionary (D));
          Way := D.B_Way (I);
          Size := 0.0;
          for J in 1 .. D.Num_Vars loop
@@ -1007,7 +1002,6 @@ is
    begin
       Copy_Way (D, Ray);
       for Pass in 1 .. Passes loop
-         pragma Loop_Invariant (Is_Dictionary (D));
          Set_Misses (Model, D, Ray);
          Correct_Basic_Way (D);
          Copy_Way (D, Ray);

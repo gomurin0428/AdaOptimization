@@ -435,6 +435,27 @@ package body MIP_Tests is
          "a single point far away: " & Result.Status'Image);
    end Test_Difficulties;
 
+   --  The terms of the objective are large and cancel out. In a wide range of
+   --  x, their rounding errors are larger than the gap may be: no linear
+   --  program is solved until the search has halved the range often enough.
+   procedure Test_Halves is
+      Model  : Mixed_Problem (2, 1);
+      Work   : MIP.Workspace (2, 1, Max_Nodes => 10);
+      Result : Mixed_Solution (2);
+   begin
+      Model.Is_Integer := [True, False];
+      Model.Linear.Cost := [-6.0E7, 6.0E7];
+      Model.Linear.Lower := [0.0, 1.0];
+      Model.Linear.Upper := [4.0, 1.0];
+      Model.Linear.A := [[600.0, 0.0]];
+      Model.Linear.Row_Max := [600.0];
+      MIP.Solve (Model, Work, Result);
+      Check (Result.Status = Optimal_Verified
+             and then Result.X = [1.0, 1.0] and then Result.Nodes <= 7,
+             "a range that has to be halved: " & Result.Status'Image
+             & Result.Nodes'Image & " nodes");
+   end Test_Halves;
+
    --  The search as it is meant to go
    procedure Test_Search is
       One    : Mixed_Problem (1, 1);
@@ -821,6 +842,19 @@ package body MIP_Tests is
          Check (not Is_All and then Last = 0, "a search without a step");
       end;
 
+      --  No pattern has a piece that is longer than the stock, and no pattern
+      --  is empty.
+      declare
+         Few : Pattern_Table (1 .. 20, 1 .. 2);
+      begin
+         Make_Patterns (100, [10, 101], 0, Few, Last, Is_All);
+         Check (Is_All and then Last = 1
+                and then Few (1, 1) = 10 and then Few (1, 2) = 0,
+                "a piece that is too long");
+         Make_Patterns (100, [102, 101], 0, Few, Last, Is_All);
+         Check (Is_All and then Last = 0, "only pieces that are too long");
+      end;
+
       --  The same patterns, also when the longest pieces come last
       declare
          Total : Dimension;
@@ -847,6 +881,7 @@ package body MIP_Tests is
       Test_Sizes;
       Test_Few_Pivots;
       Test_Difficulties;
+      Test_Halves;
       Test_Search;
       Test_Cutting;
       if Checks_Contracts then

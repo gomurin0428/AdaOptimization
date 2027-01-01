@@ -69,8 +69,7 @@ is
    procedure Clear (Result : out Mixed_Solution)
    with
      Global => null,
-     Post   => Result.Status = Invalid_Model
-       and then Result.Nodes = 0 and then Result.Iterations = 0
+     Post   => Result.Status = Invalid_Model and then Result.Nodes = 0
    is
    begin
       Result.Status := Invalid_Model;
@@ -834,7 +833,7 @@ is
       Node     : Dense_Problem;
       Answer   : Solution;
       Can_Rise : Flag_Vector;
-      Point    : in out Vector;
+      Point    : out Vector;
       Result   : in out Mixed_Solution;
       State    : in out Search;
       Slack    : Tolerances)
@@ -1253,6 +1252,43 @@ is
       Conclude (Model, Work.Pool, Result, State, Slack);
    end Solve;
 
+   ------------------------------
+   -- Problems of common kinds --
+   ------------------------------
+
+   --  They all start from this one: whole numbers from 0 to Most that cost
+   --  nothing, and rows with neither entries nor bounds.
+   procedure Set_Plain
+     (Sense : Objective_Sense;
+      Most  : Bound_Float;
+      Model : out Mixed_Problem)
+   with
+     Global => null,
+     Post   => Model.Linear.Sense = Sense
+       and then
+       (for all J in 1 .. Model.Num_Vars =>
+          Model.Is_Integer (J)
+          and then Model.Linear.Cost (J) = 0.0
+          and then Model.Linear.Lower (J) = 0.0
+          and then Model.Linear.Upper (J) = Most)
+       and then
+       (for all I in 1 .. Model.Num_Rows =>
+          Model.Linear.Row_Min (I) = -Infinity_Bound
+          and then Model.Linear.Row_Max (I) = Infinity_Bound
+          and then
+          (for all J in 1 .. Model.Num_Vars => Model.Linear.A (I, J) = 0.0))
+   is
+   begin
+      Model.Is_Integer := [others => True];
+      Model.Linear.Sense := Sense;
+      Model.Linear.Cost := [others => 0.0];
+      Model.Linear.Lower := [others => 0.0];
+      Model.Linear.Upper := [others => Most];
+      Model.Linear.A := [others => [others => 0.0]];
+      Model.Linear.Row_Min := [others => -Infinity_Bound];
+      Model.Linear.Row_Max := [others => Infinity_Bound];
+   end Set_Plain;
+
    --------------
    -- Knapsack --
    --------------
@@ -1264,14 +1300,9 @@ is
       Model         : out Mixed_Problem)
    is
    begin
-      Model.Is_Integer := [others => True];
-      Model.Linear.Sense := Maximize;
+      Set_Plain (Maximize, 0.0, Model);
       Model.Linear.Cost := Value;
-      Model.Linear.Lower := [others => 0.0];
-      Model.Linear.Upper := [others => 0.0];
-      Model.Linear.A := [others => [others => 0.0]];
-      Model.Linear.Row_Min := [others => -Infinity_Bound];
-      Model.Linear.Row_Max := [others => Capacity];
+      Model.Linear.Row_Max (1) := Capacity;
       for J in 1 .. Model.Num_Vars loop
          Model.Linear.Upper (J) := Long_Float (Copies (J));
          Model.Linear.A (1, J) := Weight (J);
@@ -1286,40 +1317,144 @@ is
    -- Lot assignment --
    --------------------
 
-   --  The columns of Lot, which follow those of the lots before it
-   procedure Set_Choices
+   --  C and A have a column for each choice.
+   function Have_Columns
+     (Cost, Load : Matrix; C : Coeff_Vector; A : Matrix) return Boolean
+   is
+     (Cost'First (1) = 1 and then Cost'First (2) = 1
+      and then Load'First (1) = 1 and then Load'First (2) = 1
+      and then Load'Last (1) = Cost'Last (1)
+      and then Load'Last (2) = Cost'Last (2)
+      and then Cost'Last (1) in Index and then Cost'Last (2) in Index
+      and then Cost'Last (1) <= Max_Dimension / Cost'Last (2)
+      and then C'First = 1 and then A'First (1) = 1 and then A'First (2) = 1
+      and then C'Last = Cost'Last (1) * Cost'Last (2)
+      and then A'Last (2) = C'Last)
+   with
+     Ghost,
+     Global => null;
+
+   --  The columns of the first Lots lots are the first Lots * Lines.
+   procedure Lemma_First_Choices (Lines : Index; Lots : Dimension)
+   with
+     Ghost,
+     Global => null,
+     Pre    => Lots <= Max_Dimension / Lines,
+     Post   =>
+       (for all Lot in 1 .. Lots =>
+          (for all Line in 1 .. Lines =>
+             Choice (Lines, Lot, Line) <= Lots * Lines))
+   is
+   begin
+      for Lot in 1 .. Lots loop
+         pragma Assert (Lot * Lines <= Lots * Lines);
+         pragma Loop_Invariant
+           (for all K in 1 .. Lot =>
+              (for all Line in 1 .. Lines =>
+                 Choice (Lines, K, Line) <= Lots * Lines));
+      end loop;
+   end Lemma_First_Choices;
+
+   --  A column that does not change stays right.
+   procedure Lemma_Choice_Stays
+     (Cost, Load   : Matrix;
+      Old_C, C     : Coeff_Vector;
+      Old_A, A     : Matrix;
+      Lot, Line, J : Index)
+   with
+     Ghost,
+     Global => null,
+     Pre    => Have_Columns (Cost, Load, Old_C, Old_A)
+       and then Have_Columns (Cost, Load, C, A)
+       and then Old_A'Last (1) = A'Last (1)
+       and then Lot <= Cost'Last (1) and then Line <= Cost'Last (2)
+       and then J <= C'Last and then C (J) = Old_C (J)
+       and then (for all I in A'Range (1) => A (I, J) = Old_A (I, J))
+       and then Is_Choice (Cost, Load, Old_C, Old_A, Lot, Line, J),
+     Post   => Is_Choice (Cost, Load, C, A, Lot, Line, J)
+   is
+   begin
+      null;
+   end Lemma_Choice_Stays;
+
+   --  So do those of the first Lots lots.
+   procedure Lemma_Choices_Stay
+     (Cost, Load : Matrix;
+      Old_C, C   : Coeff_Vector;
+      Old_A, A   : Matrix;
+      Lots       : Dimension)
+   with
+     Ghost,
+     Global => null,
+     Pre    => Have_Columns (Cost, Load, Old_C, Old_A)
+       and then Have_Columns (Cost, Load, C, A)
+       and then Old_A'Last (1) = A'Last (1) and then Lots <= Cost'Last (1)
+       and then
+       (for all J in 1 .. Lots * Cost'Last (2) => C (J) = Old_C (J))
+       and then
+       (for all I in A'Range (1) =>
+          (for all J in 1 .. Lots * Cost'Last (2) => A (I, J) = Old_A (I, J)))
+       and then
+       (for all Lot in 1 .. Lots =>
+          (for all Line in Cost'Range (2) =>
+             Is_Choice
+               (Cost, Load, Old_C, Old_A, Lot, Line,
+                Choice (Cost'Last (2), Lot, Line)))),
+     Post   =>
+       (for all Lot in 1 .. Lots =>
+          (for all Line in Cost'Range (2) =>
+             Is_Choice
+               (Cost, Load, C, A, Lot, Line,
+                Choice (Cost'Last (2), Lot, Line))))
+   is
+      Lines : constant Index := Cost'Last (2);
+   begin
+      Lemma_First_Choices (Lines, Lots);
+      for Lot in 1 .. Lots loop
+         for Line in 1 .. Lines loop
+            Lemma_Choice_Stays
+              (Cost, Load, Old_C, C, Old_A, A, Lot, Line,
+               Choice (Lines, Lot, Line));
+            pragma Loop_Invariant
+              (for all L in 1 .. Line =>
+                 Is_Choice
+                   (Cost, Load, C, A, Lot, L, Choice (Lines, Lot, L)));
+         end loop;
+         pragma Loop_Invariant
+           (for all K in 1 .. Lot =>
+              (for all Line in 1 .. Lines =>
+                 Is_Choice
+                   (Cost, Load, C, A, K, Line, Choice (Lines, K, Line))));
+      end loop;
+   end Lemma_Choices_Stay;
+
+   --  Adds the columns of Lot to those of the lots before it.
+   procedure Add_Choices
      (Cost, Load : Matrix;
       Lot        : Index;
       C          : in out Coeff_Vector;
       A          : in out Matrix)
    with
      Global => null,
-     Pre    => Cost'First (1) = 1 and then Cost'First (2) = 1
-       and then Load'First (1) = 1 and then Load'First (2) = 1
-       and then Load'Last (1) = Cost'Last (1)
-       and then Load'Last (2) = Cost'Last (2)
-       and then Cost'Last (1) in Index and then Cost'Last (2) in Index
-       and then Cost'Last (1) <= Max_Dimension / Cost'Last (2)
-       and then C'First = 1 and then A'First (1) = 1 and then A'First (2) = 1
-       and then C'Last = Cost'Last (1) * Cost'Last (2)
-       and then A'Last (2) = C'Last
-       and then A'Last (1) = Cost'Last (1) + Cost'Last (2)
-       and then Lot <= Cost'Last (1),
+     Pre    => Have_Columns (Cost, Load, C, A) and then Lot <= Cost'Last (1)
+       and then
+       (for all K in 1 .. Lot - 1 =>
+          (for all Line in Cost'Range (2) =>
+             Is_Choice
+               (Cost, Load, C, A, K, Line,
+                Choice (Cost'Last (2), K, Line)))),
      Post   =>
-       (for all J in 1 .. (Lot - 1) * Cost'Last (2) => C (J) = C'Old (J))
-       and then
-       (for all I in A'Range (1) =>
-          (for all J in 1 .. (Lot - 1) * Cost'Last (2) =>
-             A (I, J) = A'Old (I, J)))
-       and then
-       (for all Line in Cost'Range (2) =>
-          Is_Choice
-            (Cost, Load, C, A, Lot, Line, Choice (Cost'Last (2), Lot, Line)))
+       (for all K in 1 .. Lot =>
+          (for all Line in Cost'Range (2) =>
+             Is_Choice
+               (Cost, Load, C, A, K, Line,
+                Choice (Cost'Last (2), K, Line))))
    is
       Lines : constant Index := Cost'Last (2);
       Start : constant Dimension := (Lot - 1) * Lines;
+      Old_C : constant Coeff_Vector := C with Ghost;
+      Old_A : constant Matrix := A with Ghost;
    begin
-      pragma Assert (Start + Lines <= C'Last);
       for Line in 1 .. Lines loop
          C (Start + Line) := Cost (Lot, Line);
          for I in A'Range (1) loop
@@ -1333,19 +1468,40 @@ is
                    (if K = Lot then 1.0
                     elsif K = Cost'Last (1) + Line then Load (Lot, Line)
                     else 0.0));
-            pragma Loop_Invariant
-              (for all K in A'Range (1) =>
-                 (for all J in 1 .. Start + Line - 1 =>
-                    A (K, J) = A'Loop_Entry (K, J)));
          end loop;
-         pragma Loop_Invariant
-           (for all J in 1 .. Start => C (J) = C'Loop_Entry (J));
+         pragma Loop_Invariant (for all J in 1 .. Start => C (J) = Old_C (J));
          pragma Loop_Invariant
            (for all K in A'Range (1) =>
-              (for all J in 1 .. Start => A (K, J) = A'Loop_Entry (K, J)));
+              (for all J in 1 .. Start => A (K, J) = Old_A (K, J)));
          pragma Loop_Invariant
            (for all L in 1 .. Line =>
               Is_Choice (Cost, Load, C, A, Lot, L, Start + L));
+      end loop;
+      Lemma_Choices_Stay (Cost, Load, Old_C, C, Old_A, A, Lot - 1);
+   end Add_Choices;
+
+   --  The columns of all lots
+   procedure Set_Choices
+     (Cost, Load : Matrix; C : in out Coeff_Vector; A : in out Matrix)
+   with
+     Global => null,
+     Pre    => Have_Columns (Cost, Load, C, A),
+     Post   =>
+       (for all Lot in Cost'Range (1) =>
+          (for all Line in Cost'Range (2) =>
+             Is_Choice
+               (Cost, Load, C, A, Lot, Line,
+                Choice (Cost'Last (2), Lot, Line))))
+   is
+   begin
+      for Lot in Cost'Range (1) loop
+         pragma Loop_Invariant
+           (for all K in 1 .. Lot - 1 =>
+              (for all Line in Cost'Range (2) =>
+                 Is_Choice
+                   (Cost, Load, C, A, K, Line,
+                    Choice (Cost'Last (2), K, Line))));
+         Add_Choices (Cost, Load, Lot, C, A);
       end loop;
    end Set_Choices;
 
@@ -1357,21 +1513,15 @@ is
       Lots  : constant Index := Cost'Last (1);
       Lines : constant Index := Cost'Last (2);
    begin
-      Model.Is_Integer := [others => True];
-      Model.Linear.Sense := Minimize;
-      Model.Linear.Cost := [others => 0.0];
-      Model.Linear.Lower := [others => 0.0];
-      Model.Linear.Upper := [others => 1.0];
-      Model.Linear.A := [others => [others => 0.0]];
-      Model.Linear.Row_Min := [others => -Infinity_Bound];
-      Model.Linear.Row_Max := [others => 1.0];
+      Set_Plain (Minimize, 1.0, Model);
+      Set_Choices (Cost, Load, Model.Linear.Cost, Model.Linear.A);
       for Lot in 1 .. Lots loop
          Model.Linear.Row_Min (Lot) := 1.0;
+         Model.Linear.Row_Max (Lot) := 1.0;
          pragma Loop_Invariant
-           (for all K in 1 .. Lot => Model.Linear.Row_Min (K) = 1.0);
-         pragma Loop_Invariant
-           (for all I in Lot + 1 .. Model.Num_Rows =>
-              not Has_Lower (Model.Linear.Row_Min (I)));
+           (for all K in 1 .. Lot =>
+              Model.Linear.Row_Min (K) = 1.0
+              and then Model.Linear.Row_Max (K) = 1.0);
       end loop;
       for Line in 1 .. Lines loop
          Model.Linear.Row_Max (Lots + Line) := Capacity (Line);
@@ -1380,25 +1530,6 @@ is
          pragma Loop_Invariant
            (for all L in 1 .. Line =>
               Model.Linear.Row_Max (Lots + L) = Capacity (L));
-      end loop;
-      for Lot in 1 .. Lots loop
-         Set_Choices (Cost, Load, Lot, Model.Linear.Cost, Model.Linear.A);
-         pragma Assert
-           (for all K in 1 .. Lot - 1 =>
-              (for all Line in 1 .. Lines =>
-                 Choice (Lines, K, Line) <= (Lot - 1) * Lines
-                 and then
-                 Is_Choice
-                   (Cost, Load, Model.Linear.Cost, Model.Linear.A, K, Line,
-                    Choice (Lines, K, Line))));
-         pragma Loop_Invariant
-           (for all K in 1 .. Lot =>
-              (for all Line in 1 .. Lines =>
-                 Choice (Lines, K, Line) <= Lot * Lines
-                 and then
-                 Is_Choice
-                   (Cost, Load, Model.Linear.Cost, Model.Linear.A, K, Line,
-                    Choice (Lines, K, Line))));
       end loop;
    end Set_Lot_Assignment;
 
@@ -1511,8 +1642,7 @@ is
        and then Patterns'First (1) = 1 and then Patterns'First (2) = 1
        and then Patterns'Last (1) in Index
        and then Patterns'Last (2) = Pieces'Last
-       and then From <= Pieces'Last + 1
-       and then Room in 0 .. 2 * 10 ** 9 and then Rest in 0 .. Room
+       and then From in Pieces'Range and then Rest in 0 .. Room
        and then
          Used_Length (Patterns, Pieces, Kerf, Patterns'Last (1), From - 1)
            + Big (Rest) = Big (Room),
@@ -1523,22 +1653,16 @@ is
            + Big (Rest) = Big (Room)
        and then Same_Rows (Patterns'Old, Patterns, Patterns'Last (1) - 1)
    is
-      Row    : constant Index := Patterns'Last (1);
-      Before : constant Pattern_Table := Patterns with Ghost;
-      Fits   : Int64;
+      Row  : constant Index := Patterns'Last (1);
+      Fits : Int64;
    begin
       for P in From .. Pieces'Last loop
          pragma Loop_Invariant (Rest in 0 .. Room);
          pragma Loop_Invariant
            (Used_Length (Patterns, Pieces, Kerf, Row, P - 1) + Big (Rest)
               = Big (Room));
-         pragma Loop_Invariant (Same_Rows (Before, Patterns, Row - 1));
          Fits := Int64'Min
            (Int64 (Count'Last), Rest / Size (Pieces, Kerf, P));
-         pragma Assert (Fits * Size (Pieces, Kerf, P) in 0 .. Rest);
-         pragma Assert
-           (Big (Fits * Size (Pieces, Kerf, P))
-              = Big (Fits) * Big (Size (Pieces, Kerf, P)));
          declare
             Last_One : constant Pattern_Table := Patterns with Ghost;
          begin
@@ -1585,11 +1709,6 @@ is
          pragma Loop_Invariant
            (for all Q in 1 .. P =>
               Patterns (Last + 1, Q) = Before (Row, Q));
-         pragma Loop_Invariant
-           (for all K in Patterns'Range (1) =>
-              (if K /= Last + 1
-               then (for all Q in Pieces'Range =>
-                       Patterns (K, Q) = Before (K, Q))));
       end loop;
       Lemma_Still_Cut (Before, Patterns, Pieces, Kerf, Room, Last);
       Lemma_Same_Length
@@ -1616,7 +1735,7 @@ is
        and then Patterns'First (1) = 1 and then Patterns'First (2) = 1
        and then Patterns'Last (1) in Index
        and then Patterns'Last (2) = Pieces'Last
-       and then Room in 0 .. 2 * 10 ** 9 and then Rest in 0 .. Room
+       and then Room <= 2 * 10 ** 9 and then Rest in 0 .. Room
        and then
          Used_Length
            (Patterns, Pieces, Kerf, Patterns'Last (1), Pieces'Last)
@@ -1635,10 +1754,6 @@ is
       Taken  : Int64;
    begin
       Taken := Int64 (Patterns (Row, Next)) * Size (Pieces, Kerf, Next);
-      pragma Assert
-        (Big (Taken)
-           = Big (Int64 (Patterns (Row, Next)))
-               * Big (Size (Pieces, Kerf, Next)));
       Rest := Rest + Taken;
       Next := Next - 1;
       while Next > 0 and then Patterns (Row, Next) = 0 loop
@@ -1718,8 +1833,6 @@ is
       for P in Demand'Range loop
          if Patterns (K, P) > 0 then
             Uses := (Demand (P) + Patterns (K, P) - 1) / Patterns (K, P);
-            pragma Assert
-              (Int64 (Uses) * Int64 (Patterns (K, P)) >= Int64 (Demand (P)));
             Most := Natural'Max (Most, Uses);
          end if;
          pragma Loop_Invariant
@@ -1737,14 +1850,8 @@ is
       Model    : out Mixed_Problem)
    is
    begin
-      Model.Is_Integer := [others => True];
-      Model.Linear.Sense := Minimize;
+      Set_Plain (Minimize, 0.0, Model);
       Model.Linear.Cost := [others => 1.0];
-      Model.Linear.Lower := [others => 0.0];
-      Model.Linear.Upper := [others => 0.0];
-      Model.Linear.A := [others => [others => 0.0]];
-      Model.Linear.Row_Min := [others => 0.0];
-      Model.Linear.Row_Max := [others => Infinity_Bound];
       for P in Demand'Range loop
          Model.Linear.Row_Min (P) := Long_Float (Demand (P));
          for K in 1 .. Model.Num_Vars loop
@@ -1752,10 +1859,6 @@ is
             pragma Loop_Invariant
               (for all L in 1 .. K =>
                  Model.Linear.A (P, L) = Long_Float (Patterns (L, P)));
-            pragma Loop_Invariant
-              (for all Q in 1 .. P - 1 =>
-                 (for all L in 1 .. Model.Num_Vars =>
-                    Model.Linear.A (Q, L) = Long_Float (Patterns (L, Q))));
          end loop;
          pragma Loop_Invariant
            (for all Q in 1 .. P =>

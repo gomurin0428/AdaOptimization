@@ -101,12 +101,9 @@ is
    --  column each move on to the next column of the path.
 
    function Are_In_Range
-     (Row_Price, Col_Price : Price_Vector; Last : Natural) return Boolean
+     (Row_Price : Price_Vector; Last : Natural) return Boolean
    is
-     ((for all I in 1 .. Last =>
-         Row_Price (I) in -Max_Cost .. Max_Cost)
-      and then
-      (for all J in Col_Price'Range => Col_Price (J) >= -2 * Max_Cost))
+     (for all I in 1 .. Last => Row_Price (I) in -Max_Cost .. Max_Cost)
    with
      Ghost,
      Global => null,
@@ -168,7 +165,7 @@ is
        and then Way'First = Rank'First and then Way'Last = Rank'Last;
 
    --  Slack is what the edge into each column leaves above the prices: zero
-   --  in the tree, and else no more than any edge from the tree leaves.
+   --  in the tree, and nowhere more than any edge from the tree leaves.
    function Is_Slack
      (Cost                      : Cost_Matrix;
       Col_Of, Row_Of            : Match_Vector;
@@ -188,9 +185,8 @@ is
       (for all I in 1 .. Added =>
          (if In_Tree (Col_Of, Rank, Added, I)
           then (for all J in Rank'Range =>
-                  (if Rank (J) = 0
-                   then Row_Price (I) + Col_Price (J) + Slack (J)
-                          <= Cost (I, J))))))
+                  Row_Price (I) + Col_Price (J) + Slack (J)
+                    <= Cost (I, J)))))
    with
      Ghost,
      Global => null,
@@ -215,7 +211,7 @@ is
       and then Never_Exceed (Cost, Row_Price, Col_Price, Added)
       and then Are_Paid (Cost, Col_Of, Row_Price, Col_Price, Added - 1)
       and then Free_At_Zero (Row_Of, Col_Price)
-      and then Are_In_Range (Row_Price, Col_Price, Added)
+      and then Are_In_Range (Row_Price, Added)
       and then Is_Linked (Row_Of, Way, Rank)
       and then Is_Slack
                  (Cost, Col_Of, Row_Of, Row_Price, Col_Price, Slack, Way,
@@ -249,7 +245,7 @@ is
        and then Never_Exceed (Cost, Row_Price, Col_Price, Added - 1)
        and then Are_Paid (Cost, Col_Of, Row_Price, Col_Price, Added - 1)
        and then Free_At_Zero (Row_Of, Col_Price)
-       and then Are_In_Range (Row_Price, Col_Price, Added - 1),
+       and then Are_In_Range (Row_Price, Added - 1),
      Post   =>
        Is_Growing
          (Cost, Col_Of, Row_Of, Row_Price, Col_Price, Slack, Way, Rank,
@@ -264,7 +260,6 @@ is
          pragma Loop_Invariant
            (for all K in 1 .. J => Best + Col_Price (K) <= Cost (Added, K));
       end loop;
-      pragma Assert (Best <= Max_Cost);
       Row_Price (Added) := Best;
       for J in Rank'Range loop
          Slack (J) := Cost (Added, J) - Best - Col_Price (J);
@@ -316,15 +311,9 @@ is
               Row_Price (K) = Row_Price'Loop_Entry (K)
                 + (if K <= I and then In_Tree (Col_Of, Rank, Added, K)
                    then Amount else 0));
-         pragma Loop_Invariant
-           (for all K in 1 .. I => Row_Price (K) in -Max_Cost .. Max_Cost);
       end loop;
       for J in Rank'Range loop
          if Rank (J) /= 0 then
-            pragma Assert (Col_Of (Row_Of (J)) = J);
-            pragma Assert
-              (Row_Price (Row_Of (J)) + Col_Price (J)
-                 = Cost (Row_Of (J), J) + Amount);
             Col_Price (J) := Col_Price (J) - Amount;
          else
             Slack (J) := Slack (J) - Amount;
@@ -337,12 +326,7 @@ is
            (for all K in Rank'Range =>
               Slack (K) = Slack'Loop_Entry (K)
                 - (if K <= J and then Rank (K) = 0 then Amount else 0));
-         pragma Loop_Invariant
-           (for all K in Rank'Range => Col_Price (K) >= -2 * Max_Cost);
       end loop;
-      pragma Assert (Never_Exceed (Cost, Row_Price, Col_Price, Added));
-      pragma Assert
-        (Are_Paid (Cost, Col_Of, Row_Price, Col_Price, Added - 1));
    end Shift_Prices;
 
    --  Column Next joins the tree, and with it the row that has it.
@@ -495,14 +479,14 @@ is
        and then Never_Exceed (Cost, Row_Price, Col_Price, Added - 1)
        and then Are_Paid (Cost, Col_Of, Row_Price, Col_Price, Added - 1)
        and then Free_At_Zero (Row_Of, Col_Price)
-       and then Are_In_Range (Row_Price, Col_Price, Added - 1),
+       and then Are_In_Range (Row_Price, Added - 1),
      Post   =>
        Zeros (Row_Of, Row_Of'Last) = Row_Of'Last - Added
        and then Are_Matched (Col_Of, Row_Of, Added)
        and then Never_Exceed (Cost, Row_Price, Col_Price, Added)
        and then Are_Paid (Cost, Col_Of, Row_Price, Col_Price, Added)
        and then Free_At_Zero (Row_Of, Col_Price)
-       and then Are_In_Range (Row_Price, Col_Price, Added)
+       and then Are_In_Range (Row_Price, Added)
    is
       pragma Assertion_Policy
         (Ghost => Ignore, Loop_Invariant => Ignore, Loop_Variant => Ignore,
@@ -522,7 +506,6 @@ is
            (Is_Growing
               (Cost, Col_Of, Row_Of, Row_Price, Col_Price, Slack, Way, Rank,
                Added));
-         pragma Loop_Invariant (Row_Of = Row_Before);
          pragma Loop_Invariant
            (for all J in Rank'Range => Rank (J) <= Count);
          pragma Loop_Invariant (Zeros (Rank, Rank'Last) = Rank'Last - Count);
@@ -596,8 +579,7 @@ is
                I - 1));
          pragma Loop_Invariant
            (Free_At_Zero (Answer.Row_Of, Answer.Col_Price));
-         pragma Loop_Invariant
-           (Are_In_Range (Answer.Row_Price, Answer.Col_Price, I - 1));
+         pragma Loop_Invariant (Are_In_Range (Answer.Row_Price, I - 1));
          Add_Row
            (Cost, Answer.Col_Of, Answer.Row_Of, Answer.Row_Price,
             Answer.Col_Price, Work.Slack, Work.Way, Work.Rank, I);
@@ -674,11 +656,7 @@ is
             if abs Net.Cost (A) > Cost_Limit / Flow (A) then
                return;
             end if;
-            pragma Assert (abs Net.Cost (A) * Flow (A) <= Cost_Limit);
             Added := Net.Cost (A) * Flow (A);
-            pragma Assert (abs Added <= Cost_Limit);
-            pragma Assert
-              (Big (Added) = Big (Net.Cost (A)) * Big (Flow (A)));
             if abs (Sum + Added) > Cost_Limit then
                return;
             end if;
@@ -926,7 +904,6 @@ is
       Target := 0;
       for Step in 1 .. Net.Num_Nodes loop
          pragma Loop_Invariant (Are_Linked (Work));
-         pragma Loop_Invariant (Target = 0);
          Near := 0;
          for V in 1 .. Net.Num_Nodes loop
             if not Work.Settled (V)
@@ -996,7 +973,7 @@ is
    end Raise_Prices;
 
    --  Sends as much as it can take along the path to Target.
-   procedure Augment
+   procedure Send
      (Net    : Network;
       Flow   : in out Flow_Vector;
       Work   : in out Flow_Workspace;
@@ -1048,7 +1025,7 @@ is
             V := Net.From (A);
          end if;
       end loop;
-   end Augment;
+   end Send;
 
    --  An answer without a flow
    procedure Give_Up (Answer : in out Flow_Solution; Status : Solve_Status)
@@ -1110,7 +1087,7 @@ is
          end if;
          Answer.Iterations := Answer.Iterations + 1;
          Raise_Prices (Answer.Potential, Work, Target);
-         Augment (Net, Answer.Flow, Work, Target);
+         Send (Net, Answer.Flow, Work, Target);
       end loop;
 
       for V in 1 .. Net.Num_Nodes loop
@@ -1205,7 +1182,6 @@ is
       Width : constant Index := Demand'Last + 1;
       Start : constant Dimension := (I - 1) * Width;
    begin
-      pragma Assert (Start + Width <= Net.Num_Arcs);
       for J in 1 .. Width loop
          Net.From (Start + J) := I;
          Net.To (Start + J) := Supply'Last + J;

@@ -955,8 +955,7 @@ is
    with
      Global => null,
      Pre    => Same_Size (Model, Work) and then Is_Dictionary (Work.Core)
-       and then Same_Shape (Model.Linear, Result)
-       and then Result.Iterations = 0,
+       and then Same_Shape (Model.Linear, Result),
      Post   => Result.Iterations <= Max_Iterations
        and then Is_Proved (Model, Result, Slack)
    is
