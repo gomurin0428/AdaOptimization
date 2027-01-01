@@ -119,7 +119,10 @@ is
 
    --  Scales, and the basis of the slacks with every X at its lower bound
    procedure Start (Model : Dense_Problem; S : in out State)
-   with Global => null, Pre => Same_Size (Model, S);
+   with
+     Global => null,
+     Pre    => Same_Size (Model, S),
+     Post   => Is_Stopped (S) = Is_Stopped (S)'Old;
 
    --  Run stopped before the end, and the next one goes on from there. Forget
    --  makes that one begin anew.
@@ -137,7 +140,8 @@ is
      Post   => Is_Stopped (S) = Is_Stopped (S)'Old;
 
    --  Optimizes from the basis in S, or goes on where the last Run stopped.
-   --  Use_Dual: with the dual method first, if the prices allow it
+   --  Use_Dual: with the dual method first, if the prices allow it. First
+   --  becomes the first feasible point on the way.
    procedure Run
      (Model          : Dense_Problem;
       S              : in out State;
@@ -145,11 +149,13 @@ is
       Gap            : Tolerance_Value;
       Use_Dual       : Boolean;
       Max_Iterations : Natural;
+      First          : in out Vector;
       Count          : in out Natural;
       Ending         : out Outcome)
    with
      Global => null,
-     Pre    => Same_Size (Model, S) and then Count <= Max_Iterations,
+     Pre    => Same_Size (Model, S) and then Count <= Max_Iterations
+       and then First'First = 1 and then First'Last = S.Num_Vars,
      Post   => Count <= Max_Iterations
        and then Is_Stopped (S) = (Ending = Stopped);
 

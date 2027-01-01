@@ -1318,6 +1318,7 @@ is
                Chances => Work.Num_Vars + Work.Num_Rows,
                others  => <>);
             Work.Core.Shift := [others => 0.0];
+            Show_Point (Model.Linear, Work.Core, Work.First);
             Load (Model, Work, P.Noise);
          end if;
       end if;
@@ -1359,10 +1360,23 @@ is
       end if;
    end Show_Progress;
 
+   --  The basis of the rows
+   procedure Start (Model : Quadratic_Problem; D : in out Dictionary)
+   with
+     Global => null,
+     Pre    => Same_Size (Model.Linear, D),
+     Post   => Is_Dictionary (D)
+   is
+   begin
+      Set_Scales (Model, D);
+      Tableau.Start (Model.Linear, D);
+   end Start;
+
    --  Optimizes from the dictionary in Work and checks the answer. If that
    --  fails, or if rounding misled the method, the dictionary is computed
    --  again and the method goes on from there with another tolerance. If the
-   --  last call stopped, the first pass is what was left of its last one.
+   --  last call stopped, the first pass is what was left of its last one. For
+   --  a way without an end, see Optimize in Optimization.LP.
    procedure Optimize
      (Model          : Quadratic_Problem;
       Work           : in out Workspace;
@@ -1425,6 +1439,12 @@ is
                then
                   return;
                end if;
+               Result.X := Work.First;
+               if Certificates.Verify_Unbounded
+                    (Model, Result.X, Result.Ray, Tolerance)
+               then
+                  return;
+               end if;
 
             when Stopped =>
                Show_Progress (Model, Work, Result, Tolerance);
@@ -1433,22 +1453,17 @@ is
             when Failed =>
                null;
          end case;
-         Refactor (Model.Linear, Work.Core);
+         if Ending = Unbounded
+           and then not Certificates.Verify_Feasible
+                          (Model.Linear, Work.First, Tolerance.Primal)
+         then
+            Start (Model, Work.Core);
+         else
+            Refactor (Model.Linear, Work.Core);
+         end if;
       end loop;
       Clear (Result, Numerical_Difficulties, Count);
    end Optimize;
-
-   --  The basis of the rows
-   procedure Start (Model : Quadratic_Problem; D : in out Dictionary)
-   with
-     Global => null,
-     Pre    => Same_Size (Model.Linear, D),
-     Post   => Is_Dictionary (D)
-   is
-   begin
-      Set_Scales (Model, D);
-      Tableau.Start (Model.Linear, D);
-   end Start;
 
    --  From the dictionary in Work, or from that of the rows
    procedure Begin_Anew

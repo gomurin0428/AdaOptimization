@@ -145,10 +145,11 @@ private
    type Workspace
      (Num_Vars : Types.Index; Num_Rows : Types.Dimension) is
    record
-      Core : Simplex.State (Num_Vars, Num_Rows);
+      Core  : Simplex.State (Num_Vars, Num_Rows);
 
-      --  The pass that the last call stopped in
-      Pass : Positive range 1 .. Passes := 1;
+      --  The pass that the last call stopped in, and its first feasible point
+      Pass  : Positive range 1 .. Passes := 1;
+      First : Types.Vector (1 .. Num_Vars) := [others => 0.0];
    end record;
 
    function Is_Stopped (Work : Workspace) return Boolean is

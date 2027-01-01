@@ -170,7 +170,10 @@ is
    end Largest_Cost;
 
    procedure Set_Scales (Model : Dense_Problem; S : in out State)
-   with Global => null, Pre => Same_Size (Model, S)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, S),
+     Post   => Is_Stopped (S) = Is_Stopped (S)'Old
    is
       Largest : Number;
    begin
@@ -1227,10 +1230,12 @@ is
       P         : in out Progress;
       Tolerance : Small_Number;
       Gap       : Tolerance_Value;
+      First     : in out Vector;
       Next      : out Action)
    with
      Global => null,
-     Pre    => Same_Size (Model, S),
+     Pre    => Same_Size (Model, S)
+       and then First'First = 1 and then First'Last = S.Num_Vars,
      Post   => P.Q <= Num_All (S) and then P.Stage = P.Stage'Old
        and then (Next = Move) = (P.Q > 0 and then Next /= Give_Up)
        and then P.Is_Fresh = P.Is_Fresh'Old
@@ -1254,6 +1259,9 @@ is
             return;
          end if;
          P.Returns := P.Returns - 1;
+      end if;
+      if P.Was_One and then not Phase_One then
+         Show_Point (Model, S, First);
       end if;
       if P.Is_Priced and then Phase_One = P.Was_One then
          Add_Costs (Model, S);
@@ -1368,12 +1376,14 @@ is
       Tolerance      : Small_Number;
       Gap            : Tolerance_Value;
       Max_Iterations : Natural;
+      First          : in out Vector;
       Count          : in out Natural;
       Ending         : out Outcome)
    with
      Global => null,
      Pre    => Same_Size (Model, S) and then Count <= Max_Iterations
-       and then P.Q <= Num_All (S),
+       and then P.Q <= Num_All (S)
+       and then First'First = 1 and then First'Last = S.Num_Vars,
      Post   => Count <= Max_Iterations and then P.Stage = P.Stage'Old
    is
       Next       : Action;
@@ -1389,7 +1399,7 @@ is
 
          Next := Move;
          if P.Q = 0 then
-            Look_Around (Model, S, P, Tolerance, Gap, Next);
+            Look_Around (Model, S, P, Tolerance, Gap, First, Next);
          end if;
          case Next is
             when Give_Up =>
@@ -1435,6 +1445,7 @@ is
       Gap            : Tolerance_Value;
       Use_Dual       : Boolean;
       Max_Iterations : Natural;
+      First          : in out Vector;
       Count          : in out Natural;
       Ending         : out Outcome)
    is
@@ -1481,7 +1492,8 @@ is
                P.Q := 0;
             end if;
             Run_Primal
-              (Model, S, P, Tolerance, Gap, Max_Iterations, Count, Ending);
+              (Model, S, P, Tolerance, Gap, Max_Iterations, First, Count,
+               Ending);
          end if;
       end if;
       if Ending /= Stopped then
