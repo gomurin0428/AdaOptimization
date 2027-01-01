@@ -1,5 +1,4 @@
-# A temporary experiment: what does HiGHS store for the two examples, and do
-# its own tests pass with the suggested repair?
+# A temporary experiment: which versions of HiGHS get the two examples wrong?
 name: HiGHS check
 
 on:
@@ -11,39 +10,26 @@ permissions:
 
 jobs:
   solve:
-    name: ${{ matrix.name }}
+    name: HiGHS ${{ matrix.ref }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: Trace, script: trace.py, tests: 'OFF' }
-          - { name: Tests as it is, script: '', tests: 'ON' }
-          - { name: Tests with the repair, script: repair.py, tests: 'ON' }
+        ref: [v1.15.1, v1.16.0, v1.16.1]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Get the sources
-        run: |
-          mkdir highs build
-          curl -sSfL "https://github.com/ERGO-Code/HiGHS/archive/de342aaa351f708fc9d3f6b3e15173ecf8ac3944.tar.gz" | tar -xz -C highs --strip-components=1
-          [ -z "${{ matrix.script }}" ] || python3 ${{ matrix.script }} highs/highs/mip/HighsCliqueTable.cpp
       - name: Build
         run: |
-          cmake -S highs -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=${{ matrix.tests }} -DALL_TESTS=${{ matrix.tests }} > cmake.log 2>&1 || { tail -30 cmake.log; exit 1; }
+          mkdir highs build
+          curl -sSfL "https://github.com/ERGO-Code/HiGHS/archive/${{ matrix.ref }}.tar.gz" | tar -xz -C highs --strip-components=1
+          cmake -S highs -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF > cmake.log 2>&1 || { tail -30 cmake.log; exit 1; }
           cmake --build build --parallel 4 > build.log 2>&1 || { tail -30 build.log; exit 1; }
       - name: The examples
         run: |
           HIGHS=$(find build -name highs -type f -perm -u+x | head -1)
+          "$HIGHS" --version
           for model in mip/false_infeasible_01.lp mip/false_infeasible.mps; do
             echo "== $model"
-            "$HIGHS" $model | grep -E 'TRACE|Presolve|Status|Primal bound'
-            "$HIGHS" --presolve off $model | grep -E 'Status|Primal bound'
+            "$HIGHS" $model | grep -E 'Presolve|Status|Primal bound'
           done
-      - name: HiGHS's tests
-        if: matrix.tests == 'ON'
-        run: |
-          find build -name unit_tests -type f
-          ctest --test-dir build --parallel 4 --timeout 3000 > ctest.log 2>&1 || true
-          grep -v Passed ctest.log | grep -v '^ *Start' | tail -60
-          grep -c Passed ctest.log
