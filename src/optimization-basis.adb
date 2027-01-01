@@ -677,7 +677,7 @@ is
    end Solve_Entering;
 
    procedure Solve_Row
-     (F : in out Factors; R : Index; Y : in out Number_Vector)
+     (F : in out Factors; R : Index; Y : out Number_Vector)
    is
       K    : Index;
       Size : Dimension := 0;

@@ -8,10 +8,9 @@ with Optimization.Types;
 --  some costs shifted if the prices do not have the right signs for it, and
 --  then the primal method for what is left.
 --
---  Nothing here is proved to find an optimum; the answers are for
---  Optimization.Certificates to check. Unlike the rest of the library, this
---  unit is not proved to be free of run-time errors yet: GNAT checks its
---  indices and ranges at run time.
+--  Nothing here is proved to find an optimum. What is proved is that every
+--  step ends, stays within its arrays and overflows nothing, whatever the
+--  state has in it; the answers are for Optimization.Certificates to check.
 private package Optimization.Simplex
   with SPARK_Mode, Always_Terminates
 is
