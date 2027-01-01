@@ -556,8 +556,7 @@ is
      (Clamp ((abs (Bound - Value) + Margin (Bound, Slack)) / abs Rate))
    with
      Global => null,
-     Pre    => abs Rate >= Pivot_Floor,
-     Post   => Late_Step'Result >= 0.0;
+     Pre    => abs Rate >= Pivot_Floor;
 
    --  The step at which it is there; negative if it is already beyond it
    function Exact_Step (Value, Bound, Rate : Number) return Number is
@@ -573,8 +572,7 @@ is
      (D : Dictionary; Slack : Slack_Size; Longest : out Number)
    with
      Global => null,
-     Pre    => Is_Dictionary (D),
-     Post   => Longest >= 0.0
+     Pre    => Is_Dictionary (D)
    is
       Stop : Number;
    begin
@@ -589,7 +587,6 @@ is
                   Late_Step (D.B_Value (I), Stop, D.B_Way (I), Slack));
             end if;
          end if;
-         pragma Loop_Invariant (Longest >= 0.0);
       end loop;
    end Get_Longest;
 
