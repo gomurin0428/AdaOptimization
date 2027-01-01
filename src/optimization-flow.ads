@@ -57,8 +57,9 @@ is
    --    Optimal_Verified: Flow is a flow, and Potential proves it the cheapest
    --    Infeasible_Verified: Cut shows that there is no flow
    --    Iteration_Limit: more than Max_Augmentations would be needed
-   --    Invalid_Model: not Is_Valid (Net), or the costs of the arcs, added up
-   --      one after the other, get beyond 4 * 10 ** 18 in size
+   --    Invalid_Model: not Is_Valid (Net), or the cost of the flow, added up
+   --      arc by arc, gets beyond 4 * 10 ** 18 in size. A larger unit for the
+   --      costs helps then.
    --    Numerical_Difficulties: the exact check of the answer failed. No
    --      network is known that leads to this, but only the check is proved,
    --      not that the search always passes it.
@@ -66,7 +67,7 @@ is
      (Net               : Network;
       Work              : out Flow_Workspace;
       Answer            : out Flow_Solution;
-      Max_Augmentations : Natural := Natural'Last)
+      Max_Augmentations : Natural := 1_000_000)
    with
      Global => null,
      Pre    => Work.Num_Nodes = Net.Num_Nodes

@@ -12,7 +12,8 @@ DIFF_SEED ?= 1
 MUTATION_BASE ?= origin/main
 # A directory for GNATprove's proof cache (--memcached-server=file:...):
 # results of unchanged proof goals are taken from it instead of the provers.
-# Empty means no cache.
+# Empty means no cache. Not on Windows: GNATprove 16.1 and 16.2 lose the answers
+# of CVC5 and Z3 there (https://github.com/AdaCore/spark2014/issues/93).
 PROOF_CACHE ?=
 # The provers' limits for a goal. With the one in steps, a goal stops at the
 # same point under any load; the one in seconds is for the goals that need

@@ -30,7 +30,7 @@ is
    Internal_Error      : constant Result_Code := 5;
 
    type C_Tolerances is record
-      Primal, Dual, Gap : Long_Float;
+      Primal, Rounding, Gap : Long_Float;
    end record
    with Convention => C;
 

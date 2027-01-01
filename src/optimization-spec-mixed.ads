@@ -6,8 +6,7 @@ with Ada.Numerics.Big_Numbers.Big_Integers;
 --
 --  "For all points" is something to prove, not to try out: a program that
 --  ran it would not end. So only contracts that the source itself marks as
---  ignored use this package, and no build runs it, not even the one for the
---  tests.
+--  ignored use this package, in the build for the tests, too.
 package Optimization.Spec.Mixed
   with Ghost, SPARK_Mode, Always_Terminates
 is

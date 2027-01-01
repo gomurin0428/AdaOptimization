@@ -453,7 +453,7 @@ is
    procedure Set_Slopes
      (Model : Quadratic_Problem;
       Work  : in out Workspace;
-      Noise : out Slack_Size)
+      Noise : out Small_Number)
    with
      Global => null,
      Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
@@ -486,10 +486,11 @@ is
    end Set_Slopes;
 
    --  No free variable can lower the objective by itself.
-   function Is_Settled (Work : Workspace; Slack : Slack_Size) return Boolean
+   function Is_Settled
+     (Work : Workspace; Tolerance : Small_Number) return Boolean
    is
      (for all K in 1 .. Work.Num_Free =>
-        abs Work.Core.Price (Work.Free (K)) <= Slack)
+        abs Work.Core.Price (Work.Free (K)) <= Tolerance)
    with
      Global => null,
      Pre    => Is_Workspace (Work);
@@ -500,10 +501,10 @@ is
    --  none, and Reach is for Set_Reach to find. On such a way, a rounding
    --  error could be what curves the objective up in the end. Uses Part.
    procedure Set_Direction
-     (Work    : in out Workspace;
-      Slack   : Slack_Size;
-      Is_Flat : out Boolean;
-      Reach   : out Number)
+     (Work      : in out Workspace;
+      Tolerance : Small_Number;
+      Is_Flat   : out Boolean;
+      Reach     : out Number)
    with
      Global => null,
      Pre    => Is_Workspace (Work)
@@ -511,7 +512,7 @@ is
      Post   => Is_Workspace (Work)
    is
       Flat : Dimension := 0;
-      Size : Number := Slack;
+      Size : Number := Tolerance;
       Sum  : Number;
    begin
       --  Part = -Price / L'. For a variable without curvature this leaves the
@@ -721,7 +722,7 @@ is
    procedure Load
      (Model : Quadratic_Problem;
       Work  : in out Workspace;
-      Noise : out Slack_Size)
+      Noise : out Small_Number)
    with
      Global => null,
      Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
@@ -736,10 +737,10 @@ is
    --  Computes the values and the slopes anew, and takes back what rounding
    --  errors have left of the slopes of the free variables.
    procedure Polish
-     (Model : Quadratic_Problem;
-      Work  : in out Workspace;
-      Slack : Slack_Size;
-      Noise : out Slack_Size)
+     (Model     : Quadratic_Problem;
+      Work      : in out Workspace;
+      Tolerance : Small_Number;
+      Noise     : out Small_Number)
    with
      Global => null,
      Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
@@ -757,7 +758,7 @@ is
         (Work, Long_Float'Max (Work.Least_Slope, Noise), Is_Flat, Reach);
       Set_Basic_Way (Work.Core);
       Choose_Stop
-        (Work.Core, False, Slack, Unused_R, Unused_K, Unused_Stop, Step);
+        (Work.Core, False, Tolerance, Unused_R, Unused_K, Unused_Stop, Step);
       if not Is_Flat and then Reach <= Step then
          Take_Step (Work, Reach);
          Set_Slopes (Model, Work, Noise);
@@ -767,10 +768,10 @@ is
    --  Frees the column outside the basis that improves the objective most;
    --  Is_Done if there is none.
    procedure Free_Best_Column
-     (Work    : in out Workspace;
-      Bland   : Boolean;
-      Slack   : Slack_Size;
-      Is_Done : out Boolean)
+     (Work      : in out Workspace;
+      Bland     : Boolean;
+      Tolerance : Small_Number;
+      Is_Done   : out Boolean)
    with
      Global => null,
      Pre    => Is_Workspace (Work),
@@ -782,7 +783,7 @@ is
       for I in 1 .. Work.Num_Free loop
          Work.Core.Price (Work.Free (I)) := 0.0;
       end loop;
-      Choose_Column (Work.Core, Bland, Slack, Q, Unused_Rises);
+      Choose_Column (Work.Core, Bland, Tolerance, Q, Unused_Rises);
       Is_Done := Q = 0;
       if not Is_Done then
          Join (Work, Q);
@@ -797,7 +798,7 @@ is
       Work     : in out Workspace;
       R, K     : Dimension;
       Stop     : Number;
-      Noise    : in out Slack_Size;
+      Noise    : in out Small_Number;
       Is_Stuck : out Boolean)
    with
      Global => null,
@@ -839,7 +840,7 @@ is
    procedure Run
      (Model          : Quadratic_Problem;
       Work           : in out Workspace;
-      Slack          : Slack_Size;
+      Tolerance      : Small_Number;
       Max_Iterations : Natural;
       Count          : in out Natural;
       Ending         : out Outcome)
@@ -853,8 +854,8 @@ is
       --  the free variables is a rounding error.
       Enough : constant := 3;
 
-      Noise      : Slack_Size;
-      Here       : Slack_Size;
+      Noise      : Small_Number;
+      Here       : Small_Number;
       Full_Steps : Natural range 0 .. Enough := 0;
       Idle       : Natural := 0;
       Is_Fresh   : Boolean := True;
@@ -868,7 +869,7 @@ is
    begin
       Work.Core.Cost := [others => 0.0];
       Tableau.Run
-        (Model.Linear, Work.Core, Slack, Max_Iterations, Count, Ending);
+        (Model.Linear, Work.Core, Tolerance, Max_Iterations, Count, Ending);
       if Ending /= Optimal then
          return;
       end if;
@@ -890,8 +891,8 @@ is
             Ending := Optimal;
             return;
          elsif Is_Done then
-            Polish (Model, Work, Slack, Noise);
-            Set_Phase (Work.Core, Slack, Is_Outside);
+            Polish (Model, Work, Tolerance, Noise);
+            Set_Phase (Work.Core, Tolerance, Is_Outside);
             if Is_Outside then
                Ending := Failed;
                return;
@@ -910,7 +911,7 @@ is
                Set_Reach (Model, Work, Reach);
             end if;
             Choose_Stop
-              (Work.Core, Idle > Patience, Slack, R, K, Stop, Step);
+              (Work.Core, Idle > Patience, Tolerance, R, K, Stop, Step);
             Count := Count + 1;
             Is_Fresh := False;
             if Reach < Limit and then Reach <= Step then
@@ -945,14 +946,14 @@ is
       Work           : in out Workspace;
       Result         : in out Solve_Result;
       Max_Iterations : Natural;
-      Slack          : Tolerances)
+      Tolerance      : Tolerances)
    with
      Global => null,
      Pre    => Same_Size (Model, Work) and then Is_Dictionary (Work.Core)
        and then Same_Shape (Model.Linear, Result)
        and then Result.Iterations = 0,
      Post   => Result.Iterations <= Max_Iterations
-       and then Is_Proved (Model, Result, Slack)
+       and then Is_Proved (Model, Result, Tolerance)
    is
       Is_Bent : Boolean;
       Ending  : Outcome;
@@ -977,9 +978,9 @@ is
                when 1 => 1.0E-14, when 2 => 0.0, when 3 => 1.0E-12,
                when others => 1.0E-14);
          Work.Least_Slope :=
-           (if Tightness = 1 then Pass_Slack (1, Slack) else 0.0);
+           (if Tightness = 1 then Pass_Tolerance (1, Tolerance) else 0.0);
          Run
-           (Model, Work, Pass_Slack (Tightness, Slack), Max_Iterations,
+           (Model, Work, Pass_Tolerance (Tightness, Tolerance), Max_Iterations,
             Count, Ending);
          Keep_Values (Work.Core);
          Clear (Result, Numerical_Difficulties, Count);
@@ -989,7 +990,7 @@ is
                Set_Row_Prices (Model.Linear, Work.Core, Phase_One => False);
                Get_Multipliers
                  (Work.Core, 1.0 / Work.Core.Cost_Scale, Result.Row_Dual);
-               Certificates.Certify (Model, Result, Slack);
+               Certificates.Certify (Model, Result, Tolerance);
                if Result.Status = Optimal_Verified then
                   return;
                end if;
@@ -998,7 +999,7 @@ is
                Get_Multipliers (Work.Core, 1.0, Result.Farkas);
                Result.Status := Infeasible_Verified;
                if Certificates.Verify_Infeasible
-                    (Model.Linear, Result, Slack)
+                    (Model.Linear, Result, Tolerance)
                then
                   return;
                end if;
@@ -1008,7 +1009,7 @@ is
                Get_Point (Model.Linear, Work.Core, Result.X);
                Result.Status := Unbounded_Verified;
                if Certificates.Verify_Unbounded
-                    (Model, Result.X, Result.Ray, Slack)
+                    (Model, Result.X, Result.Ray, Tolerance)
                then
                   return;
                end if;
@@ -1042,13 +1043,13 @@ is
       Work           : in out Workspace;
       Result         : out Solve_Result;
       Max_Iterations : Natural := 10_000;
-      Slack          : Types.Tolerances := Types.Default_Tolerances)
+      Tolerance      : Types.Tolerances := Types.Default_Tolerances)
    is
    begin
       Clear (Result, Invalid_Model, 0);
       if Is_Valid (Model) then
          Start (Model, Work);
-         Continue (Model, Work, Result, Max_Iterations, Slack);
+         Continue (Model, Work, Result, Max_Iterations, Tolerance);
       end if;
    end Solve;
 
@@ -1057,7 +1058,7 @@ is
       Work           : in out Workspace;
       Result         : out Solve_Result;
       Max_Iterations : Natural := 10_000;
-      Slack          : Types.Tolerances := Types.Default_Tolerances)
+      Tolerance      : Types.Tolerances := Types.Default_Tolerances)
    is
    begin
       Clear (Result, Invalid_Model, 0);
@@ -1065,7 +1066,7 @@ is
          if not Work.Core.Is_Loaded or else not Is_Dictionary (Work.Core) then
             Start (Model, Work);
          end if;
-         Continue (Model, Work, Result, Max_Iterations, Slack);
+         Continue (Model, Work, Result, Max_Iterations, Tolerance);
       end if;
    end Solve_Again;
 

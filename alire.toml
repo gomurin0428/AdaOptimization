@@ -23,8 +23,9 @@ and theorems about what these certificates mean: that no feasible point is
 better by more than the tolerance, or that there is none.
 
 The C API (src/c_api/ada_optimization.h) comes as a shared library that needs
-no Ada runtime beside it. The library uses only the GNAT runtime. Its tests
-compare thousands of random problems with HiGHS.
+no Ada runtime beside it. The library uses only the GNAT runtime, which must
+have Ada.Numerics.Big_Numbers for the contracts. Its tests compare thousands
+of random problems with HiGHS.
 
 It is meant for small and medium dense problems, up to some hundreds of
 variables. It is not a replacement for a large-scale solver such as HiGHS.
@@ -38,7 +39,12 @@ tags = ["optimization", "solver", "simplex", "lp", "milp", "qp", "network-flow",
 project-files = ["optimization.gpr"]
 
 [[depends-on]]
-gnat = ">=14"
+gnat = ">=14.2"
+
+# What a project that uses the library can set, see optimization.gpr
+[gpr-externals]
+ADAOPT_CONTRACT_CHECKS = ["proved", "all"]
+LIBRARY_TYPE = ["static", "static-pic", "relocatable"]
 
 [configuration]
 disabled = true

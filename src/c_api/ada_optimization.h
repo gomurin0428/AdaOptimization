@@ -16,7 +16,8 @@
  * array of the length given here, which is aligned for its type, does not
  * overlap the workspace, and is not changed by anyone else during a call.
  *
- * Loading the library starts no thread and changes nothing about signals.
+ * Loading the library starts no thread and changes nothing about signals. On
+ * Windows, it makes a copy of the command line, which unloading does not free.
  *
  * Matrices are dense and stored by rows. Indexes start at 0.
  *
@@ -28,6 +29,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* ADAOPT_STATIC is for the tests of the library, which are linked with its
+ * object files. */
 #if defined(_WIN32) && !defined(ADAOPT_STATIC)
 #  define ADAOPT_API __declspec(dllimport)
 #else
@@ -49,7 +52,9 @@ typedef enum adaopt_result {
     /* A NaN, a number out of its range (below), or an impossible option */
     ADAOPT_INVALID_VALUE       = 3,
     ADAOPT_WORKSPACE_TOO_SMALL = 4,
-    /* Not expected to happen; please report it. */
+    /* On Windows, a pointer that leads nowhere; on other systems, that ends
+     * the program. Nothing else is expected to lead to this: please report
+     * it. */
     ADAOPT_INTERNAL_ERROR      = 5
 } adaopt_result;
 
@@ -62,6 +67,8 @@ typedef enum adaopt_status {
     ADAOPT_FEASIBLE_SUBOPTIMAL    = 1,
     ADAOPT_INFEASIBLE_VERIFIED    = 2,
     ADAOPT_UNBOUNDED_VERIFIED     = 3,
+    /* A limit that the caller has set ended the search, and there is no
+     * feasible point to show */
     ADAOPT_ITERATION_LIMIT        = 4,
     /* Rounding errors kept the solver from an answer it could verify */
     ADAOPT_NUMERICAL_DIFFICULTIES = 5,
@@ -73,7 +80,7 @@ typedef enum adaopt_status {
 } adaopt_status;
 
 /* A bound of this size or more, such as an infinity, is no bound. */
-#define ADAOPT_INFINITY 1.0e30
+#define ADAOPT_INFINITY 1.0e20
 
 /* Coefficients (cost, a, q) must not be larger than this in size. */
 #define ADAOPT_MAX_COEFFICIENT 1.0e15
@@ -86,7 +93,7 @@ typedef enum adaopt_status {
 typedef struct adaopt_tolerances {
     double primal;          /* 1e-7: how far a point may violate a constraint,
                              * relative to the size of its bound */
-    double dual;            /* 1e-11: how much of a sum may be a rounding
+    double rounding;        /* 1e-11: how much of a sum may be a rounding
                              * error, relative to the sizes of its terms. An
                              * answer of another solver may need as much as
                              * that solver was allowed, such as 1e-7. */
@@ -176,7 +183,9 @@ ADAOPT_API size_t adaopt_qp_workspace_size(int32_t num_vars,
 /* warm_start 1: go on from the answer that the last call with this workspace
  * found for a problem of the same size with the same a, but perhaps another
  * q, other costs and bounds. If there was no such call, or the workspace has
- * changed since, it is an ordinary start, as with 0. */
+ * changed since, it is an ordinary start, as with 0. With another a, an answer
+ * is verified like any other, but the status can be numerical difficulties
+ * where an ordinary start would find the best point. */
 ADAOPT_API int32_t adaopt_qp_solve(const adaopt_problem *problem,
                                    const double *q,
                                    int32_t warm_start,
@@ -219,7 +228,8 @@ typedef struct adaopt_mip_solution {
 } adaopt_mip_solution;
 
 /* max_nodes: how many nodes can be open at the same time. One more than the
- * number of integer variables is enough if those are 0 or 1. */
+ * number of integer variables is enough if those are 0 or 1. Where there is no
+ * room for another node, the search ends as it does at max_solves. */
 ADAOPT_API size_t adaopt_mip_workspace_size(int32_t num_vars,
                                             int32_t num_rows,
                                             int32_t max_nodes);
@@ -238,11 +248,15 @@ ADAOPT_API int32_t adaopt_mip_solve(const adaopt_problem *problem,
 
 /* ---- Assignments, exact ------------------------------------------------ */
 
-/* Costs, supplies and capacities must not be larger than this in size. */
+/* No cost must be larger than this in size, and no supply, demand or capacity
+ * than ADAOPT_MAX_FLOW. What a flow costs in all has a limit of its own, see
+ * the status in adaopt_flow_solution. */
 #define ADAOPT_MAX_COST INT64_C(1000000000000)
 #define ADAOPT_MAX_FLOW INT64_C(1000000000000)
 
-/* Gives each row a column of its own at the least total cost. */
+/* Gives each row a column of its own at the least total cost. The prices prove
+ * that it is the least: row_price[i] + col_price[j] is not more than the cost
+ * of any pair, and equal to that of each pair in the answer. */
 typedef struct adaopt_assignment {
     int32_t num_rows;       /* not more than num_cols */
     int32_t num_cols;
@@ -250,8 +264,9 @@ typedef struct adaopt_assignment {
     int64_t total;          /* out */
     int32_t *col_of;        /* out, num_rows, or NULL */
     int32_t *row_of;        /* out, num_cols, or NULL; -1: none */
-    int64_t *row_price;     /* out, num_rows, or NULL: with col_price, the */
-    int64_t *col_price;     /* prices that prove the total to be the least */
+    int64_t *row_price;     /* out, num_rows, or NULL */
+    int64_t *col_price;     /* out, num_cols, or NULL: 0 or less, and 0 if no
+                             * row has the column */
 } adaopt_assignment;
 
 ADAOPT_API size_t adaopt_assignment_workspace_size(int32_t num_rows,
@@ -278,13 +293,17 @@ typedef struct adaopt_network {
 
 typedef struct adaopt_flow_solution {
     int32_t status;         /* adaopt_status: optimal, infeasible, iteration
-                             * limit, or invalid model (the costs of the arcs,
-                             * added up one after the other, exceed 4e18) */
+                             * limit, or invalid model: the cost of the flow,
+                             * added up arc by arc, gets beyond 4e18 in size.
+                             * Costs in a larger unit help then. */
     int32_t iterations;
     int64_t total;
     int64_t *flow;          /* num_arcs, or NULL */
     int64_t *potential;     /* num_nodes, or NULL: the prices that prove the
-                             * flow to be the cheapest */
+                             * flow to be the cheapest. cost[k] +
+                             * potential[from[k]] - potential[to[k]] is 0 or
+                             * more for each arc that is not full, and 0 or
+                             * less for each that carries something. */
     int32_t *cut;           /* num_nodes, or NULL: infeasible, 1 for the nodes
                              * whose supply cannot leave them, or whose demand
                              * cannot reach them */
@@ -309,7 +328,9 @@ ADAOPT_API int32_t adaopt_flow_verify(const adaopt_network *network,
  * need demand of them. num_sources * (num_destinations + 1) must not be more
  * than ADAOPT_MAX_DIMENSION, nor num_destinations than 524287. The supplies
  * must not add up to more than ADAOPT_MAX_FLOW, and neither must the
- * demands. */
+ * demands. The prices are the potentials of a flow from the sources to the
+ * destinations: cost + source_price - destination_price is 0 or more where
+ * more could be shipped, and 0 or less where something is. */
 typedef struct adaopt_transportation {
     int32_t num_sources;
     int32_t num_destinations;

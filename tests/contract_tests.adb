@@ -12,6 +12,7 @@ with Optimization.MIP;
 with Optimization.QP;
 with Optimization.Sparse;
 with Optimization.Spec.Flow;
+with Optimization.Spec.Mixed;
 with Optimization.Types;
 with Test_Support;
 
@@ -159,6 +160,30 @@ package body Contract_Tests is
       end case;
    end With_Point;
 
+   procedure With_Row (Number : Positive) is
+      pragma Unreferenced (Number);
+      Model : Dense_Problem (N, M);
+      X     : constant Vector (Above (1) .. Near (N)) := [others => 0.0];
+   begin
+      Expect ("certificates");
+      Is_True := Certificates.Verify_Row
+        (Model, X, Above (M), Default_Tolerances);
+   end With_Row;
+
+   procedure Choose_Row (Number : Positive) is
+      Model : Dense_Problem (N, M);
+      Whole : Mixed_Problem (N, M);
+   begin
+      if Number = 1 then
+         Expect ("certificates");
+         Is_True := Certificates.Verify_Out_Of_Reach
+           (Model, Above (M), Default_Tolerances);
+      else
+         Expect ("types");
+         Is_True := Is_Whole_Row (Whole, Above (M));
+      end if;
+   end Choose_Row;
+
    procedure With_Ray (Number : Positive) is
       Model : Dense_Problem (N, M);
       Round : Quadratic_Problem (N, M);
@@ -174,12 +199,15 @@ package body Contract_Tests is
    end With_Ray;
 
    procedure With_Multipliers (Number : Positive) is
-      pragma Unreferenced (Number);
       Model : Dense_Problem (N, M);
       Y     : constant Vector (Above (1) .. Near (M)) := [others => 0.0];
    begin
       Expect ("certificates");
-      Certificates.Get_Dual_Bound (Model, Y, 1.0E-7, Value, Is_True);
+      if Number = 1 then
+         Certificates.Get_Dual_Bound (Model, Y, 1.0E-7, Value, Is_True);
+      else
+         Is_True := Certificates.Verify_Infeasible (Model, Y);
+      end if;
    end With_Multipliers;
 
    procedure With_Both (Number : Positive) is
@@ -641,10 +669,15 @@ package body Contract_Tests is
    end Define_Cut;
 
    procedure Test_Refusals is
+      --  The last call of these is that of a ghost function, which only the
+      --  build that checks every contract runs.
+      Both : constant Positive := (if Checks_Contracts then 2 else 1);
    begin
       Refuse_Others (With_Point'Access, 8, "a point");
+      Refuse_Others (With_Row'Access, 1, "a point and a row");
+      Refuse_Others (Choose_Row'Access, 2, "a row");
       Refuse_Others (With_Ray'Access, 2, "a point and a ray");
-      Refuse_Others (With_Multipliers'Access, 1, "multipliers");
+      Refuse_Others (With_Multipliers'Access, 2, "multipliers");
       Refuse_Others (With_Both'Access, 1, "a point and multipliers");
       Refuse_Others (With_Answer'Access, 8, "an answer");
       Refuse_Others (Solve_LP'Access, 2, "an LP");
@@ -663,17 +696,20 @@ package body Contract_Tests is
       Refuse_Others (Assign_Too_Many'Access, 1, "too many rows");
       Refuse_Others (Solve_Flow'Access, 2, "a flow");
       Refuse_Others (Find_Route'Access, 2, "a route");
-      Refuse_Others (Transport'Access, 2, "a transportation");
+      Refuse_Others (Transport'Access, Both, "a transportation");
       Refuse_Others (Transport_Much'Access, 1, "a large transportation");
-      Refuse_Others (Read_Sparse'Access, 2, "a sparse matrix");
-      Refuse_Others (Read_Column'Access, 2, "a column");
-      Refuse_Others (Define_Assignment'Access, 2, "prices of a matching");
-      Refuse_Others (Define_Matching'Access, 2, "a matching");
-      Refuse_Others (Define_Free'Access, 1, "free columns");
-      Refuse_Others (Define_Least'Access, 2, "the least cost");
-      Refuse_Others (Define_Flow'Access, 3, "arcs");
-      Refuse_Others (Define_Price'Access, 1, "the price of an arc");
-      Refuse_Others (Define_Cut'Access, 3, "a cut");
+      Refuse_Others (Read_Sparse'Access, Both, "a sparse matrix");
+      Refuse_Others (Read_Column'Access, Both, "a column");
+
+      if Checks_Contracts then
+         Refuse_Others (Define_Assignment'Access, 2, "prices of a matching");
+         Refuse_Others (Define_Matching'Access, 2, "a matching");
+         Refuse_Others (Define_Free'Access, 1, "free columns");
+         Refuse_Others (Define_Least'Access, 2, "the least cost");
+         Refuse_Others (Define_Flow'Access, 3, "arcs");
+         Refuse_Others (Define_Price'Access, 1, "the price of an arc");
+         Refuse_Others (Define_Cut'Access, 3, "a cut");
+      end if;
    end Test_Refusals;
 
    -----------------------------------
@@ -822,16 +858,18 @@ package body Contract_Tests is
       Check (not Has_Whole_Numbers (Model, [0.5, 0.0]), "a fraction");
       Check (not Has_Whole_Numbers (Model, [3.0, 0.0]), "beyond the bounds");
       Check (not Has_Whole_Numbers (Model, [-3.0, 0.0]), "below the bounds");
+      Check (not Has_Whole_Numbers (Model, [2.5, 0.0]),
+             "a fraction beyond the bounds");
    end Test_Whole_Numbers;
 
    --  Which answers count as proved. Maximize X1 + X2 with X1 + X2 <= 3,
    --  both from 0 to 2, and X1 a whole number.
    procedure Test_Proved is
-      Slack  : constant Tolerances := Default_Tolerances;
-      Model  : Mixed_Problem (2, 1);
-      Round  : Quadratic_Problem (2, 1);
-      Work   : MIP.Workspace (2, 1, 3);
-      Answer : Mixed_Solution (2);
+      Tolerance : constant Tolerances := Default_Tolerances;
+      Model     : Mixed_Problem (2, 1);
+      Round     : Quadratic_Problem (2, 1);
+      Work      : MIP.Workspace (2, 1, 3);
+      Answer    : Mixed_Solution (2);
 
       --  Answer with one part of it changed
       function Is_Proved_With
@@ -843,7 +881,7 @@ package body Contract_Tests is
             (Answer with delta
                Status => Status, X => [X1, 3.0 - X1], Objective => Objective,
                Dual_Bound => Bound),
-            Slack));
+            Tolerance));
    begin
       Model.Is_Integer := [True, False];
       Model.Linear.Sense := Maximize;
@@ -887,11 +925,11 @@ package body Contract_Tests is
               (2, 1, Status => Status, others => <>);
          begin
             Check
-              (LP.Is_Proved (Model.Linear, Zeros, Slack)
+              (LP.Is_Proved (Model.Linear, Zeros, Tolerance)
                  = (Status in Iteration_Limit | Numerical_Difficulties),
                "zeros for an LP as " & Status'Image);
             Check
-              (QP.Is_Proved (Round, Zeros, Slack)
+              (QP.Is_Proved (Round, Zeros, Tolerance)
                  = (Status in Optimal_Verified | Iteration_Limit
                             | Numerical_Difficulties),
                "zeros for a QP as " & Status'Image);
@@ -904,11 +942,37 @@ package body Contract_Tests is
       Answer.Status := Unbounded_Verified;
       Answer.Ray := [0.0, 1.0];
       Answer.X := [1.0, 0.0];
-      Check (MIP.Is_Proved (Model, Answer, Slack), "a way without an end");
+      Check (MIP.Is_Proved (Model, Answer, Tolerance), "a way without an end");
       Answer.X := [1.5, 0.0];
-      Check (not MIP.Is_Proved (Model, Answer, Slack),
+      Check (not MIP.Is_Proved (Model, Answer, Tolerance),
              "a way without an end that starts at a fraction");
    end Test_Proved;
+
+   --  What counts as a solution of a mixed-integer program. That an answer is
+   --  the best of them all is something to prove, not to run.
+   procedure Test_Solutions is
+      use Spec.Mixed;
+      Model : Mixed_Problem (2, 1);
+   begin
+      --  X1 + X2 <= 3.5, where X1 is a whole number from 1 to 3
+      Model.Is_Integer := [True, False];
+      Model.Linear.Lower := [1.0, 0.0];
+      Model.Linear.Upper := [3.0, Infinity_Bound];
+      Model.Linear.A := [[1.0, 1.0]];
+      Model.Linear.Row_Max := [3.5];
+      pragma Assert
+        (Is_Solution (Model, (2, X => [3.0, 0.5], Whole => [3, 0])));
+      pragma Assert
+        (not Is_Solution (Model, (2, X => [3.0, 0.5], Whole => [2, 0])));
+      pragma Assert
+        (not Is_Solution (Model, (2, X => [2.5, 0.5], Whole => [2, 0])));
+      pragma Assert
+        (not Is_Solution (Model, (2, X => [3.0, 0.5001], Whole => [3, 0])));
+      pragma Assert
+        (not Is_Solution (Model, (2, X => [0.0, 0.5], Whole => [0, 0])));
+      pragma Assert
+        (not Is_Solution (Model, (1, X => [3.0], Whole => [3])));
+   end Test_Solutions;
 
    procedure Test_Matchings is
       use Spec.Flow;
@@ -978,6 +1042,7 @@ package body Contract_Tests is
       Test_Transportation_Sizes;
       Test_Whole_Numbers;
       Test_Proved;
+      Test_Solutions;
       Test_Matchings;
       Test_Networks;
       Report ("contracts");

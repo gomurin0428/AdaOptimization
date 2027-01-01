@@ -29,23 +29,25 @@ is
    use type Integer_Value;
 
    --  Max_Nodes is how many nodes can be open at the same time. The search
-   --  goes to the bottom first, so that one more than the number of integer
-   --  variables is enough if those are 0 or 1.
+   --  goes to the bottom first, so that one more than the sum of Upper - Lower
+   --  over the integer variables is always enough: for variables that are 0
+   --  or 1, one more than there are of them.
    type Workspace
      (Num_Vars : Index; Num_Rows : Dimension; Max_Nodes : Index) is private;
 
    --  Status:
    --    Optimal_Verified: X is feasible, its whole numbers are exact, and its
-   --      value is within Slack.Gap of Dual_Bound
+   --      value is within Tolerance.Gap of Dual_Bound
    --    Feasible_Suboptimal: the same, but with a larger gap, since nodes
    --      were left undecided: after Max_Solves of them, because the pool was
    --      full, or because of rounding errors
    --    Infeasible_Verified: every node was proved to be empty
    --    Unbounded_Verified: X is feasible, and Ray improves it without end
-   --    Iteration_Limit: Max_Solves nodes, or Max_Iterations for one of
-   --      them, and no feasible point yet
+   --    Iteration_Limit: no feasible point yet, but nodes that were left
+   --      undecided: after Max_Solves of them, after Max_Iterations for one of
+   --      them, or because the pool was full
    --    Numerical_Difficulties: no feasible point, but nodes that rounding
-   --      errors or the size of the pool left undecided
+   --      errors left undecided
    --    Invalid_Model: not Is_Valid (Model)
    --  Max_Iterations limits the pivots for each node.
    procedure Solve
@@ -54,31 +56,41 @@ is
       Result         : out Mixed_Solution;
       Max_Solves     : Natural := 100_000;
       Max_Iterations : Natural := 10_000;
-      Slack          : Tolerances := Default_Tolerances)
+      Tolerance      : Tolerances := Default_Tolerances)
    with
      Global => null,
      Pre    => Work.Num_Vars = Model.Num_Vars
        and then Work.Num_Rows = Model.Num_Rows
        and then Result.Num_Vars = Model.Num_Vars,
      Post   => Result.Nodes <= Max_Solves
-       and then Is_Proved (Model, Result, Slack),
+       and then Is_Proved (Model, Result, Tolerance),
      Contract_Cases =>
        (Spec.Has_All_Bounds (Model.Linear) =>
           Spec.Mixed.Holds_For_All (Model, Result),
         others => True);
 
    --  X has whole numbers where it must, satisfies the constraints within
-   --  Slack.Primal, and has this objective value.
+   --  Tolerance.Primal, and has this objective value. A row whose variables
+   --  all are whole numbers allows no more when its bounds are large: what is
+   --  little for them could still be several whole units. If its coefficients
+   --  and bounds are whole numbers, too, such a row holds exactly, as long as
+   --  its products and its bound add up to less than 0.9 / Tolerance.Rounding
+   --  (Spec.Mixed.Lemmas.Theorem_Whole_Row).
    function Is_Feasible_Point
      (Model     : Mixed_Problem;
       X         : Vector;
       Objective : Finite_Float;
-      Slack     : Tolerances) return Boolean
+      Tolerance : Tolerances) return Boolean
    is
      (Has_Whole_Numbers (Model, X)
-      and then Certificates.Verify_Feasible (Model.Linear, X, Slack.Primal)
       and then
-        Certificates.Verify_Objective (Model.Linear, X, Objective, Slack.Gap))
+      (for all I in 1 .. Model.Num_Rows =>
+         (if Is_Whole_Row (Model, I)
+          then Certificates.Verify_Row (Model.Linear, X, I, Tolerance)))
+      and then Certificates.Verify_Feasible (Model.Linear, X, Tolerance.Primal)
+      and then
+        Certificates.Verify_Objective
+          (Model.Linear, X, Objective, Tolerance.Gap))
    with
      Global => null,
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars;
@@ -87,24 +99,24 @@ is
    --  checks. The bound itself is the least of the bounds that certificates
    --  proved for the nodes.
    function Is_Proved
-     (Model  : Mixed_Problem;
-      Result : Mixed_Solution;
-      Slack  : Tolerances) return Boolean
+     (Model     : Mixed_Problem;
+      Result    : Mixed_Solution;
+      Tolerance : Tolerances) return Boolean
    is
      (case Result.Status is
         when Optimal_Verified    =>
-          Is_Feasible_Point (Model, Result.X, Result.Objective, Slack)
+          Is_Feasible_Point (Model, Result.X, Result.Objective, Tolerance)
           and then
           Certificates.Verify_Gap
             (Model.Linear.Sense, Result.Objective, Result.Dual_Bound,
-             Slack.Gap),
+             Tolerance.Gap),
         when Feasible_Suboptimal =>
-          Is_Feasible_Point (Model, Result.X, Result.Objective, Slack),
+          Is_Feasible_Point (Model, Result.X, Result.Objective, Tolerance),
         when Unbounded_Verified  =>
           Has_Whole_Numbers (Model, Result.X)
           and then
           Certificates.Verify_Unbounded
-            (Model.Linear, Result.X, Result.Ray, Slack),
+            (Model.Linear, Result.X, Result.Ray, Tolerance),
         when Invalid_Model       => not Is_Valid (Model),
         when Infeasible_Verified | Iteration_Limit
            | Numerical_Difficulties => True,

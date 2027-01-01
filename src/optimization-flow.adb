@@ -1036,7 +1036,7 @@ is
      (Net               : Network;
       Work              : out Flow_Workspace;
       Answer            : out Flow_Solution;
-      Max_Augmentations : Natural := Natural'Last)
+      Max_Augmentations : Natural := 1_000_000)
    is
       Target : Dimension;
       Total  : Int64;

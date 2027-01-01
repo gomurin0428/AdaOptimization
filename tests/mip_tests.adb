@@ -122,11 +122,11 @@ package body MIP_Tests is
    --  Every way to search gives the right answer, or one that says how much
    --  it knows.
    procedure Check_Searches
-     (Name : String; Model : Mixed_Problem; Gap : Tolerance)
+     (Name : String; Model : Mixed_Problem; Gap : Tolerance_Value)
    is
-      N     : constant Index := Model.Num_Vars;
-      M     : constant Dimension := Model.Num_Rows;
-      Slack : constant Tolerances :=
+      N         : constant Index := Model.Num_Vars;
+      M         : constant Dimension := Model.Num_Rows;
+      Tolerance : constant Tolerances :=
         (Default_Tolerances with delta Gap => Gap);
       Right : constant Truth := Try_All (Model);
 
@@ -138,7 +138,8 @@ package body MIP_Tests is
          Work   : MIP.Workspace (N, M, Max_Nodes);
          Result : Mixed_Solution (N);
       begin
-         MIP.Solve (Model, Work, Result, Max_Solves, Max_Iterations, Slack);
+         MIP.Solve
+           (Model, Work, Result, Max_Solves, Max_Iterations, Tolerance);
          Check_Answer
            (Name & ", a pool of" & Max_Nodes'Image & "," & Max_Solves'Image
             & " nodes," & Max_Iterations'Image & " pivots",
@@ -150,7 +151,7 @@ package body MIP_Tests is
       Result : Mixed_Solution (N);
       Again  : Mixed_Solution (N);
    begin
-      MIP.Solve (Model, Work, Result, Slack => Slack);
+      MIP.Solve (Model, Work, Result, Tolerance => Tolerance);
       Check (Result.Status = Right.Status,
              Name & ": " & Result.Status'Image & ", not "
              & Right.Status'Image);
@@ -172,7 +173,7 @@ package body MIP_Tests is
       Again.Dual_Bound := 7.0;
       Again.X := [others => 7.0];
       Again.Ray := [others => 7.0];
-      MIP.Solve (Model, Work, Again, Slack => Slack);
+      MIP.Solve (Model, Work, Again, Tolerance => Tolerance);
       Check (Again = Result, Name & ": another answer the next time");
 
       if Checks_Contracts then
@@ -248,6 +249,83 @@ package body MIP_Tests is
                       Gap => (if Is_Wide then 1.0E-2 else 1.0E-7));
    end Try_Row;
 
+   --  A row of whole numbers that are so large that the tolerance for the
+   --  size of its bound is more than one. It must hold exactly, and there is
+   --  often a sum that misses the bound by one.
+   procedure Try_Heavy (Number : Positive) is
+      type Whole is range -2 ** 62 .. 2 ** 62;
+      type Whole_Vector is array (Positive range <>) of Whole;
+   begin
+      Seed (Number);
+      declare
+         N           : constant Index := Int (2, 5);
+         Unit        : constant Whole := 10 ** Int (5, 8);
+         Is_Equation : constant Boolean := Chance (50);
+         Name        : constant String := "a heavy row" & Number'Image;
+         Weight      : Whole_Vector (1 .. N);
+         Copies      : Whole_Vector (1 .. N);
+         Worth       : Whole_Vector (1 .. N);
+         Limit       : Whole := Whole (Int (-1, 1));
+         Best        : Whole := -1;
+         Model       : Mixed_Problem (N, 1);
+         Work        : MIP.Workspace (N, 1, Max_Nodes => 11);
+         Result      : Mixed_Solution (N);
+
+         function Fits (Load : Whole) return Boolean is
+           (if Is_Equation then Load = Limit else Load <= Limit);
+
+         procedure Try_From (J : Positive; Load, Value : Whole) is
+         begin
+            if J > N then
+               if Fits (Load) then
+                  Best := Whole'Max (Best, Value);
+               end if;
+            else
+               for K in 0 .. Copies (J) loop
+                  Try_From (J + 1, Load + K * Weight (J),
+                            Value + K * Worth (J));
+               end loop;
+            end if;
+         end Try_From;
+
+         Load : Whole := 0;
+      begin
+         for J in 1 .. N loop
+            Weight (J) := Unit * Whole (Int (1, 9)) + Whole (Int (-2, 2));
+            Copies (J) := Whole (Int (1, 2));
+            Worth (J) := Whole (Int (1, 9));
+            Limit := Limit
+              + Weight (J) * Whole (Int (0, Integer (Copies (J))));
+            Model.Is_Integer (J) := True;
+            Model.Linear.Cost (J) := Long_Float (Worth (J));
+            Model.Linear.Upper (J) := Long_Float (Copies (J));
+            Model.Linear.A (1, J) := Long_Float (Weight (J));
+         end loop;
+         Try_From (1, Load => 0, Value => 0);
+         Model.Linear.Sense := Maximize;
+         Model.Linear.Row_Max := [Long_Float (Limit)];
+         if Is_Equation then
+            Model.Linear.Row_Min := Model.Linear.Row_Max;
+         end if;
+         MIP.Solve (Model, Work, Result);
+         Check
+           ((if Best >= 0
+             then Result.Status = Optimal_Verified
+               and then abs (Result.Objective - Long_Float (Best)) <= 1.0E-6
+             else Result.Status = Infeasible_Verified),
+            Name & ": " & Result.Status'Image & Result.Objective'Image
+            & ", not" & Best'Image);
+         if Result.Status = Optimal_Verified then
+            for J in 1 .. N loop
+               Load := Load + Weight (J) * Whole (Result.X (J));
+            end loop;
+            Check (Fits (Load),
+                   Name & ":" & Load'Image & ", not" & Limit'Image);
+         end if;
+         Add_Up (Result);
+      end;
+   end Try_Heavy;
+
    procedure Test_Fractions is
       Model  : Mixed_Problem (2, 0);
       Work   : MIP.Workspace (2, 0, Max_Nodes => 4);
@@ -321,14 +399,15 @@ package body MIP_Tests is
              and then abs (Result.Objective - 1.5) <= 1.0E-9,
              "half of a whole number:" & Result.Objective'Image);
 
-      --  The largest bounds of an integer, and those beyond, one at a time
+      --  The largest bounds of an integer, and those beyond
       Model.Linear.Lower (1) := -Max_Integer;
       Model.Linear.Upper (1) := Max_Integer;
       Check (Is_Valid (Model), "the largest bounds of an integer");
       Model.Linear.Upper (1) := Max_Integer + 1.0;
       Check (not Is_Valid (Model), "an integer that is too large");
-      Model.Linear.Upper (1) := Max_Integer;
       Model.Linear.Lower (1) := -Max_Integer - 1.0;
+      Check (not Is_Valid (Model), "an integer that is too large and small");
+      Model.Linear.Upper (1) := Max_Integer;
       Check (not Is_Valid (Model), "an integer that is too small");
       Model.Linear.Lower (1) := 0.0;
       Model.Linear.Upper (2) := -1.0;
@@ -469,7 +548,8 @@ package body MIP_Tests is
       Plain  : LP.Solve_Result (2, 3);
       Bare   : LP.Workspace (2, 3);
    begin
-      --  Maximize 1.5 X, 2 X <= 5: the parts are 0 .. 2 and 3 .. 9.
+      --  Maximize 1.5 X, 2 X <= 5: the parts are 0 .. 2 and 3 .. 9. The
+      --  second one is closed without a linear program, since 2 * 3 > 5.
       One.Is_Integer := [True];
       One.Linear.Sense := Maximize;
       One.Linear.Cost := [1.5];
@@ -489,9 +569,34 @@ package body MIP_Tests is
                   and then Small.Nodes = 1
                   and then abs (Small.Dual_Bound - 3.75) <= 1.0E-9
                 else Small.Status = Optimal_Verified
-                  and then Small.Nodes = 3),
+                  and then Small.Nodes = 2),
                "a pool of" & Max_Nodes'Image & ": " & Small.Status'Image
                & Small.Dual_Bound'Image & " after" & Small.Nodes'Image);
+         end;
+      end loop;
+
+      --  3 X (1) + 5 X (2) = 16 only for (2, 2), which rounding the first
+      --  point does not find. Without room for the two parts, the search ends
+      --  there as it does at the other limits.
+      Two.Is_Integer := [True, True];
+      Two.Linear.Cost := [1.0, 1.0];
+      Two.Linear.Upper := [9.0, 9.0];
+      Two.Linear.A := [[3.0, 5.0], others => [0.0, 0.0]];
+      Two.Linear.Row_Min (1) := 16.0;
+      Two.Linear.Row_Max (1) := 16.0;
+      for Is_Large in Boolean loop
+         declare
+            Work : MIP.Workspace
+              (2, 3, Max_Nodes => (if Is_Large then 19 else 1));
+         begin
+            MIP.Solve (Two, Work, Pair);
+            Check ((if Is_Large
+                    then Pair.Status = Optimal_Verified
+                      and then Pair.X = [2.0, 2.0]
+                    else Pair.Status = Iteration_Limit
+                      and then Pair.Nodes = 1),
+                   "a large pool, " & Is_Large'Image & ": "
+                   & Pair.Status'Image & Pair.Nodes'Image & " nodes");
          end;
       end loop;
 
@@ -525,7 +630,6 @@ package body MIP_Tests is
 
       --  0.3 X (1) >= 2.1 gives 7.000000000000001, which means 7, while
       --  X (2) >= 1.25 has to go up to 2. The last row says nothing.
-      Two.Is_Integer := [True, True];
       Two.Linear.Cost := [0.7, 0.7];
       Two.Linear.Upper := [20.0, 20.0];
       Two.Linear.A := [[0.3, 0.0], [0.0, 1.0], [0.0, 0.0]];
@@ -565,7 +669,7 @@ package body MIP_Tests is
                      Row_Max => [5.0, others => No_Bound]);
       MIP.Solve
         (Two, Room, Pair,
-         Slack => (Default_Tolerances with delta Gap => 1.0E-2));
+         Tolerance => (Default_Tolerances with delta Gap => 1.0E-2));
       Check (Pair.Status = Optimal_Verified and then Pair.Nodes = 1
              and then Pair.X = [2.0, 1.0]
              and then abs (Pair.Dual_Bound - 1003.75) <= 1.0E-9,
@@ -732,7 +836,9 @@ package body MIP_Tests is
       Add_Up (Result);
    end Try_Lots;
 
-   --  Whatever the status is, it is right, and nothing overflows.
+   --  Too hard for most answers: this is about the numbers on the way, none
+   --  of which may overflow. The status passes the check that it has passed
+   --  in the solver.
    procedure Try_Extreme (Number : Positive) is
    begin
       Seed (Number);
@@ -762,6 +868,7 @@ package body MIP_Tests is
    begin
       Try_Any (Number);
       Try_Row (Number);
+      Try_Heavy (Number);
       Try_Hard (Number);
       Try_Extreme (Number);
       Try_Knapsack (Number);
@@ -922,7 +1029,7 @@ package body MIP_Tests is
          for Number in 1 .. 10_000 loop
             Try (Number);
          end loop;
-         Check (Nodes <= 138_500 and then Pivots <= 151_300,
+         Check (Nodes <= 171_500 and then Pivots <= 191_200,
                 "a slower search:" & Nodes'Image & " nodes," & Pivots'Image
                 & " pivots");
          Check (Unsolved <= 2,

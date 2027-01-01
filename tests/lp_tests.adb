@@ -25,7 +25,7 @@ package body LP_Tests is
    --  Tolerances not far from the size of rounding errors, and how many hard
    --  problems were left without an answer that is as exact as that
    Fine          : constant Tolerances :=
-     (Primal => 1.0E-11, Dual => 1.0E-13, Gap => 1.0E-11);
+     (Primal => 1.0E-11, Rounding => 1.0E-13, Gap => 1.0E-11);
    Unsolved_Fine : Natural := 0;
 
    procedure Expect
@@ -34,20 +34,20 @@ package body LP_Tests is
       Status    : Solve_Status;
       Objective : Long_Float := 0.0;
       Is_Hard   : Boolean := False;
-      Slack     : Tolerances := Default_Tolerances)
+      Tolerance : Tolerances := Default_Tolerances)
    is
       Work   : LP.Workspace (Model.Num_Vars, Model.Num_Rows);
       Result : LP.Solve_Result (Model.Num_Vars, Model.Num_Rows);
    begin
       Fill (Result);
-      LP.Solve (Model, Work, Result, Slack => Slack);
+      LP.Solve (Model, Work, Result, Tolerance => Tolerance);
       Pivots := Pivots + Result.Iterations;
       Check (Is_Clear (Result),
              Name & ": something that means nothing is not zero");
       if Is_Hard
         and then Result.Status in Iteration_Limit | Numerical_Difficulties
       then
-         if Slack = Fine then
+         if Tolerance = Fine then
             Unsolved_Fine := Unsolved_Fine + 1;
          else
             Unsolved := Unsolved + 1;
@@ -59,7 +59,7 @@ package body LP_Tests is
       if Status = Optimal_Verified then
          Check
            (abs (Result.Objective - Objective)
-              <= Slack.Gap * Long_Float'Max (1.0, abs Objective),
+              <= Tolerance.Gap * Long_Float'Max (1.0, abs Objective),
             Name & ": a value of" & Result.Objective'Image & ", not"
             & Objective'Image);
       end if;
@@ -511,10 +511,10 @@ package body LP_Tests is
       begin
          Set_Planted (Model, Answer);
          Expect (Name, Model, Optimal_Verified, Answer.Objective,
-                 Slack => Fine);
+                 Tolerance => Fine);
          Set_Hard (Model, Answer);
          Expect ("hard " & Name, Model, Optimal_Verified, Answer.Objective,
-                 Is_Hard => True, Slack => Fine);
+                 Is_Hard => True, Tolerance => Fine);
       end;
    end Try_Fine;
 
@@ -557,8 +557,9 @@ package body LP_Tests is
                   Rounds => 3);
    end Try_Again;
 
-   --  Many of these have no answer that a certificate proves, but whatever
-   --  the status is, it is right, and nothing overflows.
+   --  Too hard for most answers: this is about the numbers on the way, none
+   --  of which may overflow. The status passes the check that it has passed
+   --  in the solver.
    procedure Try_Extreme (Number : Positive) is
    begin
       Seed (Number);

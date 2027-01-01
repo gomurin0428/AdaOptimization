@@ -22,17 +22,43 @@ is
    use Optimization.Types;
    use type Spec.Real;
 
-   --  X satisfies the bounds and the rows, each within Slack times the size
-   --  of its bound (or one, if that is larger).
+   --  X satisfies the bounds and the rows, each within Tolerance times the
+   --  size of its bound (or one, if that is larger).
    function Verify_Feasible
-     (Model : Dense_Problem; X : Vector; Slack : Tolerance := 1.0E-7)
+     (Model : Dense_Problem; X : Vector; Tolerance : Tolerance_Value := 1.0E-7)
       return Boolean
    with
      Global => null,
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars,
      Post   =>
        (if Verify_Feasible'Result
-        then Spec.Is_Feasible (Model, Spec.Exact (X), Spec.Exact (Slack)));
+        then Spec.Is_Feasible (Model, Spec.Exact (X), Spec.Exact (Tolerance)));
+
+   --  X satisfies row I more closely than that: within Tolerance.Primal
+   --  itself, whatever the size of the bound is, give or take rounding errors
+   --  (Spec.Close_Give).
+   function Verify_Row
+     (Model : Dense_Problem; X : Vector; I : Index; Tolerance : Tolerances)
+      return Boolean
+   with
+     Global => null,
+     Pre    => X'First = 1 and then X'Last = Model.Num_Vars
+       and then I <= Model.Num_Rows,
+     Post   =>
+       (if Verify_Row'Result
+        then Spec.Holds_Closely (Model, I, Spec.Exact (X), Tolerance));
+
+   --  The bounds of the variables keep row I out of its own bounds, by at
+   --  least half of what Verify_Row lets a point of that size be beyond them.
+   --  So where they leave only one point, one of the two is True.
+   function Verify_Out_Of_Reach
+     (Model : Dense_Problem; I : Index; Tolerance : Tolerances) return Boolean
+   with
+     Global => null,
+     Pre    => I <= Model.Num_Rows,
+     Post   =>
+       (if Verify_Out_Of_Reach'Result
+        then Spec.Is_Out_Of_Reach (Model, I));
 
    --  The objective value of X, rounded; nothing useful if the exact value is
    --  out of the range of Finite_Float
@@ -42,12 +68,12 @@ is
      Global => null,
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars;
 
-   --  Objective is the exact objective value of X, give or take Slack.
+   --  Objective is the exact objective value of X, give or take Tolerance.
    function Verify_Objective
      (Model     : Dense_Problem;
       X         : Vector;
       Objective : Finite_Float;
-      Slack     : Tolerance) return Boolean
+      Tolerance : Tolerance_Value) return Boolean
    with
      Global => null,
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars,
@@ -57,74 +83,86 @@ is
           abs (Spec.Dot
                  (Spec.Min_Cost (Model), Spec.Exact (X), Model.Num_Vars)
                - Spec.Oriented (Model.Sense, Objective))
-            <= Spec.Relative (Slack, Objective));
+            <= Spec.Relative (Tolerance, Objective));
 
    --  Answer.X is feasible, Answer.Objective is its value, Answer.Dual_Bound
    --  is a bound that Answer.Row_Dual proves, and the two differ by no more
    --  than the gap.
    function Verify_LP_Optimal
-     (Model  : Dense_Problem;
-      Answer : Solution;
-      Slack  : Tolerances := Default_Tolerances) return Boolean
+     (Model     : Dense_Problem;
+      Answer    : Solution;
+      Tolerance : Tolerances := Default_Tolerances) return Boolean
    with
      Global => null,
      Pre    => Same_Shape (Model, Answer),
      Post   =>
        (if Verify_LP_Optimal'Result
-        then Spec.Proves_Optimal (Model, Answer, Slack));
+        then Spec.Proves_Optimal (Model, Answer, Tolerance));
 
    --  Answer.Farkas combines the rows into one that no point within the
    --  bounds of the variables satisfies, even if all bounds give way by
-   --  Slack.Primal.
+   --  Tolerance.Primal.
    function Verify_Infeasible
-     (Model  : Dense_Problem;
-      Answer : Solution;
-      Slack  : Tolerances := Default_Tolerances) return Boolean
+     (Model     : Dense_Problem;
+      Answer    : Solution;
+      Tolerance : Tolerances := Default_Tolerances) return Boolean
    with
      Global => null,
      Pre    => Same_Shape (Model, Answer),
      Post   =>
        (if Verify_Infeasible'Result
-        then Spec.Proves_Infeasible (Model, Answer.Farkas, Slack));
+        then Spec.Proves_Infeasible (Model, Answer.Farkas, Tolerance));
+
+   --  The same for the multipliers of the rows by themselves
+   function Verify_Infeasible
+     (Model     : Dense_Problem;
+      Farkas    : Vector;
+      Tolerance : Tolerances := Default_Tolerances) return Boolean
+   with
+     Global => null,
+     Pre    => Farkas'First = 1 and then Farkas'Last = Model.Num_Rows,
+     Post   =>
+       (if Verify_Infeasible'Result
+        then Spec.Proves_Infeasible (Model, Farkas, Tolerance));
 
    --  From the feasible point Answer.X, the objective improves for ever along
    --  Answer.Ray.
    function Verify_Unbounded
-     (Model  : Dense_Problem;
-      Answer : Solution;
-      Slack  : Tolerances := Default_Tolerances) return Boolean
+     (Model     : Dense_Problem;
+      Answer    : Solution;
+      Tolerance : Tolerances := Default_Tolerances) return Boolean
    with
      Global => null,
      Pre    => Same_Shape (Model, Answer),
      Post   =>
        (if Verify_Unbounded'Result
-        then Spec.Proves_Unbounded (Model, Answer.X, Answer.Ray, Slack));
+        then Spec.Proves_Unbounded (Model, Answer.X, Answer.Ray, Tolerance));
 
    --  The same for a point and a direction by themselves
    function Verify_Unbounded
-     (Model  : Dense_Problem;
-      X, Ray : Vector;
-      Slack  : Tolerances := Default_Tolerances) return Boolean
+     (Model     : Dense_Problem;
+      X, Ray    : Vector;
+      Tolerance : Tolerances := Default_Tolerances) return Boolean
    with
      Global => null,
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars
        and then Ray'First = 1 and then Ray'Last = Model.Num_Vars,
      Post   =>
        (if Verify_Unbounded'Result
-        then Spec.Proves_Unbounded (Model, X, Ray, Slack));
+        then Spec.Proves_Unbounded (Model, X, Ray, Tolerance));
 
-   --  The objective value is no further than Slack from the bound.
+   --  The objective value is no further than Tolerance from the bound.
    function Verify_Gap
      (Sense            : Objective_Sense;
       Objective, Bound : Finite_Float;
-      Slack            : Tolerance) return Boolean
+      Tolerance        : Tolerance_Value) return Boolean
    with
      Global => null,
      Post   =>
        (if Verify_Gap'Result
         then abs (Spec.Oriented (Sense, Objective)
                     - Spec.Oriented (Sense, Bound))
-               <= Spec.Relative (Slack, Objective));
+               <= Spec.Relative (Tolerance, Objective));
 
    ------------------------
    -- Quadratic programs --
@@ -140,7 +178,7 @@ is
      (Model     : Quadratic_Problem;
       X         : Vector;
       Objective : Finite_Float;
-      Slack     : Tolerance) return Boolean
+      Tolerance : Tolerance_Value) return Boolean
    with
      Global => null,
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars,
@@ -149,35 +187,35 @@ is
         then
           abs (Spec.Objective_Value (Model, Spec.Exact (X))
                - Spec.Exact (Objective))
-            <= Spec.Relative (Slack, Objective));
+            <= Spec.Relative (Tolerance, Objective));
 
    --  The Karush-Kuhn-Tucker conditions of a quadratic program. They prove
    --  Answer optimal if Model.Q is positive semidefinite, which is for the
    --  caller to ensure.
    function Verify_QP_Optimal
-     (Model  : Quadratic_Problem;
-      Answer : Solution;
-      Slack  : Tolerances := Default_Tolerances) return Boolean
+     (Model     : Quadratic_Problem;
+      Answer    : Solution;
+      Tolerance : Tolerances := Default_Tolerances) return Boolean
    with
      Global => null,
      Pre    => Same_Shape (Model.Linear, Answer),
      Post   =>
        (if Verify_QP_Optimal'Result
-        then Spec.Proves_Optimal (Model, Answer, Slack));
+        then Spec.Proves_Optimal (Model, Answer, Tolerance));
 
    --  X is feasible, and Ray a direction in which the objective falls from
    --  there without end.
    function Verify_Unbounded
-     (Model  : Quadratic_Problem;
-      X, Ray : Vector;
-      Slack  : Tolerances := Default_Tolerances) return Boolean
+     (Model     : Quadratic_Problem;
+      X, Ray    : Vector;
+      Tolerance : Tolerances := Default_Tolerances) return Boolean
    with
      Global => null,
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars
        and then Ray'First = 1 and then Ray'Last = Model.Num_Vars,
      Post   =>
        (if Verify_Unbounded'Result
-        then Spec.Proves_Unbounded (Model, X, Ray, Slack));
+        then Spec.Proves_Unbounded (Model, X, Ray, Tolerance));
 
    --  The objective is not convex: it curves down along Ray.
    function Verify_Nonconvex
@@ -201,28 +239,28 @@ is
    --  the last step of the solvers here, and all that the answer of another
    --  one needs to be checked.
    procedure Certify
-     (Model  : Dense_Problem;
-      Answer : in out Solution;
-      Slack  : Tolerances := Default_Tolerances)
+     (Model     : Dense_Problem;
+      Answer    : in out Solution;
+      Tolerance : Tolerances := Default_Tolerances)
    with
      Global => null,
      Pre    => Same_Shape (Model, Answer),
      Post   =>
        (if Answer.Status = Optimal_Verified
-        then Verify_LP_Optimal (Model, Answer, Slack)
+        then Verify_LP_Optimal (Model, Answer, Tolerance)
         else Answer.Status = Numerical_Difficulties)
        and then Answer.Iterations = Answer.Iterations'Old;
 
    procedure Certify
-     (Model  : Quadratic_Problem;
-      Answer : in out Solution;
-      Slack  : Tolerances := Default_Tolerances)
+     (Model     : Quadratic_Problem;
+      Answer    : in out Solution;
+      Tolerance : Tolerances := Default_Tolerances)
    with
      Global => null,
      Pre    => Same_Shape (Model.Linear, Answer),
      Post   =>
        (if Answer.Status = Optimal_Verified
-        then Verify_QP_Optimal (Model, Answer, Slack)
+        then Verify_QP_Optimal (Model, Answer, Tolerance)
         else Answer.Status = Numerical_Difficulties)
        and then Answer.Iterations = Answer.Iterations'Old;
 
@@ -235,11 +273,11 @@ is
    --  multipliers. Proved is False where the multipliers have a sign that an
    --  absent bound does not allow.
    procedure Get_Dual_Bound
-     (Model    : Dense_Problem;
-      Row_Dual : Vector;
-      Slack    : Tolerance;
-      Bound    : out Finite_Float;
-      Proved   : out Boolean)
+     (Model     : Dense_Problem;
+      Row_Dual  : Vector;
+      Tolerance : Tolerance_Value;
+      Bound     : out Finite_Float;
+      Proved    : out Boolean)
    with
      Global => null,
      Pre    => Row_Dual'First = 1 and then Row_Dual'Last = Model.Num_Rows,
@@ -248,7 +286,7 @@ is
         then Spec.Signs_Agree
                (Model, Spec.Min_Cost (Model),
                 Spec.Sizes (Spec.Min_Cost (Model)),
-                Spec.Oriented (Model.Sense, Row_Dual), Spec.Exact (Slack))
+                Spec.Oriented (Model.Sense, Row_Dual), Spec.Exact (Tolerance))
           and then
              Spec.Oriented (Model.Sense, Bound)
                <= Spec.Dual_Value
@@ -257,12 +295,12 @@ is
 
    --  The same for a quadratic program and the tangent of its objective at X
    procedure Get_Dual_Bound
-     (Model    : Quadratic_Problem;
-      X        : Vector;
-      Row_Dual : Vector;
-      Slack    : Tolerance;
-      Bound    : out Finite_Float;
-      Proved   : out Boolean)
+     (Model     : Quadratic_Problem;
+      X         : Vector;
+      Row_Dual  : Vector;
+      Tolerance : Tolerance_Value;
+      Bound     : out Finite_Float;
+      Proved    : out Boolean)
    with
      Global => null,
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars
@@ -272,7 +310,7 @@ is
         then Spec.Signs_Agree
                (Model.Linear, Spec.Gradient (Model, Spec.Exact (X)),
                 Spec.Gradient_Size (Model, Spec.Exact (X)),
-                Spec.Oriented (Minimize, Row_Dual), Spec.Exact (Slack))
+                Spec.Oriented (Minimize, Row_Dual), Spec.Exact (Tolerance))
           and then
              Spec.Exact (Bound)
                <= Spec.Tangent_Bound

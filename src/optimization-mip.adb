@@ -27,7 +27,8 @@ is
       Least : Finite_Float := Finite_Float'Last;
 
       --  Some nodes were closed without knowing what is in them: because
-      --  their linear programs took too many steps, or for other reasons.
+      --  their linear programs took too many steps or the pool was full, or
+      --  because of rounding errors.
       Is_Stopped   : Boolean := False;
       Is_Undecided : Boolean := False;
 
@@ -48,19 +49,19 @@ is
 
    --  What Result holds of the search is right.
    function Is_Kept
-     (Model  : Mixed_Problem;
-      Result : Mixed_Solution;
-      State  : Search;
-      Slack  : Tolerances) return Boolean
+     (Model     : Mixed_Problem;
+      Result    : Mixed_Solution;
+      State     : Search;
+      Tolerance : Tolerances) return Boolean
    is
      ((if State.Has_Point
-       then Is_Feasible_Point (Model, Result.X, Result.Objective, Slack))
+       then Is_Feasible_Point (Model, Result.X, Result.Objective, Tolerance))
       and then
       (if State.Is_Unbounded
        then State.Has_Point
          and then
            Certificates.Verify_Unbounded
-             (Model.Linear, Result.X, Result.Ray, Slack)))
+             (Model.Linear, Result.X, Result.Ray, Tolerance)))
    with
      Ghost,
      Global => null,
@@ -667,9 +668,9 @@ is
    --  of what Verify_Gap accepts. So the gap at the end, where Best may be
    --  smaller, is small enough as well.
    function Is_Near
-     (Best, Bound : Finite_Float; Slack : Tolerance) return Boolean
+     (Best, Bound : Finite_Float; Tolerance : Tolerance_Value) return Boolean
    is
-     (Best - Bound <= 0.5 * Slack * Long_Float'Max (1.0, abs Bound))
+     (Best - Bound <= 0.5 * Tolerance * Long_Float'Max (1.0, abs Bound))
    with Global => null;
 
    function Within_Node
@@ -718,18 +719,18 @@ is
 
    --  Keeps Point if it is feasible and better than the best so far.
    procedure Offer_Point
-     (Model  : Mixed_Problem;
-      Point  : Vector;
-      Result : in out Mixed_Solution;
-      State  : in out Search;
-      Slack  : Tolerances)
+     (Model     : Mixed_Problem;
+      Point     : Vector;
+      Result    : in out Mixed_Solution;
+      State     : in out Search;
+      Tolerance : Tolerances)
    with
      Global => null,
      Pre    => Point'First = 1 and then Point'Last = Model.Num_Vars
        and then Result.Num_Vars = Model.Num_Vars
        and then not State.Is_Unbounded
-       and then Is_Kept (Model, Result, State, Slack),
-     Post   => Is_Kept (Model, Result, State, Slack)
+       and then Is_Kept (Model, Result, State, Tolerance),
+     Post   => Is_Kept (Model, Result, State, Tolerance)
        and then Is_Same_Search (State'Old, State)
        and then (if State.Is_Unbounded then State.Has_Ray)
        and then Result.Nodes = Result.Nodes'Old
@@ -739,7 +740,7 @@ is
    begin
       if (State.Has_Point
           and then Signed (Model.Linear.Sense, Value) >= State.Best)
-        or else not Is_Feasible_Point (Model, Point, Value, Slack)
+        or else not Is_Feasible_Point (Model, Point, Value, Tolerance)
       then
          return;
       end if;
@@ -749,19 +750,19 @@ is
       State.Best := Signed (Model.Linear.Sense, Value);
       State.Is_Unbounded := State.Has_Ray
         and then Certificates.Verify_Unbounded
-                   (Model.Linear, Result.X, Result.Ray, Slack);
+                   (Model.Linear, Result.X, Result.Ray, Tolerance);
    end Offer_Point;
 
    --  Tries the point of the linear program, rounded in both ways.
    procedure Try_Points
-     (Model    : Mixed_Problem;
-      Node     : Dense_Problem;
-      Answer   : Solution;
-      Can_Rise : Flag_Vector;
-      Point    : out Vector;
-      Result   : in out Mixed_Solution;
-      State    : in out Search;
-      Slack    : Tolerances)
+     (Model     : Mixed_Problem;
+      Node      : Dense_Problem;
+      Answer    : Solution;
+      Can_Rise  : Flag_Vector;
+      Point     : out Vector;
+      Result    : in out Mixed_Solution;
+      State     : in out Search;
+      Tolerance : Tolerances)
    with
      Global => null,
      Pre    => Same_Size (Model, Node) and then Same_Shape (Node, Answer)
@@ -769,8 +770,8 @@ is
        and then Point'First = 1 and then Point'Last = Model.Num_Vars
        and then Result.Num_Vars = Model.Num_Vars
        and then not State.Is_Unbounded
-       and then Is_Kept (Model, Result, State, Slack),
-     Post   => Is_Kept (Model, Result, State, Slack)
+       and then Is_Kept (Model, Result, State, Tolerance),
+     Post   => Is_Kept (Model, Result, State, Tolerance)
        and then Is_Same_Search (State'Old, State)
        and then (if State.Is_Unbounded then State.Has_Ray)
        and then Result.Nodes = Result.Nodes'Old
@@ -778,12 +779,12 @@ is
    begin
       for Safely in Boolean loop
          Round_Point (Model, Node, Answer, Can_Rise, Safely, Point);
-         Offer_Point (Model, Point, Result, State, Slack);
+         Offer_Point (Model, Point, Result, State, Tolerance);
          exit when State.Is_Unbounded;
          pragma Loop_Invariant (not State.Is_Unbounded);
          pragma Loop_Invariant (Is_Same_Search (State'Loop_Entry, State));
          pragma Loop_Invariant (Result.Nodes = Result.Nodes'Loop_Entry);
-         pragma Loop_Invariant (Is_Kept (Model, Result, State, Slack));
+         pragma Loop_Invariant (Is_Kept (Model, Result, State, Tolerance));
       end loop;
    end Try_Points;
 
@@ -848,6 +849,34 @@ is
       end loop;
    end Choose_Branch;
 
+   --  One of the rows that allow no more than rounding errors is out of its
+   --  bounds for every point of the node. The certificates of the linear
+   --  programs cannot see that if it is by less than Tolerance.Primal for the
+   --  size of the bound.
+   procedure Find_Broken_Row
+     (Model     : Mixed_Problem;
+      Node      : Dense_Problem;
+      Tolerance : Tolerances;
+      I         : out Dimension)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, Node),
+     Post   => I <= Node.Num_Rows
+       and then (if I > 0 then Spec.Is_Out_Of_Reach (Node, I))
+   is
+   begin
+      I := 0;
+      for K in 1 .. Node.Num_Rows loop
+         if Is_Whole_Row (Model, K)
+           and then Certificates.Verify_Out_Of_Reach (Node, K, Tolerance)
+         then
+            I := K;
+            return;
+         end if;
+         pragma Loop_Invariant (I = 0);
+      end loop;
+   end Find_Broken_Row;
+
    --  Replaces the node at hand by two smaller ones, if there is a variable
    --  to split it by and room for them. The one with the smaller values comes
    --  next.
@@ -881,7 +910,8 @@ is
       Choose_Branch (Model, Node, Answer, J, Split);
       if J = 0 or else State.Open + 2 > Pool.Max_Nodes then
          State.Least := Long_Float'Min (State.Least, Bound);
-         State.Is_Undecided := True;
+         State.Is_Undecided := State.Is_Undecided or else J = 0;
+         State.Is_Stopped := State.Is_Stopped or else J > 0;
          Steps.Lemma_Closed (Model, Node, Pool, Old_State, State, Bound);
          return;
       end if;
@@ -906,14 +936,14 @@ is
    --  Uses the answer to the linear program of the node at hand, for which
    --  Floor was known to be a bound.
    procedure Examine
-     (Model  : Mixed_Problem;
-      Node   : in out Dense_Problem;
-      Answer : Solution;
-      Pool   : in out Node_Pool;
-      Result : in out Mixed_Solution;
-      State  : in out Search;
-      Floor  : Finite_Float;
-      Slack  : Tolerances)
+     (Model     : Mixed_Problem;
+      Node      : in out Dense_Problem;
+      Answer    : Solution;
+      Pool      : in out Node_Pool;
+      Result    : in out Mixed_Solution;
+      State     : in out Search;
+      Floor     : Finite_Float;
+      Tolerance : Tolerances)
    with
      Global => null,
      Pre    => Same_Size (Model, Node) and then Same_Shape (Node, Answer)
@@ -921,13 +951,13 @@ is
        and then State.Open < Pool.Max_Nodes
        and then Result.Num_Vars = Model.Num_Vars
        and then not State.Is_Unbounded
-       and then Is_Kept (Model, Result, State, Slack),
+       and then Is_Kept (Model, Result, State, Tolerance),
      Post   => State.Open <= Pool.Max_Nodes
        and then Result.Nodes = Result.Nodes'Old
-       and then Is_Kept (Model, Result, State, Slack),
+       and then Is_Kept (Model, Result, State, Tolerance),
      Contract_Cases =>
        (Is_Complete_With (Model, Node, Pool, State, Floor)
-          and then LP.Is_Proved (Node, Answer, Slack) =>
+          and then LP.Is_Proved (Node, Answer, Tolerance) =>
           Is_Complete (Model, Pool, State)
           and then Is_Node_Of (Model.Linear, Node),
         others => True)
@@ -938,12 +968,12 @@ is
    begin
       case Answer.Status is
          when Infeasible_Verified =>
-            Theorem_Empty_Node (Model, Node, Answer, Slack);
+            Theorem_Empty_Node (Model, Node, Answer, Tolerance);
 
          when Optimal_Verified =>
             if not State.Has_Ray then
                Bound := Signed (Model.Linear.Sense, Answer.Dual_Bound);
-               Theorem_Node_Bound (Model, Node, Answer, Slack);
+               Theorem_Node_Bound (Model, Node, Answer, Tolerance);
                if State.Is_Whole then
                   Theorem_Whole_Bound (Model, Node.Lower, Node.Upper, Bound);
                   Bound := Long_Float'Ceiling (Bound);
@@ -951,7 +981,7 @@ is
             end if;
             pragma Assert
               (if Is_Complete_With (Model, Node, Pool, State, Floor)
-                 and then LP.Is_Proved (Node, Answer, Slack)
+                 and then LP.Is_Proved (Node, Answer, Tolerance)
                then Is_Complete_With (Model, Node, Pool, State, Bound));
             Branch (Model, Node, Answer, Pool, State, Bound);
 
@@ -959,13 +989,13 @@ is
             --  The ray leaves variables with two bounds alone, and thus the
             --  whole numbers: it improves any feasible point. To find one,
             --  this node is the next one again, now without a cost.
-            Theorem_No_Ray (Node, Answer.X, Answer.Ray, Slack);
+            Theorem_No_Ray (Node, Answer.X, Answer.Ray, Tolerance);
             State.Has_Ray := True;
             State.Least := Finite_Float'First;
             Result.Ray := Answer.Ray;
             State.Is_Unbounded := State.Has_Point
               and then Certificates.Verify_Unbounded
-                         (Model.Linear, Result.X, Result.Ray, Slack);
+                         (Model.Linear, Result.X, Result.Ray, Tolerance);
             State.Open := State.Open + 1;
             Node.Cost := [others => 0.0];
 
@@ -982,19 +1012,19 @@ is
 
    --  What the search has shown
    procedure Conclude
-     (Model  : Mixed_Problem;
-      Pool   : Node_Pool;
-      Result : in out Mixed_Solution;
-      State  : Search;
-      Slack  : Tolerances)
+     (Model     : Mixed_Problem;
+      Pool      : Node_Pool;
+      Result    : in out Mixed_Solution;
+      State     : Search;
+      Tolerance : Tolerances)
    with
      Global => null,
      Pre    => Result.Num_Vars = Model.Num_Vars
        and then Pool.Num_Vars = Model.Num_Vars
        and then State.Open <= Pool.Max_Nodes
-       and then Is_Kept (Model, Result, State, Slack),
+       and then Is_Kept (Model, Result, State, Tolerance),
      Post   => Result.Nodes = Result.Nodes'Old
-       and then Is_Proved (Model, Result, Slack),
+       and then Is_Proved (Model, Result, Tolerance),
      Contract_Cases =>
        (Is_Complete (Model, Pool, State) => Holds_For_All (Model, Result),
         others => True)
@@ -1021,7 +1051,7 @@ is
          Result.Status := Feasible_Suboptimal;
          if Certificates.Verify_Gap
               (Model.Linear.Sense, Result.Objective, Result.Dual_Bound,
-               Slack.Gap)
+               Tolerance.Gap)
          then
             Result.Status := Optimal_Verified;
          end if;
@@ -1075,7 +1105,7 @@ is
       Result         : in out Mixed_Solution;
       State          : in out Search;
       Max_Iterations : Natural;
-      Slack          : Tolerances)
+      Tolerance      : Tolerances)
    with
      Global => null,
      Pre    => Work.Num_Vars = Model.Num_Vars
@@ -1084,12 +1114,12 @@ is
        and then State.Open in 1 .. Work.Max_Nodes
        and then not State.Is_Unbounded
        and then Result.Nodes < Natural'Last
-       and then Is_Kept (Model, Result, State, Slack),
+       and then Is_Kept (Model, Result, State, Tolerance),
      Post   => State.Open <= Work.Max_Nodes
        and then
        (if Result.Nodes = Result.Nodes'Old then State.Open < State.Open'Old
         else Result.Nodes = Result.Nodes'Old + 1)
-       and then Is_Kept (Model, Result, State, Slack),
+       and then Is_Kept (Model, Result, State, Tolerance),
      Contract_Cases =>
        (Is_On_Course (Model, Work, State) =>
           Is_On_Course (Model, Work, State),
@@ -1097,6 +1127,7 @@ is
    is
       pragma Assertion_Policy (Ghost => Ignore);
       Floor     : constant Finite_Float := Work.Pool.Floor (State.Open);
+      Row       : Dimension;
       Old_Node  : constant Dense_Problem := Work.Node with Ghost;
       Old_State : Search with Ghost;
    begin
@@ -1105,20 +1136,27 @@ is
       Steps.Lemma_Taken (Model, Work.Node, Work.Pool, State);
       State.Open := State.Open - 1;
       Old_State := State;
-      if State.Has_Point and then Is_Near (State.Best, Floor, Slack.Gap) then
+      if State.Has_Point and then Is_Near (State.Best, Floor, Tolerance.Gap)
+      then
          State.Least := Long_Float'Min (State.Least, Floor);
          Steps.Lemma_Closed
            (Model, Work.Node, Work.Pool, Old_State, State, Floor);
          return;
       end if;
 
+      Find_Broken_Row (Model, Work.Node, Tolerance, Row);
+      if Row > 0 then
+         Theorem_Broken_Row (Model, Work.Node, Row);
+         return;
+      end if;
+
       --  The memory may still hold the tableau of another problem.
       if Result.Nodes = 0 then
          LP.Solve
-           (Work.Node, Work.Simplex, Work.Answer, Max_Iterations, Slack);
+           (Work.Node, Work.Simplex, Work.Answer, Max_Iterations, Tolerance);
       else
          LP.Solve_Again
-           (Work.Node, Work.Simplex, Work.Answer, Max_Iterations, Slack);
+           (Work.Node, Work.Simplex, Work.Answer, Max_Iterations, Tolerance);
       end if;
       Result.Nodes := Result.Nodes + 1;
       Result.Iterations := Result.Iterations
@@ -1127,14 +1165,14 @@ is
       if Work.Answer.Status = Optimal_Verified then
          Try_Points
            (Model, Work.Node, Work.Answer, Work.Can_Rise, Work.Point, Result,
-            State, Slack);
+            State, Tolerance);
          Steps.Lemma_New_Point
            (Model, Work.Node, Work.Pool, Old_State, State, Floor);
       end if;
       if not State.Is_Unbounded then
          Examine
            (Model, Work.Node, Work.Answer, Work.Pool, Result, State, Floor,
-            Slack);
+            Tolerance);
       end if;
    end Look_At_Node;
 
@@ -1144,7 +1182,7 @@ is
       Result         : out Mixed_Solution;
       Max_Solves     : Natural := 100_000;
       Max_Iterations : Natural := 10_000;
-      Slack          : Tolerances := Default_Tolerances)
+      Tolerance      : Tolerances := Default_Tolerances)
    is
       pragma Assertion_Policy (Ghost => Ignore, Loop_Invariant => Ignore);
       Has_Bounds : constant Boolean := Spec.Has_All_Bounds (Model.Linear)
@@ -1164,16 +1202,16 @@ is
       loop
          pragma Loop_Invariant (State.Open <= Work.Max_Nodes);
          pragma Loop_Invariant (Result.Nodes <= Max_Solves);
-         pragma Loop_Invariant (Is_Kept (Model, Result, State, Slack));
+         pragma Loop_Invariant (Is_Kept (Model, Result, State, Tolerance));
          pragma Loop_Invariant
            (if Has_Bounds then Is_On_Course (Model, Work, State));
          pragma Loop_Variant
            (Increases => Result.Nodes, Decreases => State.Open);
          exit when State.Open = 0 or else Result.Nodes = Max_Solves
            or else State.Is_Unbounded;
-         Look_At_Node (Model, Work, Result, State, Max_Iterations, Slack);
+         Look_At_Node (Model, Work, Result, State, Max_Iterations, Tolerance);
       end loop;
-      Conclude (Model, Work.Pool, Result, State, Slack);
+      Conclude (Model, Work.Pool, Result, State, Tolerance);
    end Solve;
 
    ------------------------------

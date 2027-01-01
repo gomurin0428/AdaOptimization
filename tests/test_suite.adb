@@ -13,11 +13,10 @@ pragma Unreferenced (Optimization_C);  --  the C tests call it
 with QP_Tests;
 with Test_Support;
 
---  usage: test_suite [--stop] [group...], with the groups contracts (not in
---  test_suite_fast, see optimization_tests.gpr), certificates, flow, lp, mip,
---  qp and c_api; all of them by default. They do not depend on each other and
---  can run at the same time. --stop ends the run at the first failure, which
---  is enough to detect a mutant (adamutant.toml).
+--  usage: test_suite [--stop] [group...], with the groups contracts,
+--  certificates, flow, lp, mip, qp and c_api; all of them by default. They do
+--  not depend on each other and can run at the same time. --stop ends the run
+--  at the first failure, which is enough to detect a mutant (adamutant.toml).
 --
 --  test_suite --try GROUP FIRST LAST runs the random problems with these
 --  numbers instead, of any group but contracts and c_api.
@@ -97,9 +96,7 @@ begin
       end if;
    end loop;
    if not Is_Chosen then
-      if Test_Support.Checks_Contracts then
-         Run ("contracts");
-      end if;
+      Run ("contracts");
       Run ("certificates");
       Run ("flow");
       Run ("lp");

@@ -211,7 +211,7 @@ static void test_problem(int32_t (*call)(void), size_t size)
     REFUSE(ADAOPT_INVALID_VALUE, call(), double, row_min[0], NAN);
     REFUSE(ADAOPT_INVALID_VALUE, call(), double, row_max[0], NAN);
     refuse_tolerance(call, &tolerances.primal);
-    refuse_tolerance(call, &tolerances.dual);
+    refuse_tolerance(call, &tolerances.rounding);
     refuse_tolerance(call, &tolerances.gap);
 
     /* Two mistakes do not make it right. */

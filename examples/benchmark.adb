@@ -68,8 +68,13 @@ procedure Benchmark is
       Put_Time ("assignment," & Size'Image & " x" & Size'Image, Total, Runs);
    end Time_Assignments;
 
-   --  The most profit from products that share scarce resources
-   procedure Time_Linear_Programs (Num_Vars, Num_Rows, Runs : Positive) is
+   --  The most profit from products that share scarce resources, or the least
+   --  cost of a mixture that has enough of everything
+   type Linear_Kind is (Profit, Mixture);
+
+   procedure Time_Linear_Programs
+     (Kind : Linear_Kind; Num_Vars, Num_Rows, Runs : Positive)
+   is
       type Problem_Access is access LP.Dense_Problem;
       type Workspace_Access is access LP.Workspace;
       Model  : constant Problem_Access :=
@@ -80,11 +85,13 @@ procedure Benchmark is
       Start  : Time;
       Total  : Time_Span := Time_Span_Zero;
    begin
-      Model.Sense := Maximize;
+      Model.Sense := (if Kind = Profit then Maximize else Minimize);
       for Run in 1 .. Runs loop
          for J in 1 .. Num_Vars loop
             Model.Cost (J) := Between (1.0, 10.0);
-            Model.Upper (J) := Between (5.0, 50.0);
+            if Kind = Profit then
+               Model.Upper (J) := Between (5.0, 50.0);
+            end if;
          end loop;
          for I in 1 .. Num_Rows loop
             for J in 1 .. Num_Vars loop
@@ -92,7 +99,11 @@ procedure Benchmark is
                  (if Between (0.0, 1.0) < 0.3 then Between (0.1, 5.0)
                   else 0.0);
             end loop;
-            Model.Row_Max (I) := Between (50.0, 500.0);
+            if Kind = Profit then
+               Model.Row_Max (I) := Between (50.0, 500.0);
+            else
+               Model.Row_Min (I) := Between (50.0, 500.0);
+            end if;
          end loop;
          Start := Clock;
          LP.Solve (Model.all, Work.all, Result);
@@ -100,8 +111,8 @@ procedure Benchmark is
          Check (Result.Status);
       end loop;
       Put_Time
-        ("linear program," & Num_Vars'Image & " variables,"
-         & Num_Rows'Image & " rows", Total, Runs);
+        ((if Kind = Profit then "profit," else "mixture,") & Num_Vars'Image
+         & " variables," & Num_Rows'Image & " rows", Total, Runs);
    end Time_Linear_Programs;
 
    --  Each problem once from nothing, and once more with costs that have
@@ -205,10 +216,16 @@ begin
    Time_Assignments (Size => 16, Runs => 500);
    Time_Assignments (Size => 64, Runs => 200);
    Time_Assignments (Size => 256, Runs => 20);
-   Time_Linear_Programs (Num_Vars => 10, Num_Rows => 10, Runs => 500);
-   Time_Linear_Programs (Num_Vars => 50, Num_Rows => 30, Runs => 200);
-   Time_Linear_Programs (Num_Vars => 100, Num_Rows => 100, Runs => 50);
-   Time_Linear_Programs (Num_Vars => 300, Num_Rows => 200, Runs => 10);
+   Time_Linear_Programs (Profit, Num_Vars => 10, Num_Rows => 10, Runs => 500);
+   Time_Linear_Programs (Profit, Num_Vars => 50, Num_Rows => 30, Runs => 200);
+   Time_Linear_Programs
+     (Profit, Num_Vars => 100, Num_Rows => 100, Runs => 50);
+   Time_Linear_Programs
+     (Profit, Num_Vars => 300, Num_Rows => 200, Runs => 10);
+   Time_Linear_Programs
+     (Mixture, Num_Vars => 100, Num_Rows => 100, Runs => 50);
+   Time_Linear_Programs
+     (Mixture, Num_Vars => 300, Num_Rows => 200, Runs => 10);
    Time_Quadratic_Programs (Num_Vars => 10, Num_Rows => 10, Runs => 500);
    Time_Quadratic_Programs (Num_Vars => 30, Num_Rows => 30, Runs => 100);
    Time_Quadratic_Programs (Num_Vars => 100, Num_Rows => 50, Runs => 20);

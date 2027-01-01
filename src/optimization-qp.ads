@@ -34,7 +34,7 @@ is
 
    --  The status says what was proved (docs/formulations.md):
    --    Optimal_Verified: X satisfies the Karush-Kuhn-Tucker conditions
-   --      within Slack; for a convex objective it is the best there is
+   --      within Tolerance; for a convex objective it is the best there is
    --    Infeasible_Verified: Farkas shows that no point is feasible
    --    Unbounded_Verified: X is feasible and Ray improves it without end
    --    Nonconvex_Objective: the objective curves down along Ray
@@ -45,7 +45,7 @@ is
       Work           : in out Workspace;
       Result         : out Solve_Result;
       Max_Iterations : Natural := 10_000;
-      Slack          : Types.Tolerances := Types.Default_Tolerances)
+      Tolerance      : Types.Tolerances := Types.Default_Tolerances)
    with
      Global => null,
      Pre    => Work.Num_Vars = Model.Num_Vars
@@ -53,7 +53,7 @@ is
        and then Result.Num_Vars = Model.Num_Vars
        and then Result.Num_Rows = Model.Num_Rows,
      Post   => Result.Iterations <= Max_Iterations
-       and then Is_Proved (Model, Result, Slack);
+       and then Is_Proved (Model, Result, Tolerance);
 
    --  The same from the bounds that held at the answer of the last call with
    --  Work, which takes few steps if the problem has changed a little, as
@@ -65,7 +65,7 @@ is
       Work           : in out Workspace;
       Result         : out Solve_Result;
       Max_Iterations : Natural := 10_000;
-      Slack          : Types.Tolerances := Types.Default_Tolerances)
+      Tolerance      : Types.Tolerances := Types.Default_Tolerances)
    with
      Global => null,
      Pre    => Work.Num_Vars = Model.Num_Vars
@@ -73,22 +73,22 @@ is
        and then Result.Num_Vars = Model.Num_Vars
        and then Result.Num_Rows = Model.Num_Rows,
      Post   => Result.Iterations <= Max_Iterations
-       and then Is_Proved (Model, Result, Slack);
+       and then Is_Proved (Model, Result, Tolerance);
 
    --  What the status of an answer claims has passed its check.
    function Is_Proved
-     (Model  : Quadratic_Problem;
-      Result : Solve_Result;
-      Slack  : Types.Tolerances) return Boolean
+     (Model     : Quadratic_Problem;
+      Result    : Solve_Result;
+      Tolerance : Types.Tolerances) return Boolean
    is
      (case Result.Status is
         when Optimal_Verified    =>
-          Certificates.Verify_QP_Optimal (Model, Result, Slack),
+          Certificates.Verify_QP_Optimal (Model, Result, Tolerance),
         when Infeasible_Verified =>
-          Certificates.Verify_Infeasible (Model.Linear, Result, Slack),
+          Certificates.Verify_Infeasible (Model.Linear, Result, Tolerance),
         when Unbounded_Verified  =>
           Certificates.Verify_Unbounded
-            (Model, Result.X, Result.Ray, Slack),
+            (Model, Result.X, Result.Ray, Tolerance),
         when Nonconvex_Objective =>
           Certificates.Verify_Nonconvex (Model, Result.Ray),
         when Invalid_Model       => not Types.Is_Valid (Model),
@@ -126,8 +126,8 @@ private
 
       --  What counts as a rounding error: numbers of the point up to this
       --  part of the largest one, and slopes up to this size
-      Dust         : Tableau.Slack_Size := 0.0;
-      Least_Slope  : Tableau.Slack_Size := 0.0;
+      Dust         : Tableau.Small_Number := 0.0;
+      Least_Slope  : Tableau.Small_Number := 0.0;
    end record;
 
 end Optimization.QP;

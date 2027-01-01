@@ -1,7 +1,7 @@
 """Random problems for the differential tests, each from a random generator of
 its own (random.Random), so that a failure can be repeated by its number."""
 
-INFINITY = 1e30
+INFINITY = 1e20
 
 
 def _density(r):

@@ -326,20 +326,20 @@ is
    end Set_Values;
 
    procedure Set_Phase
-     (D : in out Dictionary; Slack : Slack_Size; Phase_One : out Boolean)
+     (D : in out Dictionary; Tolerance : Small_Number; Phase_One : out Boolean)
    is
    begin
       Phase_One := False;
       for I in 1 .. D.Num_Rows loop
          if Has_Low (D.B_Low (I))
            and then D.B_Value (I)
-                      < D.B_Low (I) - Margin (D.B_Low (I), Slack)
+                      < D.B_Low (I) - Margin (D.B_Low (I), Tolerance)
          then
             D.B_Cost (I) := -1.0;
             Phase_One := True;
          elsif Has_High (D.B_High (I))
            and then D.B_Value (I)
-                      > D.B_High (I) + Margin (D.B_High (I), Slack)
+                      > D.B_High (I) + Margin (D.B_High (I), Tolerance)
          then
             D.B_Cost (I) := 1.0;
             Phase_One := True;
@@ -501,19 +501,19 @@ is
    -----------
 
    procedure Choose_Column
-     (D     : Dictionary;
-      Bland : Boolean;
-      Slack : Slack_Size;
-      Q     : out Dimension;
-      Rises : out Boolean)
+     (D         : Dictionary;
+      Bland     : Boolean;
+      Tolerance : Small_Number;
+      Q         : out Dimension;
+      Rises     : out Boolean)
    is
-      Best   : Number := Slack;
+      Best   : Number := Tolerance;
       Usable : Boolean;
    begin
       Q := 0;
       Rises := True;
       for J in 1 .. D.Num_Vars loop
-         Usable := abs D.Price (J) > Slack
+         Usable := abs D.Price (J) > Tolerance
            and then D.N_Low (J) < D.N_High (J)
            and then
              (case Place_Of (D, D.N_Var (J)) is
@@ -538,7 +538,7 @@ is
    --  make no difference: Choose_Stop prefers a column whose own step is not
    --  longer than this, and among such columns the one with the least step.
    procedure Get_Longest
-     (D : Dictionary; Slack : Slack_Size; Longest : out Number)
+     (D : Dictionary; Tolerance : Small_Number; Longest : out Number)
    with
      Global => null,
      Pre    => Is_Dictionary (D)
@@ -549,23 +549,24 @@ is
       for I in 1 .. D.Num_Rows loop
          if abs D.B_Way (I) >= Pivot_Floor then
             Stop := Stop_Of
-              (D.B_Value (I), D.B_Low (I), D.B_High (I), D.B_Way (I), Slack);
+              (D.B_Value (I), D.B_Low (I), D.B_High (I), D.B_Way (I),
+               Tolerance);
             if abs Stop < No_Bound then
                Longest := Long_Float'Min
                  (Longest,
-                  Late_Step (D.B_Value (I), Stop, D.B_Way (I), Slack));
+                  Late_Step (D.B_Value (I), Stop, D.B_Way (I), Tolerance));
             end if;
          end if;
       end loop;
    end Get_Longest;
 
    procedure Choose_Stop
-     (D     : Dictionary;
-      Bland : Boolean;
-      Slack : Slack_Size;
-      R, K  : out Dimension;
-      Stop  : out Number;
-      Step  : out Number)
+     (D         : Dictionary;
+      Bland     : Boolean;
+      Tolerance : Small_Number;
+      R, K      : out Dimension;
+      Stop      : out Number;
+      Step      : out Number)
    is
       Longest : Number;
       Bound   : Number;
@@ -576,11 +577,12 @@ is
       K := 0;
       Stop := 0.0;
       Step := Limit;
-      Get_Longest (D, Slack, Longest);
+      Get_Longest (D, Tolerance, Longest);
       for J in 1 .. D.Num_Vars loop
          if abs D.N_Way (J) >= Pivot_Floor then
             Bound := Stop_Of
-              (D.N_Value (J), D.N_Low (J), D.N_High (J), D.N_Way (J), Slack);
+              (D.N_Value (J), D.N_Low (J), D.N_High (J), D.N_Way (J),
+               Tolerance);
             if abs Bound < No_Bound then
                Ratio := Exact_Step (D.N_Value (J), Bound, D.N_Way (J));
                if Ratio <= Longest and then Ratio < Step then
@@ -598,7 +600,8 @@ is
       for I in 1 .. D.Num_Rows loop
          if abs D.B_Way (I) >= Pivot_Floor then
             Bound := Stop_Of
-              (D.B_Value (I), D.B_Low (I), D.B_High (I), D.B_Way (I), Slack);
+              (D.B_Value (I), D.B_Low (I), D.B_High (I), D.B_Way (I),
+               Tolerance);
             if abs Bound < No_Bound then
                Ratio := Exact_Step (D.B_Value (I), Bound, D.B_Way (I));
                if Ratio <= Longest
@@ -694,7 +697,7 @@ is
    procedure Run
      (Model          : Dense_Problem;
       D              : in out Dictionary;
-      Slack          : Slack_Size;
+      Tolerance      : Small_Number;
       Max_Iterations : Natural;
       Count          : in out Natural;
       Ending         : out Outcome)
@@ -725,7 +728,7 @@ is
          pragma Loop_Invariant (Count <= Max_Iterations);
          pragma Loop_Variant (Increases => Count, Increases => Is_Fresh);
 
-         Set_Phase (D, Slack, Phase_One);
+         Set_Phase (D, Tolerance, Phase_One);
          if Phase_One and then not Was_One then
             if Returns = 0 then
                Ending := Failed;
@@ -760,7 +763,7 @@ is
             return;
          else
             Set_Way (D, Q, Rises);
-            Choose_Stop (D, Idle > Patience, Slack, R, K, Stop, Step);
+            Choose_Stop (D, Idle > Patience, Tolerance, R, K, Stop, Step);
             Count := Count + 1;
             Is_Fresh := False;
             if R = 0 and then K = 0 then

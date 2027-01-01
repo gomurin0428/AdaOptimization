@@ -118,11 +118,11 @@ static void test_lp(void)
     free(workspace);
 }
 
-/* A null pointer, an infinity and whatever is 1e30 or more in size: no
+/* A null pointer, an infinity and whatever is 1e20 or more in size: no
  * bound. */
 static void test_bounds(void)
 {
-    const double none[4] = {INFINITY, ADAOPT_INFINITY, 2e30, 1e300};
+    const double none[4] = {INFINITY, ADAOPT_INFINITY, 2e20, 1e300};
     const double cost[1] = {1.0}, a[1] = {1.0}, five[1] = {5.0};
     const size_t size = adaopt_lp_workspace_size(1, 1);
     void *workspace = allocate(size);

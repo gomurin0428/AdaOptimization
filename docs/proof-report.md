@@ -105,7 +105,7 @@ Random problems, solved through the C API and by HiGHS 1.12.0: 320,000 in this r
 | flow | 20,000 | infeasible 13227, optimal 6773, paths 79568 | 0 |
 | transportation | 20,000 | infeasible 1440, optimal 18560 | 0 |
 
-The certificate checker also gets the answers of HiGHS to the linear programs ("HiGHS answers certified"). It refuses the few in which a dual value is wrong by more than the default `Dual` tolerance of 1.0E-11 allows; HiGHS itself works with 1.0E-7.
+The certificate checker also gets the answers of HiGHS to the linear programs ("HiGHS answers certified"). It refuses the few in which a dual value is wrong by more than the default `Rounding` tolerance of 1.0E-11 allows; HiGHS itself works with 1.0E-7.
 
 HiGHS does not settle every problem. "Gave up" counts the quadratic programs that it does not solve in two attempts of two seconds, and "too high" those where it stops at a value above that of a point which is feasible in rational arithmetic. "Missed a ray" is an unbounded program for which it names a best point. The answers of this library to all of these pass every other check.
 
