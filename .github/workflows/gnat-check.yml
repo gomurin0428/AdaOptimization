@@ -1,0 +1,62 @@
+# A temporary experiment: which versions of GNAT crash on the two files in
+# crash/? (GNAT 16.1.0 does, GNAT 14.2.0 does not.)
+name: GNAT check
+
+on:
+  push:
+    branches: [claude/gnat-crash-check]
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    name: GNAT of Debian (unstable)
+    runs-on: ubuntu-24.04
+    container: debian:sid
+    timeout-minutes: 30
+    steps:
+      - name: Look for the packages
+        run: |
+          apt-get update -q > /dev/null
+          apt-cache search --names-only '^gnat-[0-9]+$'
+          apt-cache policy gcc-snapshot | head -4
+      - name: Install the compilers
+        run: |
+          packages=$(apt-cache search --names-only '^gnat-1[4-9]$' | cut -d' ' -f1)
+          for package in $packages gcc-snapshot; do
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends $package > /tmp/log 2>&1 || { echo "$package: not installed"; tail -3 /tmp/log; }
+          done
+      - name: The two files
+        run: |
+          mkdir crash; cd crash
+          cat > q.ads <<'END'
+          with Ada.Finalization;
+          package Q with Ghost is
+             type Cursor is new Ada.Finalization.Controlled with null record;
+             type Set is null record
+               with Iterable =>
+                 (First => First, Next => Next, Has_Element => Has_Element);
+             function First (S : Set) return Cursor;
+             function Next (S : Set; C : Cursor) return Cursor is (C);
+             function Has_Element (S : Set; C : Cursor) return Boolean;
+          end Q;
+          END
+          cat > p.adb <<'END'
+          with Q;
+          procedure P is
+             S : Q.Set with Ghost;
+          begin
+             pragma Assert (for all C in S => True);
+          end P;
+          END
+      - name: Compile them
+        run: |
+          cd crash
+          for gcc in /usr/bin/gcc-1[4-9] /usr/lib/gcc-snapshot/bin/gcc; do
+            [ -x "$gcc" ] || continue
+            echo "================ $gcc: $($gcc --version | head -1)"
+            $gcc -c p.adb && echo "compiled" || echo "exit status $?"
+            $gcc -c -gnata p.adb && echo "compiled with -gnata" || echo "exit status $?"
+          done
+          /usr/lib/gcc-snapshot/bin/gcc -v 2>&1 | tail -4 || true
