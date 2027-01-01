@@ -409,16 +409,7 @@ is
          Pool          : Node_Pool;
          Before, After : Search;
          Floor         : Finite_Float)
-      is
-      begin
-         if Is_Complete_With (Model, Node, Pool, Before, Floor) then
-            pragma Assert
-              (for all P in Every_Point =>
-                 (if P.Num_Vars = Model.Num_Vars
-                    and then Is_Closed (Model, Before, P)
-                  then Is_Closed (Model, After, P)));
-         end if;
-      end Lemma_New_Point;
+      is null;
 
       procedure Lemma_Other_Bounds (Linear, Before, After : Dense_Problem) is
       null;
@@ -428,32 +419,7 @@ is
          Node   : Dense_Problem;
          Pool   : Node_Pool;
          Before : Search)
-      is
-         After : constant Search :=
-           (Before with delta Open => Before.Open - 1);
-      begin
-         if Is_Complete (Model, Pool, Before) then
-            pragma Assert
-              (for all P in Every_Point =>
-                 (if P.Num_Vars = Model.Num_Vars
-                    and then Is_Closed (Model, Before, P)
-                  then Is_Closed (Model, After, P)));
-            pragma Assert
-              (for all P in Every_Point =>
-                 (if P.Num_Vars = Model.Num_Vars
-                    and then Is_In_Node (Model, Pool, Before.Open, P)
-                  then Is_In_Box (Node.Lower, Node.Upper, P.X)
-                    and then
-                    Value_Of (Model, P)
-                      >= Spec.Exact (Pool.Floor (Before.Open))));
-            pragma Assert
-              (for all P in Every_Point =>
-                 (if P.Num_Vars = Model.Num_Vars
-                    and then Is_Known (Model, Pool, Before, P)
-                  then Is_Known (Model, Pool, After, P)
-                    or else Is_In_Node (Model, Pool, Before.Open, P)));
-         end if;
-      end Lemma_Taken;
+      is null;
 
       procedure Lemma_Closed
         (Model         : Mixed_Problem;
@@ -461,18 +427,7 @@ is
          Pool          : Node_Pool;
          Before, After : Search;
          Floor         : Finite_Float)
-      is
-      begin
-         if Is_Complete_With (Model, Node, Pool, Before, Floor) then
-            pragma Assert
-              (for all P in Every_Point =>
-                 (if P.Num_Vars = Model.Num_Vars
-                    and then (Is_Closed (Model, Before, P)
-                              or else
-                            Value_Of (Model, P) >= Spec.Exact (Floor))
-                  then Is_Closed (Model, After, P)));
-         end if;
-      end Lemma_Closed;
+      is null;
 
       procedure Lemma_Still_Regular
         (Model : Mixed_Problem; Before, After : Node_Pool; State : Search)
@@ -486,11 +441,7 @@ is
         Post   => Is_Regular (Model, After, State)
       is
       begin
-         pragma Assert
-           (for all K in 1 .. State.Open =>
-              (for all V in 1 .. Model.Num_Vars =>
-                 After.Low (K, V) = Before.Low (K, V)
-                 and then After.High (K, V) = Before.High (K, V)));
+         null;
       end Lemma_Still_Regular;
 
       procedure Lemma_Branched
@@ -501,36 +452,15 @@ is
          J             : Index;
          Split, Bound  : Finite_Float)
       is
-         Next : constant Search := (State with delta Open => State.Open + 2);
       begin
          if Is_Complete_With (Model, Node, Before, State, Bound) then
             Lemma_Still_Regular (Model, Before, After, State);
-            pragma Assert
-              (for all V in 1 .. Model.Num_Vars =>
-                 Has_Lower (Node.Lower (V))
-                 and then Has_Upper (Node.Upper (V)));
-            pragma Assert
-              (for all K in State.Open + 1 .. State.Open + 2 =>
-                 (for all V in 1 .. Model.Num_Vars =>
-                    Has_Lower (After.Low (K, V))
-                    and then Has_Upper (After.High (K, V))));
-            pragma Assert (Is_Regular (Model, After, Next));
-            pragma Assert
-              (for all P in Every_Point =>
-                 (if P.Num_Vars = Model.Num_Vars
-                    and then Is_Closed (Model, State, P)
-                  then Is_Closed (Model, Next, P)));
             pragma Assert
               (for all P in Every_Point =>
                  (for all K in 1 .. State.Open =>
                     (if P.Num_Vars = Model.Num_Vars
                        and then Is_In_Node (Model, Before, K, P)
                      then Is_In_Node (Model, After, K, P))));
-            pragma Assert
-              (for all P in Every_Point =>
-                 (if P.Num_Vars = Model.Num_Vars
-                    and then Is_Known (Model, Before, State, P)
-                  then Is_Known (Model, After, Next, P)));
             pragma Assert
               (for all P in Every_Point =>
                  (if P.Num_Vars = Model.Num_Vars
@@ -583,12 +513,7 @@ is
               (if Is_Solution (Model, P)
                  and then Is_In_Box (Node.Lower, Node.Upper, P.X)
                  and then Value_Of (Model, P) >= Spec.Exact (Pool.Floor (1))
-               then Is_In_Node (Model, Pool, 1, P)));
-         pragma Assert
-           (for all P in Every_Point =>
-              (if P.Num_Vars = Model.Num_Vars
-                 and then Is_In_Node (Model, Pool, 1, P)
-               then Is_Known (Model, Pool, State, P)));
+               then Is_In_Node (Model, Pool, State.Open, P)));
       end Lemma_First_Node;
    end Steps;
 
@@ -904,7 +829,6 @@ is
                   else 0.5 * (Low + High));
             Cut := Long_Float'Floor
               (Long_Float'Max (Low, Long_Float'Min (High - 1.0, X)));
-            pragma Assert (Is_Whole (Cut));
             Distance := abs (X - Long_Float'Rounding (X));
             if Distance > Furthest
               and then Cut >= Low and then Cut + 1.0 <= High

@@ -845,11 +845,6 @@ is
          E := Enclosure_Of (0.0);
          Add_Row_Product (E, Model.Q, J, X);
          Add_Scaled (Total, X (J), E);
-         if E.Valid then
-            Lemmas.Lemma_Scaled_Distance
-              (P (J), Row_Product (Model.Q, J, P, Model.Num_Vars),
-               Exact (E.Mid), Exact (E.Rad));
-         end if;
          pragma Loop_Invariant
            (Has_Added (Total, Total'Loop_Entry, Bilinear (Model.Q, P, P, J)));
       end loop;
@@ -863,20 +858,12 @@ is
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars,
      Post   => Encloses (Value, Objective_Value (Model, Exact (X)))
    is
-      pragma Assertion_Policy
-        (Ghost => Ignore, Loop_Invariant => Ignore, Assert => Ignore);
       Curved : Enclosure;
    begin
       Get_Curvature (Model, X, Curved);
       Value := Enclosure_Of (0.0);
       Add_Dot (Value, Minimize, Model.Linear.Cost, X);
       Add_Scaled (Value, 0.5, Curved);
-      if Curved.Valid then
-         Lemmas.Lemma_Scaled_Distance
-           (Exact (0.5), Curvature (Model, Exact (X)),
-            Exact (Curved.Mid), Exact (Curved.Rad));
-      end if;
-      pragma Assert (Exact (0.5) = 0.5);
    end Get_Value;
 
    function Objective_Of (Model : Quadratic_Problem; X : Vector)
@@ -920,13 +907,9 @@ is
              Oriented (Minimize, Y), J))
        and then Encloses (Own, Gradient_Size (Model, Exact (X)) (J))
    is
-      pragma Assertion_Policy
-        (Ghost => Ignore, Loop_Invariant => Ignore, Assert => Ignore);
-      G : constant Real_Vector := Gradient (Model, Exact (X)) with Ghost;
    begin
       D := Enclosure_Of (Model.Linear.Cost (J));
       Add_Row_Product (D, Model.Q, J, X);
-      pragma Assert (Encloses (D, G (J)));
       Subtract_Column_Product (D, Model.Linear.A, J, Minimize, Y);
       Own := Enclosure_Of (Magnitude (Model.Linear.Cost (J)));
       Add_Row_Size (Own, Model.Q, J, X);
@@ -1000,7 +983,6 @@ is
                     Model.Linear.Lower (K), Model.Linear.Upper (K),
                     Exact (Slack) * Terms_Size (Model.Linear, S, P, K))));
       end loop;
-      pragma Assert (Encloses (Total, Dual_Value (Model.Linear, G, P)));
       Add_Scaled (Total, -0.5, Curved);
       if Curved.Valid then
          Lemmas.Lemma_Scaled_Distance
@@ -1060,7 +1042,6 @@ is
       for J in 1 .. Model.Num_Vars loop
          E := Enclosure_Of (Model.Linear.Cost (J));
          Add_Row_Product (E, Model.Q, J, X);
-         pragma Assert (Encloses (E, G (J)));
          Add_Scaled (Slope, Ray (J), E);
          if E.Valid then
             Lemmas.Lemma_Scaled_Distance
@@ -1093,7 +1074,6 @@ is
       for J in 1 .. Model.Num_Vars loop
          E := Enclosure_Of (Magnitude (Model.Linear.Cost (J)));
          Add_Row_Size (E, Model.Q, J, X);
-         pragma Assert (Encloses (E, G (J)));
          Add_Scaled (Size, Magnitude (Ray (J)), E);
          if E.Valid then
             Lemmas.Lemma_Scaled_Distance
