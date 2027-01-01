@@ -1,6 +1,6 @@
 # A temporary experiment. The two files in crash/ crash GNAT 15.3.0 and 16.2.0
-# and compile with 14.4.0 and the development version of GCC 17. Is commit
-# d9d35f1cb6de2053337af3b5c39747f5ef066eae of GCC the repair?
+# and compile with 14.4.0 and the development version of GCC 17 of 2026-11-30.
+# Which change repaired it?
 name: GNAT check
 
 on:
@@ -11,51 +11,37 @@ permissions:
   contents: read
 
 jobs:
-  repair:
-    name: GNAT 16.2.0 with and without the change
+  bisect:
+    name: The change that repaired it
     runs-on: ubuntu-24.04
     container: debian:sid
-    timeout-minutes: 120
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install what the build needs
         run: |
           apt-get update -q > /dev/null
           DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-            gnat-16 g++-16 make flex bison gawk curl ca-certificates xz-utils patch perl \
+            gnat-16 g++-16 make flex bison gawk git ccache ca-certificates perl python3 \
             libgmp-dev libmpfr-dev libmpc-dev libisl-dev zlib1g-dev > /tmp/log 2>&1 || tail -5 /tmp/log
-          gcc-16 --version | head -1
-      - name: Get the sources
-        run: |
-          curl -sSfL -o gcc.tar.gz https://github.com/gcc-mirror/gcc/archive/refs/tags/releases/gcc-16.2.0.tar.gz
-          mkdir src && tar -xzf gcc.tar.gz -C src --strip-components=1
-          curl -sSfL -o change.patch https://github.com/gcc-mirror/gcc/commit/d9d35f1cb6de2053337af3b5c39747f5ef066eae.patch
-          cat change.patch | head -60
-      - name: Build the front end as released
-        run: |
-          mkdir bin build
+          mkdir bin
           for tool in gcc g++ gnatmake gnatbind gnatlink gnatls; do ln -s /usr/bin/$tool-16 bin/$tool; done
-          export PATH="$PWD/bin:$PATH"
-          cd build
-          ../src/configure --enable-languages=c,ada --disable-bootstrap --disable-multilib --disable-libsanitizer \
-            --disable-nls --enable-checking=release CC=gcc CXX=g++ > ../configure.log 2>&1 || tail -20 ../configure.log
-          make -j4 all-gcc > ../make.log 2>&1 || { tail -30 ../make.log; exit 1; }
-          ls -la gcc/gnat1
-      - name: Compile the two files with it
+      - name: Get the history
         run: |
-          include=$(dirname "$(find /usr/lib/gcc -path '*16*adainclude/system.ads' | head -1)"); echo "$include"
-          cd crash
-          ../build/gcc/gnat1 -quiet -I "$include" p.adb -o p.s > ../before.txt 2>&1 && echo "as released: compiled" || echo "as released: exit status $?"
-          head -5 ../before.txt
-      - name: Apply the change and build again
+          git clone -q --shallow-since=2026-04-15 --single-branch --branch master https://github.com/gcc-mirror/gcc gcc
+          cd gcc; git log --oneline | wc -l; du -sh .git
+          git config --global --add safe.directory '*'
+          git log -1 --format='first: %h %cs %s' 376d03b7b44da2328952f0212314a1f8e1241543
+          git log -1 --format='last:  %h %cs %s' 60a806f9c687b5aa08702952e4a905ff30d796f7
+      - name: Both ends, then the search
         run: |
-          export PATH="$PWD/bin:$PATH"
-          (cd src && patch -p1 --dry-run < ../change.patch; patch -p1 < ../change.patch) || true
-          grep -n "No need to process ignored ghost declarations" src/gcc/ada/exp_ch7.adb
-          cd build && make -j4 all-gcc > ../make2.log 2>&1 || { tail -30 ../make2.log; exit 1; }
-      - name: Compile the two files with it
-        run: |
-          include=$(dirname "$(find /usr/lib/gcc -path '*16*adainclude/system.ads' | head -1)")
-          cd crash
-          ../build/gcc/gnat1 -quiet -I "$include" p.adb -o p.s > ../after.txt 2>&1 && echo "with the change: compiled" || echo "with the change: exit status $?"
-          head -5 ../after.txt
+          export PATH="$PWD/bin:$PATH" CCACHE_MAXSIZE=8G
+          work=$PWD; cp step.sh /tmp/step.sh
+          cd gcc
+          git checkout -q 60a806f9c687b5aa08702952e4a905ff30d796f7; sh /tmp/step.sh "$work" && exit 1
+          git checkout -q 376d03b7b44da2328952f0212314a1f8e1241543; sh /tmp/step.sh "$work" || exit 1
+          git bisect start --term-old=crashes --term-new=compiles \
+            60a806f9c687b5aa08702952e4a905ff30d796f7 376d03b7b44da2328952f0212314a1f8e1241543 -- gcc/ada
+          git bisect run sh /tmp/step.sh "$work" 2>&1 | grep "STEP\|Bisecting\|first\|^[0-9a-f]\{40\}"
+          echo "== the log"; git bisect log
+          echo "== the change"; git show --format=fuller refs/bisect/compiles | head -400
