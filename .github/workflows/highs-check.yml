@@ -1,5 +1,5 @@
-# A temporary experiment: which changes between HiGHS 1.15.1 and 1.16.0 repair
-# the wrong answers that have another reason than issue 3274?
+# A temporary experiment: the comparison of the library with HiGHS 1.16.1
+# before the change of its Python code goes into the pull request.
 name: HiGHS check
 
 on:
@@ -10,29 +10,31 @@ permissions:
   contents: read
 
 jobs:
-  find:
-    name: The repair of ${{ matrix.case }}
+  compare:
+    name: Comparison with HiGHS 1.16.1
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        case: [infeasible, unbounded, value]
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Source
+        with:
+          path: check
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 67b466e46403fb41bf5ed99955bf799c8f28216a
+          path: library
+      - name: Install Ada toolchain
+        working-directory: library
+        run: bash .github/scripts/install-ada.sh "$HOME/ada-toolchain" gnat_native=16.1.0 gprbuild=26.0.1
+      - name: Install HiGHS
+        working-directory: library
         run: |
-          git clone -q --filter=blob:none https://github.com/ERGO-Code/HiGHS highs
-          python3 -m venv venv
-          venv/bin/python -m pip install -q --disable-pip-version-check numpy
-          venv/bin/python write_cases.py cases
-      - name: Search
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -q --disable-pip-version-check -r tests/differential/requirements.txt
+      - name: As in the CI
+        working-directory: library
+        run: make diff-test PYTHON=.venv/bin/python
+      - name: More problems, and all solved again
+        working-directory: library
         run: |
-          cd highs
-          git checkout -q v1.15.1; bash ../step.sh ${{ matrix.case }}; echo "1.15.1: exit $?"
-          git checkout -q v1.16.0; bash ../step.sh ${{ matrix.case }}; echo "1.16.0: exit $?"
-          git bisect start --first-parent --term-old=wrong --term-new=right
-          git bisect wrong v1.15.1
-          git bisect right v1.16.0
-          git bisect run bash ../step.sh ${{ matrix.case }}
-          git bisect log | tail -3
+          .venv/bin/python tests/differential/run_highs_oracle.py --count 8000 --seed 505 --jobs 4
+          .venv/bin/python ../check/again.py tests/differential
