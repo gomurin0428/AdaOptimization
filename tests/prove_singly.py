@@ -31,8 +31,10 @@ from mutant_prove import NOTHING_TO_PROVE, command_for, forget_results
 from mutation_units import FOLDERS, ROOT, proved_sources, unit_file
 from proof_steps import read_limits
 
-FAILED = re.compile(r"^\S+: (?:high|medium|low|error): .*|^gnatprove: .*",
-                    re.M)
+# A message of GNATprove: its place is before it, or, since release 16, in the
+# line after it.
+FAILED = re.compile(r"^(?:\S+:)? (?:high|medium|low|error): .*(?:\n--> .*)?"
+                    r"|^gnatprove: .*", re.M)
 
 
 def copy_project(folder: Path) -> Path:
