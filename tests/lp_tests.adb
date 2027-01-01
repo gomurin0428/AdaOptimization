@@ -613,9 +613,9 @@ package body LP_Tests is
          for Number in 1 .. 20_000 loop
             Try (Number);
          end loop;
-         Check (Pivots <= 831_700,
+         Check (Pivots <= 638_000,
                 "a slower method:" & Pivots'Image & " pivots");
-         Check (Unsolved <= 5 and then Unsolved_Fine <= 25,
+         Check (Unsolved <= 5 and then Unsolved_Fine <= 22,
                 "problems without an answer:" & Unsolved'Image
                 & Unsolved_Fine'Image);
       end if;

@@ -44,6 +44,11 @@ is
       Row_Price : Number_Vector (1 .. Num_Rows) := [others => 0.0];
       Col_Price : Number_Vector (1 .. Num_Vars) := [others => 0.0];
 
+      --  For the primal method: about how far all variables move, squared,
+      --  when the one of this row or column moves by one (Devex)
+      Row_Weight : Number_Vector (1 .. Num_Rows) := [others => 1.0];
+      Col_Weight : Number_Vector (1 .. Num_Vars) := [others => 1.0];
+
       --  The column and the row of a pivot, and room for more
       Column : Number_Vector (1 .. Num_Rows) := [others => 0.0];
       Row    : Number_Vector (1 .. Num_Rows) := [others => 0.0];
