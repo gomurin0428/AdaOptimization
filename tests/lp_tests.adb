@@ -557,6 +557,31 @@ package body LP_Tests is
                   Rounds => 3);
    end Try_Again;
 
+   --  Many of these have no answer that a certificate proves, but whatever
+   --  the status is, it is right, and nothing overflows.
+   procedure Try_Extreme (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, 12);
+         M      : constant Index := Int (1, 12);
+         Model  : Dense_Problem (N, M);
+         Work   : LP.Workspace (N, M);
+         Result : LP.Solve_Result (N, M);
+      begin
+         Set_Extreme (Model);
+         LP.Solve (Model, Work, Result);
+         Check (LP.Is_Proved (Model, Result, Default_Tolerances),
+                "extreme LP" & Number'Image & ": " & Result.Status'Image);
+         Model.Cost (1) := Model.Cost (N);
+         Model.Lower (1) := -No_Bound;
+         LP.Solve_Again (Model, Work, Result);
+         Check (LP.Is_Proved (Model, Result, Default_Tolerances),
+                "extreme LP" & Number'Image & ", again: "
+                & Result.Status'Image);
+      end;
+   end Try_Extreme;
+
    procedure Try (Number : Positive) is
    begin
       Try_Hard (Number);
@@ -565,6 +590,7 @@ package body LP_Tests is
       Try_Limit (Number);
       Try_Fine (Number);
       Try_Again (Number);
+      Try_Extreme (Number);
    end Try;
 
    procedure Run is

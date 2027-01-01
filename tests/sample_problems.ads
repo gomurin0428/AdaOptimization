@@ -41,6 +41,11 @@ package Sample_Problems is
    procedure Set_Hard (Model : out Quadratic_Problem; Answer : out Solution)
    with Pre => Same_Shape (Model.Linear, Answer);
 
+   --  Numbers from the smallest to the largest that a problem may have. Most
+   --  of these problems are too hard; no number on the way may overflow.
+   procedure Set_Extreme (Model : out Dense_Problem);
+   procedure Set_Extreme (Model : out Quadratic_Problem);
+
    --  The same problem in other units: each row and each variable is
    --  multiplied by a power of two between 2.0 ** (-10) and 2.0 ** 10. No
    --  number is rounded, and the objective stays as it is.
@@ -66,7 +71,8 @@ package Sample_Problems is
    procedure Set_Unbounded (Model : out Dense_Problem; Answer : out Solution)
    with Pre => Same_Shape (Model, Answer);
 
-   --  Numbers in each part of an answer, none of which a solver may leave
+   --  A status that no solver of linear or quadratic programs gives, and
+   --  numbers in each part of the answer, none of which a solver may leave
    procedure Fill (Answer : in out Solution);
 
    --  The parts that the status of an answer says nothing about are zero.

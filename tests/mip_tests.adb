@@ -165,6 +165,9 @@ package body MIP_Tests is
       Add_Up (Result);
 
       --  What the workspace and the result hold from before does not matter.
+      Again.Status := Nonconvex_Objective;
+      Again.Nodes := 7;
+      Again.Iterations := 7;
       Again.Objective := 7.0;
       Again.Dual_Bound := 7.0;
       Again.X := [others => 7.0];
@@ -729,11 +732,38 @@ package body MIP_Tests is
       Add_Up (Result);
    end Try_Lots;
 
+   --  Whatever the status is, it is right, and nothing overflows.
+   procedure Try_Extreme (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, 6);
+         M      : constant Index := Int (1, 6);
+         Model  : Mixed_Problem (N, M);
+         Work   : MIP.Workspace (N, M, Max_Nodes => 10);
+         Result : Mixed_Solution (N);
+      begin
+         Set_Extreme (Model.Linear);
+         for J in 1 .. N loop
+            Model.Is_Integer (J) := Chance (60);
+            if Model.Is_Integer (J) then
+               Model.Linear.Lower (J) :=
+                 (if Chance (50) then 0.0 else -(10.0 ** Int (0, 9)));
+               Model.Linear.Upper (J) := 10.0 ** Int (0, 9);
+            end if;
+         end loop;
+         MIP.Solve (Model, Work, Result, Max_Solves => 20);
+         Check (MIP.Is_Proved (Model, Result, Default_Tolerances),
+                "extreme MIP" & Number'Image & ": " & Result.Status'Image);
+      end;
+   end Try_Extreme;
+
    procedure Try (Number : Positive) is
    begin
       Try_Any (Number);
       Try_Row (Number);
       Try_Hard (Number);
+      Try_Extreme (Number);
       Try_Knapsack (Number);
       Seed (Number);
       Try_Lots (Number, Lots => Int (1, 5), Lines => Int (1, 3));

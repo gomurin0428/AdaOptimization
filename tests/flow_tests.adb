@@ -58,6 +58,9 @@ package body Flow_Tests is
               [for J in 1 .. Cols => Cost_Between (-Size, Size)]];
          Work   : Flow.Assignment_Workspace (Cols);
          Answer : Assignment (Rows, Cols);
+         Again  : Assignment (Rows, Cols) :=
+           (Rows, Cols, Col_Of | Row_Of => [others => 1],
+            Row_Price | Col_Price => [others => 7], Total => 7);
       begin
          Flow.Solve_Assignment (Cost, Work, Answer);
          Check
@@ -68,6 +71,11 @@ package body Flow_Tests is
            ((for all I in 1 .. Rows =>
                Answer.Row_Of (Answer.Col_Of (I)) = I),
             Name & ": two rows have the same column");
+
+         --  What the workspace and the result hold from before does not
+         --  matter.
+         Flow.Solve_Assignment (Cost, Work, Again);
+         Check (Again = Answer, Name & ": another answer the next time");
       end;
    end Try_Assignment;
 
@@ -133,6 +141,75 @@ package body Flow_Tests is
       (if Answer.Status /= Infeasible_Verified
        then (for all Is_In of Answer.Cut => not Is_In)));
 
+   --  What proves that a flow is optimal, and that there is none
+   --  (docs/formulations.md)
+
+   function Are_Right (Net : Network; Answer : Flow_Solution) return Boolean
+   is
+     (for all A in 1 .. Net.Num_Arcs =>
+        (declare
+           Way_Up : constant Int64 :=
+             Answer.Potential (Net.To (A)) - Answer.Potential (Net.From (A));
+         begin
+           (if Answer.Flow (A) < Net.Capacity (A) then Way_Up <= Net.Cost (A))
+           and then (if Answer.Flow (A) > 0 then Way_Up >= Net.Cost (A))));
+
+   function Is_Cut_Off (Net : Network; Cut : Node_Set) return Boolean is
+      Supply, Leaving, Arriving : Int64 := 0;
+   begin
+      for V in Cut'Range loop
+         Supply := Supply + (if Cut (V) then Net.Supply (V) else 0);
+      end loop;
+      for A in 1 .. Net.Num_Arcs loop
+         if Cut (Net.From (A)) /= Cut (Net.To (A)) then
+            if Cut (Net.From (A)) then
+               Leaving := Leaving + Net.Capacity (A);
+            else
+               Arriving := Arriving + Net.Capacity (A);
+            end if;
+         end if;
+      end loop;
+      return Supply not in -Arriving .. Leaving;
+   end Is_Cut_Off;
+
+   --  Other prices and other sets of nodes: some of them prove as much. No
+   --  other status proves anything.
+   procedure Check_Verdicts
+     (Net    : Network;
+      Answer : Flow_Solution;
+      Work   : in out Flow.Flow_Workspace;
+      Name   : String)
+   is
+      Other    : Flow_Solution := Answer;
+      Verified : Boolean;
+   begin
+      if Answer.Status = Optimal_Verified then
+         for V in 1 .. Net.Num_Nodes loop
+            Other.Potential (V) := Answer.Potential (V) + Cost_Between (-3, 3);
+            Flow.Verify (Net, Other, Work, Verified);
+            Check (Verified = Are_Right (Net, Other),
+                   Name & ": a wrong verdict on prices");
+         end loop;
+      end if;
+      Other.Status := Infeasible_Verified;
+      for Round in 1 .. 4 loop
+         for V in 1 .. Net.Num_Nodes loop
+            Other.Cut (V) := Chance (50);
+         end loop;
+         Flow.Verify (Net, Other, Work, Verified);
+         Check (Verified = Is_Cut_Off (Net, Other.Cut),
+                Name & ": a wrong verdict on a set of nodes");
+      end loop;
+      Other := Answer;
+      for Status in Solve_Status loop
+         if Status not in Optimal_Verified | Infeasible_Verified then
+            Other.Status := Status;
+            Flow.Verify (Net, Other, Work, Verified);
+            Check (not Verified, Name & ": verified as " & Status'Image);
+         end if;
+      end loop;
+   end Check_Verdicts;
+
    --  The network as a linear program: a row for each node, a variable for
    --  each arc. Not where its contracts are checked, which takes long.
    procedure Compare_With_LP
@@ -189,6 +266,7 @@ package body Flow_Tests is
 
          --  What the workspace and the result hold from before does not
          --  matter.
+         Again.Status := Unbounded_Verified;
          Again.Flow := [others => 7];
          Again.Total := 7;
          Again.Potential := [others => 7];
@@ -220,6 +298,7 @@ package body Flow_Tests is
             Flow.Verify (Net, Again, Work, Verified);
             Check (not Verified, Name & ": a flow that is none");
          end if;
+         Check_Verdicts (Net, Answer, Work, Name);
 
          --  One path less than needed
          if Answer.Iterations > 0 then
@@ -255,25 +334,60 @@ package body Flow_Tests is
       Flow.Solve (Net, Work, Answer);
       Check (Answer.Status = Invalid_Model and then Is_Clean (Answer),
              "a total beyond 64 bits");
+      Net.Cost := [-Max_Cost, -Max_Cost, -Max_Cost];
+      Flow.Solve (Net, Work, Answer);
+      Check (Answer.Status = Invalid_Model and then Is_Clean (Answer),
+             "a total beyond 64 bits below zero");
       Net.Cost := [10 ** 6, 10 ** 6, Max_Cost];
       Flow.Solve (Net, Work, Answer);
       Check (Answer.Status = Optimal_Verified
              and then Answer.Total = 2 * 10 ** 18, "a very large total");
 
+      --  Arcs in a row whose total reaches its limit, or passes it
+      declare
+         Row    : Network (6, 5);
+         Memory : Flow.Flow_Workspace (6, 5);
+         Result : Flow_Solution (6, 5);
+      begin
+         Row.Supply := [1 => Max_Flow, 6 => -Max_Flow, others => 0];
+         Row.From := [1, 2, 3, 4, 5];
+         Row.To := [2, 3, 4, 5, 6];
+         Row.Capacity := [others => Max_Flow];
+         for Unit in Cost_Value range -1 .. 1 loop
+            Row.Cost := [5 => 0, others => Unit * 10 ** 6];
+            Flow.Solve (Row, Memory, Result);
+            Check (Result.Status = Optimal_Verified
+                   and then Result.Total = Unit * 4 * 10 ** 18,
+                   "the largest total, times" & Unit'Image);
+            if Unit /= 0 then
+               Row.Cost (5) := Unit;
+               Flow.Solve (Row, Memory, Result);
+               Check (Result.Status = Invalid_Model and then Is_Clean (Result),
+                      "more than the largest total, times" & Unit'Image);
+            end if;
+         end loop;
+      end;
+
       --  An arc to a node that is not there, and one from there
       declare
-         Wrong  : Network (2, 1);
-         Memory : Flow.Flow_Workspace (2, 1);
-         Result : Flow_Solution (2, 1);
+         Wrong    : Network (2, 1);
+         Memory   : Flow.Flow_Workspace (2, 1);
+         Result   : Flow_Solution (2, 1);
+         Verified : Boolean;
       begin
-         Wrong.To := [3];
-         Flow.Solve (Wrong, Memory, Result);
-         Check (Result.Status = Invalid_Model and then Is_Clean (Result),
-                "an arc to nowhere");
-         Wrong.From := [3];
-         Wrong.To := [2];
-         Flow.Solve (Wrong, Memory, Result);
-         Check (Result.Status = Invalid_Model, "an arc from nowhere");
+         for Is_End in Boolean loop
+            Wrong.From := [(if Is_End then 1 else 3)];
+            Wrong.To := [(if Is_End then 3 else 2)];
+            for Status in Solve_Status loop
+               Result.Status := Status;
+               Flow.Verify (Wrong, Result, Memory, Verified);
+               Check (not Verified,
+                      "an arc to or from nowhere, " & Status'Image);
+               Flow.Solve (Wrong, Memory, Result);
+               Check (Result.Status = Invalid_Model and then Is_Clean (Result),
+                      "an arc to or from nowhere");
+            end loop;
+         end loop;
       end;
 
       --  Nothing at all
@@ -339,13 +453,27 @@ package body Flow_Tests is
       end;
    end Try_Transportation;
 
-   procedure Test_Too_Many_Goods is
-      Net  : Network (Flow.Num_Nodes (2, 1), Flow.Num_Arcs (2, 1));
+   --  Supplies and demands that reach their limit, or pass it
+   procedure Test_Many_Goods is
+      Net  : Network (Flow.Num_Nodes (2, 2), Flow.Num_Arcs (2, 2));
+      Cost : constant Cost_Matrix := [[1, 2], [3, 4]];
       Good : Boolean;
    begin
-      Flow.Set_Transportation ([[1], [1]], [Max_Flow, 1], [1], Net, Good);
-      Check (not Good, "more goods than Max_Flow");
-   end Test_Too_Many_Goods;
+      for Supply in Flow_Value range 0 .. 1 loop
+         for Demand in Flow_Value range 0 .. 1 loop
+            Flow.Set_Transportation
+              (Cost, [Max_Flow, Supply], [Demand, Max_Flow], Net, Good);
+            Check (Good = (Supply + Demand = 0),
+                   "goods beyond Max_Flow:" & Supply'Image & Demand'Image);
+         end loop;
+      end loop;
+      Flow.Set_Transportation
+        (Cost, [Max_Flow, Max_Flow], [0, 0], Net, Good);
+      Check (not Good, "goods that nobody needs");
+      Flow.Set_Transportation
+        (Cost, [0, 0], [Max_Flow, Max_Flow], Net, Good);
+      Check (not Good, "goods that nobody has");
+   end Test_Many_Goods;
 
    procedure Try (Number : Positive) is
    begin
@@ -359,7 +487,7 @@ package body Flow_Tests is
       Seed (3);
       Test_Large_Costs;
       Test_Special_Networks;
-      Test_Too_Many_Goods;
+      Test_Many_Goods;
       if Checks_Contracts then
          for Number in 1 .. 100 loop
             Try (Number);

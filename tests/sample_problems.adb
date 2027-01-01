@@ -316,6 +316,62 @@ package body Sample_Problems is
       end loop;
    end Set_Hard;
 
+   -----------------
+   -- Set_Extreme --
+   -----------------
+
+   --  Plus or minus a power of ten
+   function Power (Least, Greatest : Integer) return Bound_Float is
+     ((if Chance (50) then -1.0 else 1.0) * 10.0 ** Int (Least, Greatest));
+
+   procedure Set_Extreme (Model : out Dense_Problem) is
+      Density : constant Natural := Int (20, 100);
+      Least   : constant Integer := Int (-15, 15);
+      B       : Bound_Float;
+   begin
+      Model.Sense := (if Chance (50) then Minimize else Maximize);
+      for J in 1 .. Model.Num_Vars loop
+         Model.Cost (J) := (if Chance (50) then Power (-15, 15) else 0.0);
+         Model.Lower (J) :=
+           (if Chance (50) then 0.0
+            elsif Chance (30) then -(10.0 ** Int (-15, 29))
+            else -No_Bound);
+         Model.Upper (J) :=
+           (if Chance (20) then 10.0 ** Int (-15, 29) else No_Bound);
+         for I in 1 .. Model.Num_Rows loop
+            Model.A (I, J) :=
+              (if Chance (Density) then Power (Least, 15) else 0.0);
+         end loop;
+      end loop;
+      for I in 1 .. Model.Num_Rows loop
+         B := Power (-15, 28);
+         Model.Row_Min (I) := (if Chance (50) then B else -No_Bound);
+         Model.Row_Max (I) :=
+           (case Int (0, 3) is
+              when 0      => No_Bound,
+              when 1      => B,
+              when others => B + 10.0 ** Int (-15, 28));
+      end loop;
+   end Set_Extreme;
+
+   procedure Set_Extreme (Model : out Quadratic_Problem) is
+      Root : Vector (1 .. Model.Num_Vars);
+   begin
+      Set_Extreme (Model.Linear);
+      Model.Linear.Sense := Minimize;
+      for V of Root loop
+         V := (if Chance (50) then Power (-7, 7) else 0.0);
+      end loop;
+      for I in Root'Range loop
+         for J in Root'Range loop
+            Model.Q (I, J) := Root (I) * Root (J);
+         end loop;
+         if Chance (30) then
+            Model.Q (I, I) := Model.Q (I, I) + 10.0 ** Int (-15, 14);
+         end if;
+      end loop;
+   end Set_Extreme;
+
    ------------------
    -- Change_Units --
    ------------------
@@ -489,6 +545,8 @@ package body Sample_Problems is
 
    procedure Fill (Answer : in out Solution) is
    begin
+      Answer.Status := Feasible_Suboptimal;
+      Answer.Iterations := Natural'Last;
       Answer.Objective := 7.0;
       Answer.Dual_Bound := 7.0;
       Answer.X := [others => 7.0];

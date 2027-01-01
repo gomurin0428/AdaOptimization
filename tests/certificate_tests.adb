@@ -409,8 +409,11 @@ package body Certificate_Tests is
       use Optimization.Linalg;
       use type Spec.Real;
 
+      --  Now and then, a product is too small for all or any of its digits.
       function Any return Finite_Float is
-        ((Real - 0.5) * 10.0 ** Int (-20, 20));
+        ((Real - 0.5)
+           * 10.0 ** (if Chance (10) then Int (-180, -140)
+                      else Int (-20, 20)));
 
       E, Before : Enclosure;
       A, B      : Finite_Float;
@@ -447,7 +450,8 @@ package body Certificate_Tests is
          pragma Assert
            (Spec.Exact (Product_Down (R, Q))
               <= Spec.Exact (R) * Spec.Exact (Q));
-         Check (Product_Down (R, Q) >= R * Q * (1.0 - 1.0E-14),
+         Check (Product_Down (R, Q) >= R * Q * (1.0 - 1.0E-14)
+                or else R * Q <= 1.0E-280,
                 "a product that is much too small");
 
          E := Enclosure_Of (1.0);
@@ -483,10 +487,77 @@ package body Certificate_Tests is
                0.0 - Spec.Column_Product
                        (M, 3, Spec.Oriented (Minimize, X), N)));
       end loop;
-      E := Enclosure_Of (1.0E150);
-      Add_Product (E, 1.0E100, 1.0E100);
-      Check (not E.Valid, "a sum beyond the range");
    end Test_Enclosures;
+
+   --  Nothing is known about a value that may have left the range. Each of
+   --  these goes past one limit only.
+   procedure Test_Range is
+      use Optimization.Linalg;
+
+      Last : constant Finite_Float := Finite_Float'Last;
+      E    : Enclosure;
+      Sign : Finite_Float := 1.0;
+
+      --  Is E + A * B in range?
+      function Has_Sum
+        (Mid : Finite_Float; Rad : Radius; A, B : Finite_Float) return Boolean
+      is
+         Next : Enclosure := (Mid, Rad, Valid => True);
+      begin
+         Add_Product (Next, A, B);
+         return Next.Valid;
+      end Has_Sum;
+
+      --  Is a radius that grows by A * B?
+      function Has_Radius (Rad, A, B : Radius) return Boolean is
+         Next : Enclosure := (1.0, Rad, Valid => True);
+      begin
+         Widen (Next, A, B);
+         return Next.Valid;
+      end Has_Radius;
+   begin
+      for Number in 1 .. 2 loop
+         Check (Has_Sum (0.4 * Sign * Last, 0.0, 0.5 * Sign * Last, 1.0),
+                "a large sum");
+         Check (not Has_Sum (0.9 * Sign * Last, 0.0, 0.9 * Sign * Last, 1.0),
+                "a sum beyond the range");
+         Check (not Has_Sum (-Sign * Last, 0.0, 1.5E75 * Sign, 1.0E75),
+                "a product beyond the range in a sum within it");
+         Check (not Has_Sum (0.0, Last, Sign, 1.0),
+                "a sum with a radius beyond the range");
+         Sign := -1.0;
+      end loop;
+
+      Check (Has_Radius (0.4 * Last, 0.5 * Last, 1.0), "a large radius");
+      Check (not Has_Radius (0.0, 1.0E100, 1.0E100),
+             "a product beyond the range as a radius");
+      Check (not Has_Radius (0.0, Last, 1.0),
+             "a product that leaves the range when it is rounded up");
+      Check (not Has_Radius (0.9 * Last, 0.9 * Last, 1.0),
+             "a radius beyond the range");
+
+      Check (Product_Down (1.0E100, 1.0E100) = Last,
+             "the lower end of a product beyond the range");
+      Check (Product_Down (1.0E-200, 1.0E-200) = 0.0,
+             "the lower end of a product too small for a float");
+
+      --  What is unknown stays so, and so does all that contains it.
+      for Is_Known in Boolean loop
+         E := (2.0, 1.0, Valid => Is_Known);
+         Check (Opposite (E).Valid = Is_Known
+                and then Surely_Nonnegative (E) = Is_Known, "its sign");
+         Add_Product (E, 1.0, 1.0);
+         Check (E.Valid = Is_Known, "a product more");
+         Widen (E, 1.0, 1.0);
+         Check (E.Valid = Is_Known, "a wider radius");
+         for Is_Added_Known in Boolean loop
+            E.Valid := Is_Known;
+            Add_Scaled (E, 1.0, (2.0, 1.0, Valid => Is_Added_Known));
+            Check (E.Valid = (Is_Known and then Is_Added_Known),
+                   "another enclosure more");
+         end loop;
+      end loop;
+   end Test_Range;
 
    procedure Try (Number : Positive) is
    begin
@@ -504,6 +575,7 @@ package body Certificate_Tests is
       Test_Quadratic_Form;
       Test_Nonconvex;
       Test_Enclosures;
+      Test_Range;
       for Number in 1 .. (if Checks_Contracts then 20 else 5000) loop
          Try (Number);
       end loop;

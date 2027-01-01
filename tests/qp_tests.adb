@@ -155,6 +155,44 @@ package body QP_Tests is
       end;
    end Test_Known;
 
+   --  A row that many variables move together, each of them by less than a
+   --  pivot needs. From seven variables on, this is too hard, which the
+   --  solver has to notice after a few steps.
+   procedure Test_Small_Pivots is
+      Target : constant := 1.0E9;
+   begin
+      for N in 2 .. 16 loop
+         declare
+            Model  : Quadratic_Problem (N, 1);
+            Work   : QP.Workspace (N, 1);
+            Result : QP.Solve_Result (N, 1);
+         begin
+            for J in 1 .. N - 1 loop
+               Model.Q (J, J) := 1.0;
+               Model.Linear.Cost (J) := -Target;
+               Model.Linear.Lower (J) := -No_Bound;
+               Model.Linear.A (1, J) := 1.0E-10;
+            end loop;
+            --  This one only keeps the others from being scaled.
+            Model.Q (N, N) := 1.0;
+            Model.Linear.Cost (N) := 1.0;
+            Model.Linear.A (1, N) := 1.0E10;
+            Model.Linear.Row_Max := [0.5];
+            QP.Solve (Model, Work, Result);
+            Check
+              ((if N < 7
+                then Result.Status = Optimal_Verified
+                  and then Result.X (1) = Target and then Result.X (N) = 0.0
+                else Result.Status in Optimal_Verified
+                       | Numerical_Difficulties)
+               and then Result.Iterations <= 50,
+               "small pivots with" & N'Image & " variables: "
+               & Result.Status'Image & " after" & Result.Iterations'Image
+               & " steps");
+         end;
+      end loop;
+   end Test_Small_Pivots;
+
    ---------------------
    -- Random problems --
    ---------------------
@@ -423,6 +461,31 @@ package body QP_Tests is
                   Rounds => 3);
    end Try_Again;
 
+   --  Many of these have no answer that a certificate proves, but whatever
+   --  the status is, it is right, and nothing overflows.
+   procedure Try_Extreme (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, 12);
+         M      : constant Index := Int (1, 12);
+         Model  : Quadratic_Problem (N, M);
+         Work   : QP.Workspace (N, M);
+         Result : QP.Solve_Result (N, M);
+      begin
+         Set_Extreme (Model);
+         QP.Solve (Model, Work, Result);
+         Check (QP.Is_Proved (Model, Result, Default_Tolerances),
+                "extreme QP" & Number'Image & ": " & Result.Status'Image);
+         Model.Linear.Cost (1) := Model.Linear.Cost (N);
+         Model.Linear.Lower (1) := -No_Bound;
+         QP.Solve_Again (Model, Work, Result);
+         Check (QP.Is_Proved (Model, Result, Default_Tolerances),
+                "extreme QP" & Number'Image & ", again: "
+                & Result.Status'Image);
+      end;
+   end Try_Extreme;
+
    procedure Try (Number : Positive) is
    begin
       Try_Hard (Number);
@@ -432,12 +495,14 @@ package body QP_Tests is
       Try_Limit (Number);
       Try_Fine (Number);
       Try_Again (Number);
+      Try_Extreme (Number);
    end Try;
 
    procedure Run is
    begin
       Seed (5);
       Test_Known;
+      Test_Small_Pivots;
       if Checks_Contracts then
          for Number in 1 .. 5 loop
             Try (Number);
@@ -448,6 +513,9 @@ package body QP_Tests is
          for Number in 1 .. 20_000 loop
             Try (Number);
          end loop;
+         --  Here a number would go below the range of the dictionary. In some
+         --  of those before, one would go above it.
+         Try_Extreme (33_302);
          Check (Steps <= 865_700, "a slower method:" & Steps'Image & " steps");
          Check (Unsolved <= 20 and then Unsolved_Fine <= 75
                 and then Unsolved_Flat <= 2_912,

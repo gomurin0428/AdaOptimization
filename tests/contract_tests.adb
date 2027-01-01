@@ -897,6 +897,17 @@ package body Contract_Tests is
                "zeros for a QP as " & Status'Image);
          end;
       end loop;
+
+      --  X2 has no end any more, and X1 still is a whole number.
+      Model.Linear.Upper (2) := Infinity_Bound;
+      Model.Linear.Row_Max := [Infinity_Bound];
+      Answer.Status := Unbounded_Verified;
+      Answer.Ray := [0.0, 1.0];
+      Answer.X := [1.0, 0.0];
+      Check (MIP.Is_Proved (Model, Answer, Slack), "a way without an end");
+      Answer.X := [1.5, 0.0];
+      Check (not MIP.Is_Proved (Model, Answer, Slack),
+             "a way without an end that starts at a fraction");
    end Test_Proved;
 
    procedure Test_Matchings is
