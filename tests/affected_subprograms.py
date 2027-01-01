@@ -26,6 +26,7 @@ Usage: affected_subprograms.py FILE LINE     prints UNIT PLACE NAME of each
 import re
 import sys
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 
 from mutation_units import proved_files, unit_file
@@ -85,6 +86,7 @@ def _profile(text: str) -> str:
     return "".join(found[1].split()) if found else ""
 
 
+@cache
 def declarations(path: Path) -> list[Declaration]:
     lines = [_code(line) for line in
              path.read_text(encoding="utf-8").splitlines()]
@@ -135,6 +137,7 @@ def declarations(path: Path) -> list[Declaration]:
     return found
 
 
+@cache
 def _named(file: str) -> set[str]:
     """The units that the file names in its context clauses, their parents
     and its own, as file names without extension"""
@@ -147,6 +150,7 @@ def _named(file: str) -> set[str]:
     return found
 
 
+@cache
 def _sees(unit: str, other: str) -> bool:
     """Whether the body or the specification of a unit sees another one:
     through its own context clauses, and those of specifications after that"""

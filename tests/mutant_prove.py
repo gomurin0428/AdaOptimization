@@ -148,20 +148,25 @@ def prove(units: list[str], jobs: int, place: str = "",
     return 0 if place and nothing else process.returncode
 
 
+def to_prove(source: Path, line: int) -> list[tuple[str, str, str]]:
+    """The subprograms whose proof a change in this line matters to: the
+    unit, the place for --limit-subp and the name of each"""
+    inside = enclosing(source, line) if source.suffix == ".adb" else None
+    if inside:
+        return [(unit_file(source.name), inside[1], inside[0])]
+    return affected(source, line, read_limits())
+
+
 def prove_mutant(source: Path, line: int) -> int:
     """The proof of what a change in this line matters to"""
     limits = read_limits()
-    unit = unit_file(source.name)
-    inside = enclosing(source, line) if source.suffix == ".adb" else None
-    found = [(unit, inside[1], inside[0])] if inside else affected(
-        source, line, limits)
-    for user, place, name in found:
-        if status := prove([user], 1, place,
-                           limits.get((Path(user).stem, name))):
+    for unit, place, name in to_prove(source, line):
+        if status := prove([unit], 1, place,
+                           limits.get((Path(unit).stem, name))):
             return status
     # What belongs to no subprogram has checks of its own.
     place = region(source, line)
-    return prove([unit], 1, place) if place else 0
+    return prove([unit_file(source.name)], 1, place) if place else 0
 
 
 def main() -> int:

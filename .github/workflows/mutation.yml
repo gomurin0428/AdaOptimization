@@ -84,6 +84,9 @@ jobs:
     timeout-minutes: 355
     strategy:
       fail-fast: false
+      # GitHub runs 20 jobs at once for a free account. A run over all files
+      # takes hours: it leaves some of them to others.
+      max-parallel: 16
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     steps:
@@ -173,6 +176,7 @@ jobs:
           path: |
             .adamutant/reports/
             .adamutant/console.txt
+            .adamutant/lines.json
             .adamutant/status
           include-hidden-files: true
           if-no-files-found: ignore

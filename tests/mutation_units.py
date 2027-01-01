@@ -11,6 +11,7 @@ prints the files in src that are both.
 
 import subprocess
 import sys
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,11 +20,13 @@ ROOT = Path(__file__).resolve().parents[1]
 FOLDERS = [ROOT / "src", ROOT / "tests" / "proof"]
 
 
+@cache
 def proved_files() -> list[Path]:
     return [path for folder in FOLDERS
             for path in sorted(folder.glob("*.ad[bs]"))]
 
 
+@cache
 def proved_sources() -> set[str]:
     """The names of the files that proof.gpr proves"""
     return {path.name for path in proved_files()}

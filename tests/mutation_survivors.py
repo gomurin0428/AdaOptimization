@@ -5,13 +5,14 @@ Usage: mutation_survivors.py [--fail] [--merge FOLDER] [FOLDER]...
 
 Reads what a run of tests/adamutant_run.sh left in .adamutant, or in the
 FOLDERs, which are such folders that the jobs of the mutation workflow kept,
-one for each shard. Prints, as Markdown and to the GitHub step summary when
-there is one, the score of each file, every mutant that went undetected
-(Survived or NoCoverage, a proof that ran out of time included), and every
-mutant that only the proof detected, in AdaMutant's three groups: confirmed
-by a counterexample run with the real code, a contract that says too little,
-and undecided. Undetected mutants are not a failure; with --fail, the script
-exits 1 if there is one.
+one for each shard: of its report, only the mutants on its own lines count,
+which tests/mutation_shards.py wrote to lines.json. Prints, as Markdown and to
+the GitHub step summary when there is one, the score of each file, every
+mutant that went undetected (Survived or NoCoverage, a proof that ran out of
+time included), and every mutant that only the proof detected, in AdaMutant's
+three groups: confirmed by a counterexample run with the real code, a contract
+that says too little, and undecided. Undetected mutants are not a failure;
+with --fail, the script exits 1 if there is one.
 
 The report does not say which mutants change a contract, which AdaMutant
 leaves out of the candidates for a missing test (no test can detect a weaker
@@ -61,6 +62,13 @@ class Run:
         self.name = folder.name
         report = text("reports/mutation-report.json")
         self.report = json.loads(report) if report else None
+        if self.report and (lines := text("lines.json")):
+            own = json.loads(lines)
+            for path, entry in self.report["files"].items():
+                entry["mutants"] = [
+                    mutant for mutant in entry["mutants"]
+                    if any(first <= mutant["location"]["start"]["line"] <= last
+                           for first, last in own.get(path, []))]
         self.page = text("reports/mutation-report.html")
         self.console = text("console.txt")
         self.status = (text("status") or "").strip()
