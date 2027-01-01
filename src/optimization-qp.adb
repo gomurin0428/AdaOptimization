@@ -751,6 +751,47 @@ is
       end if;
    end Set_Direction;
 
+   --  How fast the objective falls along the way of the free variables
+   function Fall_Of (Work : Workspace) return Number
+   with
+     Global => null,
+     Pre    => Is_Workspace (Work)
+   is
+      Fall : Number := 0.0;
+   begin
+      for J in 1 .. Work.Num_Vars loop
+         Fall := Plus_Product
+           (Fall, -Work.Core.Price (J), Work.Core.N_Way (J));
+      end loop;
+      return Fall;
+   end Fall_Of;
+
+   --  The curvature along the way, which is Fall_Of (Work) / Reach, could be a
+   --  rounding error of H. It is a sum with elements of the scaled Q, which
+   --  are close to one before Cost_Scale, times the ways of two of the
+   --  variables X each.
+   function Is_Nearly_Flat (Work : Workspace; Reach : Number) return Boolean
+   with
+     Global => null,
+     Pre    => Is_Workspace (Work)
+   is
+      Sizes : Number := 0.0;
+   begin
+      for J in 1 .. Work.Num_Vars loop
+         if not Is_Row (Work.Core, Work.Core.N_Var (J)) then
+            Sizes := Clamp (Sizes + abs Work.Core.N_Way (J));
+         end if;
+      end loop;
+      for I in 1 .. Work.Num_Rows loop
+         if not Is_Row (Work.Core, Work.Core.B_Var (I)) then
+            Sizes := Clamp (Sizes + abs Work.Core.B_Way (I));
+         end if;
+      end loop;
+      return Fall_Of (Work) < Clamp
+        (Reach
+         * Clamp (Least_Curvature * Work.Core.Cost_Scale * Sizes * Sizes));
+   end Is_Nearly_Flat;
+
    --  Reach for a way that Is_Flat: what little curvature there may be comes
    --  from Q itself here, with far smaller errors than that of a pivot. A way
    --  that should have none can still get as much as the square of a rounding
@@ -766,15 +807,12 @@ is
    is
       Part_Of_All             : constant := 1.0E-14;
       Least_Curve             : constant := 1.0E-20;
-      Fall                    : Number := 0.0;
       Curve, Curves           : Finite_Float := 0.0;
       Term, Sum, Sizes, Along : Finite_Float;
       V                       : Variable;
    begin
       for J in 1 .. Work.Num_Vars loop
          V := Work.Core.N_Var (J);
-         Fall := Plus_Product
-           (Fall, -Work.Core.Price (J), Work.Core.N_Way (J));
          if not Is_Row (Work.Core, V) then
             Work.X (V) := Work.Core.N_Way (J) * Work.Core.Col_Scale (V);
          end if;
@@ -805,7 +843,7 @@ is
       Curves := Plus_Wide (0.0, Curves, Work.Core.Cost_Scale);
       Reach :=
         (if Curve > Least_Curve and then Curve > Curves * Part_Of_All
-         then Clamp (Long_Float'Max (0.0, Fall) / Curve)
+         then Clamp (Long_Float'Max (0.0, Fall_Of (Work)) / Curve)
          else Limit);
    end Set_Reach;
 
@@ -1141,6 +1179,7 @@ is
       Factor_Free (Work);
       Set_Direction (Work, P.Here, Is_Flat, Reach);
       Set_Basic_Way (Work.Core);
+      Is_Flat := Is_Flat or else Is_Nearly_Flat (Work, Reach);
       if Is_Flat then
          Set_Reach (Model, Work, Reach);
       end if;
