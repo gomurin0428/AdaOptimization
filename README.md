@@ -8,7 +8,7 @@
 Optimization solvers in pure Ada 2022, for programs that have to trust the answer: assignments and network flows, linear programs, mixed-integer linear programs and convex quadratic programs.
 
 - **No wrong "optimal".** Every answer comes with a certificate, such as dual prices or a Farkas proof, and a separate checker has accepted it. GNATprove proves that the checker is right in exact real arithmetic, rounding errors included.
-- **Proved free of run-time errors.** The solvers are SPARK, and GNATprove proves the code that runs: no overflow, no index out of range, no NaN, and an end after a number of steps that you set. There is no `pragma Assume` and no justified message.
+- **Proved free of run-time errors.** The solvers are SPARK, and GNATprove proves the code that runs: no overflow, no index out of range, no NaN, and an end after a number of steps that you set. There is no `pragma Assume` and no justified message. One part is still missing: the revised simplex method, which linear and mixed-integer programs use, is new and [not proved yet](docs/assurance.md#what-is-not-proved-yet).
 - **Made for devices.** No heap, no recursion, about 2 KiB of stack for any problem size. You declare all memory, and an unlucky problem ends with a status, not with an exception.
 - **No dependencies** but the GNAT runtime. A C API comes as a shared library.
 
@@ -19,7 +19,7 @@ AdaOptimization is meant for small and medium problems with dense matrices, up t
 | Package | Problem | Method | A verified answer means |
 |---|---|---|---|
 | `Optimization.Flow` | Assignment, minimum-cost flow, transportation, in 64-bit integers | Successive shortest paths | No other solution is cheaper. Exact, without tolerances |
-| `Optimization.LP` | Linear programs with bounds on variables and rows | Two-phase simplex | No feasible point is better by more than the gap (1.0E-7 by default); or there is none; or the objective improves without limit |
+| `Optimization.LP` | Linear programs with bounds on variables and rows | Revised simplex, dual and primal | No feasible point is better by more than the gap (1.0E-7 by default); or there is none; or the objective improves without limit |
 | `Optimization.MIP` | Linear programs with whole-number variables; builders for knapsack, lot assignment and cutting stock | Branch and bound over a node pool of fixed size | The same, with variables that are whole numbers exactly. That the search leaves nothing out is proved if every variable has two bounds, and tested for other problems |
 | `Optimization.QP` | Convex quadratic programs, with warm starts for model predictive control | Primal active set | The KKT conditions hold, so that no feasible point is better by more than the gap |
 | `Optimization.Certificates` | Answers of these or any other solvers | Arithmetic with proved error bounds | What the checker accepts is true |
@@ -136,21 +136,21 @@ Averages over random problems, with the check of the certificates, on one core o
 | | 64 × 64 | 0.16 ms | |
 | | 256 × 256 | 3.6 ms | |
 | Linear program | 10 variables, 10 rows | 0.010 ms | |
-| | 50 variables, 30 rows | 0.15 ms | |
-| | 100 variables, 100 rows | 1.3 ms | |
+| | 50 variables, 30 rows | 0.24 ms | |
+| | 100 variables, 100 rows | 2.3 ms | |
 | | 300 variables, 200 rows | 22 ms | |
 | Quadratic program | 10 variables, 10 rows | 0.035 ms | 0.014 ms |
 | | 30 variables, 30 rows | 0.55 ms | 0.17 ms |
 | | 100 variables, 50 rows | 7.5 ms | 2.5 ms |
-| 0-1 knapsack | 20 items, 2 limits | 0.66 ms | |
-| | 30 items, 5 limits | 5.7 ms | |
-| | 40 items, 5 limits | 20 ms | |
+| 0-1 knapsack | 20 items, 2 limits | 1.2 ms | |
+| | 30 items, 5 limits | 13 ms | |
+| | 40 items, 5 limits | 41 ms | |
 
-The time goes up with the product of variables and rows for each step, and there is no sparse factorization: the library trades speed on large problems for simplicity and proof.
+Linear programs use sparse factors of the basis, so that a step takes much less time if most of the matrix is zero, as it is in most large problems. In these examples, 30 % of a linear program and all of a knapsack problem are not zero. For a quadratic program, the time of a step goes up with the product of variables and rows.
 
 ## How it is checked
 
-- **Proof**: GNATprove 16.1 proves every check, thousands of them. [docs/proof-report.md](docs/proof-report.md) has the details, and the [Proof workflow](.github/workflows/proof.yml) repeats the proof for every change.
+- **Proof**: GNATprove 16.1 proves every check, thousands of them, in all units but [the two that are new](docs/assurance.md#what-is-not-proved-yet). [docs/proof-report.md](docs/proof-report.md) has the details, and the [Proof workflow](.github/workflows/proof.yml) repeats the proof for every change.
 - **Tests** on Linux, Windows and macOS: with every contract checked at run time, and on tens of thousands of random problems without.
 - **Comparison with HiGHS**: thousands of random linear, mixed-integer and quadratic programs, assignments and flows, including degenerate, infeasible and unbounded ones.
 - **Built code**: no heap, no secondary stack, no recursion, fixed stack frames.
@@ -160,7 +160,7 @@ The time goes up with the product of variables and rows for each step, and there
 
 ## Limits
 
-- Dense matrices: memory is about 8 bytes for each pair of a row and a variable, a few times over. `Optimization.Sparse` reads compressed columns, but makes them dense.
+- Dense matrices: memory is about 8 bytes for each pair of a row and a variable, a few times over, and 1 KB for each row of a linear program. `Optimization.Sparse` reads compressed columns, but makes them dense.
 - The certificates of the floating-point solvers have tolerances. A point may violate a constraint by one part in 10⁷. If a variable has no bound, an answer is exact for your problem or for one that differs from it by at most one part in 10¹¹ in the coefficients. Badly scaled problems, with coefficients from 1.0E-6 to 1.0E+6 for example, can end with `Numerical_Difficulties`.
 - `Optimization.QP` relies on you for a positive semidefinite `Q`. It notices most others, but not all.
 - The search tree of `Optimization.MIP` can become large, as in any such solver. Set `Max_Solves`, and use the best point and the bound that you get.

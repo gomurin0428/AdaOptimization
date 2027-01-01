@@ -2,10 +2,12 @@ pragma Ada_2022;  --  A caller's project may be Ada 2012.
 
 with Optimization.Certificates;
 with Optimization.Types;
-private with Optimization.Tableau;
+private with Optimization.Simplex;
 
---  Linear programs of a fixed size: the simplex method on a dense tableau,
---  with bounds on variables and rows handled directly.
+--  Linear programs of a fixed size: the revised simplex method, with sparse
+--  factors of the basis and with bounds on variables and rows handled
+--  directly. It takes the dual method where the basis allows that, as the last
+--  one does after a change of the bounds.
 --
 --  All memory is in the workspace, which the caller declares: nothing is
 --  allocated, and the stack use does not depend on the size of the problem.
@@ -22,8 +24,8 @@ is
    subtype Dense_Problem is Types.Dense_Problem;
    subtype Solve_Result is Types.Solution;
 
-   --  The tableau. It has the shape of the problem, and an initial value, so
-   --  that a declaration is all that a caller needs.
+   --  The basis and its factors. It has the shape of the problem, and an
+   --  initial value, so that a declaration is all that a caller needs.
    type Workspace
      (Num_Vars : Types.Index; Num_Rows : Types.Dimension) is private;
 
@@ -92,7 +94,7 @@ private
    type Workspace
      (Num_Vars : Types.Index; Num_Rows : Types.Dimension) is
    record
-      Core : Tableau.Dictionary (Num_Vars, Num_Rows);
+      Core : Simplex.State (Num_Vars, Num_Rows);
    end record;
 
 end Optimization.LP;

@@ -1,8 +1,11 @@
 pragma Ada_2022;
 
+with Optimization.Tableau;
+
 package body Optimization.LP
   with SPARK_Mode
 is
+   use Optimization.Simplex;
    use Optimization.Tableau;
    use Optimization.Types;
 
@@ -12,21 +15,10 @@ is
      (Work.Num_Vars = Model.Num_Vars and then Work.Num_Rows = Model.Num_Rows)
    with Global => null;
 
-   --  The basis of the rows
-   procedure Start (Model : Dense_Problem; Work : in out Workspace)
-   with
-     Global => null,
-     Pre    => Same_Size (Model, Work),
-     Post   => Is_Dictionary (Work.Core)
-   is
-   begin
-      Set_Scales (Model, Work.Core);
-      Tableau.Start (Model, Work.Core);
-   end Start;
-
-   --  Optimizes from the dictionary in Work and checks the answer. If that
-   --  fails, or if rounding misled the method, the dictionary is computed
-   --  again and the method goes on from there with another tolerance.
+   --  Optimizes from the basis in Work and checks the answer. If that fails,
+   --  or if rounding misled the method, the factors are computed again and the
+   --  method goes on from there, in the end with another tolerance and without
+   --  the dual method.
    procedure Continue
      (Model          : Dense_Problem;
       Work           : in out Workspace;
@@ -35,8 +27,7 @@ is
       Slack          : Tolerances)
    with
      Global => null,
-     Pre    => Same_Size (Model, Work) and then Is_Dictionary (Work.Core)
-       and then Same_Shape (Model, Result),
+     Pre    => Same_Size (Model, Work) and then Same_Shape (Model, Result),
      Post   => Result.Iterations <= Max_Iterations
        and then Is_Proved (Model, Result, Slack)
    is
@@ -47,11 +38,11 @@ is
    begin
       Set_Costs (Model, Work.Core);
       for Tightness in Positive range 1 .. 4 loop
-         pragma Loop_Invariant (Is_Dictionary (Work.Core));
          pragma Loop_Invariant (Count <= Max_Iterations);
          Run
-           (Model, Work.Core, Pass_Slack (Tightness, Slack), Max_Iterations,
-            Count, Ending);
+           (Model, Work.Core, Pass_Slack (Tightness, Slack),
+            Use_Dual => Tightness <= 2, Max_Iterations => Max_Iterations,
+            Count => Count, Ending => Ending);
          Clear (Result, Numerical_Difficulties, Count);
          case Ending is
             when Optimal =>
@@ -100,7 +91,7 @@ is
    begin
       Clear (Result, Invalid_Model, 0);
       if Is_Valid (Model) then
-         Start (Model, Work);
+         Start (Model, Work.Core);
          Continue (Model, Work, Result, Max_Iterations, Slack);
       end if;
    end Solve;
@@ -115,8 +106,8 @@ is
    begin
       Clear (Result, Invalid_Model, 0);
       if Is_Valid (Model) then
-         if not Work.Core.Is_Loaded or else not Is_Dictionary (Work.Core) then
-            Start (Model, Work);
+         if not Work.Core.Is_Loaded then
+            Start (Model, Work.Core);
          end if;
          Continue (Model, Work, Result, Max_Iterations, Slack);
       end if;

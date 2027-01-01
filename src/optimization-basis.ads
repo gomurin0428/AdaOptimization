@@ -1,0 +1,163 @@
+pragma Ada_2022;  --  A caller's project may be Ada 2012.
+
+with Optimization.Tableau;
+with Optimization.Types;
+
+--  The matrix of the basis for the revised simplex method, as a product of
+--  sparse factors.
+--
+--  The rows of a problem become equations with a slack for each, A * X + S = 0
+--  in scaled numbers. The columns of the basic variables, each a column of A
+--  or a unit vector, make up a square matrix B. Solve and Solve_Transposed
+--  solve equations with it in about as many steps as its factors have entries.
+--
+--  Unlike the rest of the library, this unit is not proved yet: GNAT checks
+--  its indices and ranges at run time.
+private package Optimization.Basis
+  with SPARK_Mode, Always_Terminates
+is
+   use Optimization.Tableau;
+   use Optimization.Types;
+
+   type Index_Matrix is array (Positive range <>, Positive range <>) of Index;
+   type Size_Vector is array (Positive range <>) of Dimension;
+   type Index_Vector is array (Positive range <>) of Index;
+
+   --  How often a column of B may be exchanged before its factors are
+   --  computed again
+   Max_Updates : constant := 64;
+
+   type Factors (Num_Vars : Index; Num_Rows : Dimension) is record
+      --  X (J) = Col_Scale (J) * its scaled value; the scaled value of row I
+      --  is Row_Scale (I) * its value.
+      Col_Scale : Scale_Vector (1 .. Num_Vars) := [others => 1.0];
+      Row_Scale : Scale_Vector (1 .. Num_Rows) := [others => 1.0];
+
+      --  Where A has entries that are not zero: the rows of each column, and
+      --  the columns of each row
+      Col_Size : Size_Vector (1 .. Num_Vars) := [others => 0];
+      Col_Row  : Index_Matrix (1 .. Num_Vars, 1 .. Num_Rows) :=
+        [others => [others => 1]];
+      Row_Size : Size_Vector (1 .. Num_Rows) := [others => 0];
+      Row_Col  : Index_Matrix (1 .. Num_Rows, 1 .. Num_Vars) :=
+        [others => [others => 1]];
+
+      --  The factors: step K eliminates column Order (K) of A with the row
+      --  Pivot_Row (K). Line Order (K) has first the multiples of that row
+      --  that the step takes from others, then the entries in the rows that
+      --  were used before, or whose slacks are in the basis.
+      Num_Pivots : Dimension := 0;
+      First_Low  : Index := 1;
+      Order      : Index_Vector (1 .. Num_Rows) := [others => 1];
+      Pivot_Row  : Index_Vector (1 .. Num_Rows) := [others => 1];
+      Pivot      : Number_Vector (1 .. Num_Rows) := [others => 1.0];
+      Low_End    : Size_Vector (1 .. Num_Rows) := [others => 0];
+      Line_End   : Size_Vector (1 .. Num_Rows) := [others => 0];
+      Line_Row   : Index_Matrix (1 .. Num_Vars, 1 .. Num_Rows) :=
+        [others => [others => 1]];
+      Line_Value : Number_Matrix (1 .. Num_Vars, 1 .. Num_Rows) :=
+        [others => [others => 0.0]];
+
+      --  The exchanges since then: the column at position Update_At (K) gave
+      --  way to one that is this sum over the columns of the basis before.
+      Num_Updates  : Dimension := 0;
+      Update_At    : Index_Vector (1 .. Max_Updates) := [others => 1];
+      Update_Pivot : Number_Vector (1 .. Max_Updates) := [others => 1.0];
+      Update_Size  : Size_Vector (1 .. Max_Updates) := [others => 0];
+      Update_Row   : Index_Matrix (1 .. Max_Updates, 1 .. Num_Rows) :=
+        [others => [others => 1]];
+      Update_Value : Number_Matrix (1 .. Max_Updates, 1 .. Num_Rows) :=
+        [others => [others => 0.0]];
+
+      --  Memory for the computation of the factors
+      Is_Open   : Flag_Vector (1 .. Num_Rows) := [others => False];
+      Is_Listed : Flag_Vector (1 .. Num_Rows) := [others => False];
+      Row_Count : Size_Vector (1 .. Num_Rows) := [others => 0];
+      Listed    : Index_Vector (1 .. Num_Rows) := [others => 1];
+      Part      : Number_Vector (1 .. Num_Rows) := [others => 0.0];
+      Waits     : Flag_Vector (1 .. Num_Vars) := [others => False];
+      Col_Count : Size_Vector (1 .. Num_Vars) := [others => 0];
+      Next_Col  : Index_Vector (1 .. Num_Vars) := [others => 1];
+   end record;
+
+   function Same_Size (Model : Dense_Problem; F : Factors) return Boolean is
+     (F.Num_Vars = Model.Num_Vars and then F.Num_Rows = Model.Num_Rows)
+   with Global => null;
+
+   --  The entry of A in scaled numbers
+   function Scaled
+     (Model : Dense_Problem; F : Factors; I, J : Index) return Number
+   is
+     (Model.A (I, J) * F.Col_Scale (J) * F.Row_Scale (I))
+   with
+     Global => null,
+     Pre    => Same_Size (Model, F) and then I <= F.Num_Rows
+       and then J <= F.Num_Vars;
+
+   --  Notes where A has entries.
+   procedure Load (Model : Dense_Problem; F : in out Factors)
+   with Global => null, Pre => Same_Size (Model, F);
+
+   --  Computes the factors for the basis of the variables that are Basic.
+   --  Those that depend on the others leave it, and slacks take their place.
+   --  B_Var: the variable at each position of the basis
+   procedure Factorize
+     (Model     : Dense_Problem;
+      F         : in out Factors;
+      Col_Place : in out Place_Vector;
+      Row_Place : in out Place_Vector;
+      B_Var     : in out Variable_Vector)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, F)
+       and then Col_Place'First = 1 and then Col_Place'Last = F.Num_Vars
+       and then Row_Place'First = 1 and then Row_Place'Last = F.Num_Rows
+       and then B_Var'First = 1 and then B_Var'Last = F.Num_Rows;
+
+   --  Y becomes the solution Z of B * Z = Y.
+   procedure Solve (F : Factors; Y : in out Number_Vector)
+   with
+     Global => null,
+     Pre    => Y'First = 1 and then Y'Last = F.Num_Rows;
+
+   --  Y becomes the solution Z of Z * B = Y.
+   procedure Solve_Transposed (F : Factors; Y : in out Number_Vector)
+   with
+     Global => null,
+     Pre    => Y'First = 1 and then Y'Last = F.Num_Rows;
+
+   --  The column at position R gives way to one that is the sum Column over
+   --  the columns of the basis.
+   procedure Update (F : in out Factors; R : Index; Column : Number_Vector)
+   with
+     Global => null,
+     Pre    => Column'First = 1 and then Column'Last = F.Num_Rows
+       and then R <= F.Num_Rows and then F.Num_Updates < Max_Updates
+       and then Column (R) /= 0.0;
+
+   --  Y + Factor * column J of A
+   procedure Add_Column
+     (Model  : Dense_Problem;
+      F      : Factors;
+      J      : Index;
+      Factor : Number;
+      Y      : in out Number_Vector)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, F) and then J <= F.Num_Vars
+       and then Y'First = 1 and then Y'Last = F.Num_Rows;
+
+   --  Line + Sign * Y * A
+   procedure Add_Rows
+     (Model : Dense_Problem;
+      F     : Factors;
+      Sign  : Number;
+      Y     : Number_Vector;
+      Line  : in out Number_Vector)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, F) and then abs Sign <= 1.0
+       and then Y'First = 1 and then Y'Last = F.Num_Rows
+       and then Line'First = 1 and then Line'Last = F.Num_Vars;
+
+end Optimization.Basis;
