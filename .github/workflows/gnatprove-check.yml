@@ -9,58 +9,43 @@ permissions:
   contents: read
 
 jobs:
-  cache:
-    name: GNATprove ${{ matrix.version }} with GNAT ${{ matrix.gnat }}
+  # As the users of Alire do it: a new crate that depends on gnatprove
+  crate:
+    name: alr gnatprove ${{ matrix.version }}
     runs-on: windows-2025
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { version: 16.2.0, gnat: 16.1.0 }
-          - { version: 16.2.0, gnat: 16.2.0-pre0 }
+        version: [16.1.0, 16.2.0]
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install GNATprove
-        run: bash .github/scripts/install-ada.sh "$HOME/ada-prover" gnat_native=${{ matrix.gnat }} gprbuild=26.0.1 gnatprove=${{ matrix.version }}
-      - name: Where the runtime is
+      - name: Install Alire
         run: |
-          gnatls -v | head -12 || true
-          find "$HOME/ada-prover" -name system.ads | head
-          ls "$HOME/ada-prover/libexec/spark/lib/gcc/x86_64-w64-mingw32" "$HOME/ada-prover/lib/gcc/x86_64-w64-mingw32" || true
-      - name: Without and with the cache
+          alr=$(bash .github/scripts/fetch-alr.sh "$(mktemp -d)")
+          "$alr" -n settings --global --set msys2.do_not_install true
+          "$alr" -n toolchain --select gnat_native=16.1.0 gprbuild=26.0.1
+          dirname "$(cygpath -w "$alr")" >> "$GITHUB_PATH"
+      - name: A new crate
         run: |
-          gnatprove --version
-          here=$PWD
-          if command -v cygpath > /dev/null; then here=$(cygpath -m "$PWD"); fi
-          try() {
-            name=$1; shift
-            rm -rf check/obj; mkdir -p check/obj cache
-            code=0; gnatprove -P check/p.gpr -j1 --level=2 -f "$@" > out.txt 2>&1 || code=$?
-            echo "STEP $name: exit status $code, files in the cache: $(ls cache | wc -l)"
-            grep -v "^Phase\|^Summary" out.txt | head -12
-          }
-          try "no cache"
-          try "cache" "--memcached-server=file:$here/cache"
-          try "cache, again" "--memcached-server=file:$here/cache"
-          rm -rf cache
-          try "cache, without the drive letter" "--memcached-server=file:${here#?:}/cache"
-          rm -rf cache
-          try "cache, no counterexamples" "--memcached-server=file:$here/cache" --counterexamples=off
-      - name: The bytes of an answer, and an answer that is none
+          cd "$RUNNER_TEMP"
+          alr -n init --lib q
+          cd q
+          cp "$GITHUB_WORKSPACE/check/src/q.ads" src/
+          alr -n with gnatprove=${{ matrix.version }}
+          alr -n build
+          echo "STEP which:"; alr -n exec -- gnatprove --version
+          code=0; alr -n gnatprove --level=2 -j1 || code=$?
+          echo "STEP gnatprove: exit status $code"
+          mkdir -p cache
+          code=0; alr -n gnatprove --level=2 -j1 -f "--memcached-server=file:$(cygpath -m "$PWD")/cache" || code=$?
+          echo "STEP gnatprove with a cache: exit status $code"
+          code=0; alr -n gnatprove --level=2 -j1 -f "--memcached-server=file:$(cygpath -m "$PWD")/cache" --counterexamples=off || code=$?
+          echo "STEP gnatprove with a cache, no counterexamples: exit status $code"
+      - name: Where the runtimes are
+        if: always()
         run: |
-          here=$PWD
-          if command -v cygpath > /dev/null; then here=$(cygpath -m "$PWD"); fi
-          tools=$(dirname "$(find "$HOME/ada-prover" -name "spark_memcached_wrapper*" | head -1)")
-          export PATH="$tools:$PATH"
-          rm -rf cache; mkdir cache
-          printf '(set-logic ALL)\n(declare-const x Int)\n(assert (> x 3))\n(check-sat)\n' > a.smt2
-          echo "STEP cvc5 itself:"; cvc5 a.smt2 | od -c
-          echo "STEP cvc5 behind the wrapper:"; spark_memcached_wrapper salt "file:$here/cache" cvc5 a.smt2 | od -c
-          echo "STEP the same from the cache:"; spark_memcached_wrapper salt "file:$here/cache" cvc5 a.smt2 | od -c
-          rm -rf cache; mkdir cache
-          spark_memcached_wrapper salt "file:$here/cache" cvc5 --no-such-switch a.smt2 || true
-          echo "STEP files in the cache after a failure: $(ls cache | wc -l)"
+          find "$LOCALAPPDATA/alire" "$HOME/.local/share/alire" -name system.ads 2> /dev/null || true
