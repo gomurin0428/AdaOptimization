@@ -41,6 +41,25 @@ MUTANT = re.compile(r"^#\d+ (\S+):\d+:\d+ (\w+)\b(?!.*\(ignored\)$)", re.M)
 TOGETHER = {"LogicalOperator": "ConditionalExpression"}
 # The tests hardly ever detect a contract that says less, so the proof runs.
 CONTRACTS = {"ConjunctDeletion", "AssertionDeletion"}
+# The seconds that a mutant of each file took on a runner in January 2027, on
+# average, with four of them at a time. What a specification says matters to
+# many subprograms, and the proof of its mutants takes one after the other.
+SECONDS = {
+    "optimization_c.adb": 15,  # not proved
+    "optimization-certificates.ads": 90,
+    "optimization-certificates.adb": 100,
+    "optimization-flow.ads": 50,
+    "optimization-flow.adb": 45,
+    "optimization-linalg.ads": 185,
+    "optimization-linalg.adb": 75,
+    "optimization-mip.ads": 55,
+    "optimization-mip.adb": 60,
+    "optimization-qp.adb": 65,
+    "optimization-tableau.ads": 205,
+    "optimization-tableau.adb": 30,
+}
+# For the files that are not in this list
+SECONDS_SPEC, SECONDS_BODY = 150, 50
 
 
 def output(*command: str) -> str:
@@ -70,55 +89,61 @@ def plan(files: list[str], since: str | None) -> list[str]:
 
 
 def work_of(file: str, mutator: str) -> float:
-    """What a mutant costs, compared with the others. The C API is not
-    proved. What a specification says matters to many subprograms, and the
-    proof of its mutants takes one after the other."""
-    if file.startswith("src/c_api/"):
-        return 0.3
-    if file.endswith(".ads"):
-        return 3
-    return 2 if mutator in CONTRACTS else 1
+    """What a mutant costs, compared with the others"""
+    seconds = SECONDS.get(
+        Path(file).name,
+        SECONDS_SPEC if file.endswith(".ads") else SECONDS_BODY)
+    return seconds * (
+        2 if file.endswith(".adb") and mutator in CONTRACTS else 1)
+
+
+def hands_of(work: Counter[str], count: int) -> list[list[str]]:
+    """The mutators in COUNT parts with about the same work"""
+    hands: list[list[str]] = [[] for _ in range(count)]
+    for mutator, _ in sorted(work.items(), key=lambda m: (-m[1], m[0])):
+        min(hands, key=lambda hand: sum(work[m] for m in hand)).append(mutator)
+    return hands
+
+
+def deal_up_to(work: dict[str, Counter[str]],
+               most: float) -> list[tuple[list[str], list[str], bool]]:
+    """Shards with no more work than MOST, if a mutator has no more in a file"""
+    groups: list[tuple[list[str], Counter[str]]] = []
+    for file, own in sorted(work.items(),
+                            key=lambda w: (-w[1].total(), w[0])):
+        for files, shared in groups:
+            if shared.total() + own.total() <= most:
+                files.append(file)
+                shared.update(own)
+                break
+        else:
+            groups.append(([file], Counter(own)))
+
+    dealt = []
+    for files, shared in groups:
+        for count in range(1, len(shared) + 1):
+            hands = hands_of(shared, count)
+            largest = max(sum(shared[m] for m in hand) for hand in hands)
+            if largest <= max(most, *shared.values()):
+                break
+        for hand in hands:
+            hand += [m for m, with_ in TOGETHER.items() if with_ in hand]
+            dealt.append((sorted(files), sorted(hand), hand is hands[0]))
+    return dealt
 
 
 def deal(mutants: Counter[tuple[str, str]],
          shards: int) -> list[tuple[list[str], list[str], bool]]:
     """The files and the mutators of each shard, and whether it is the first
-    one with these files"""
+    one with these files: no more shards than SHARDS, and the one with the
+    most work has as little as possible"""
     work: dict[str, Counter[str]] = {}
     for (file, mutator), count in mutants.items():
         work.setdefault(file, Counter())[TOGETHER.get(mutator, mutator)] += (
             count * work_of(file, mutator))
-
-    # Small files share a shard: the two with the least work, while they have
-    # no more than an even share.
-    share = sum(sum(w.values()) for w in work.values()) / shards
-    groups = [([file], work[file]) for file in sorted(work)]
-    while len(groups) > 1:
-        groups.sort(key=lambda group: sum(group[1].values()))
-        (first, a), (second, b) = groups[:2]
-        if (len(groups) <= shards
-                and sum(a.values()) + sum(b.values()) > share):
-            break
-        groups[:2] = [(first + second, a + b)]
-
-    # Each further shard helps the group with the most work for each shard.
-    parts = [1] * len(groups)
-    while sum(parts) < shards:
-        able = [i for i, (_, w) in enumerate(groups) if parts[i] < len(w)]
-        if not able:
-            break
-        parts[max(able, key=lambda i: sum(groups[i][1].values())
-                  / parts[i])] += 1
-
-    dealt = []
-    for (files, w), count in zip(groups, parts):
-        hands: list[list[str]] = [[] for _ in range(count)]
-        for mutator, _ in sorted(w.items(), key=lambda m: (-m[1], m[0])):
-            min(hands, key=lambda hand: sum(w[m] for m in hand)
-                ).append(mutator)
-        for hand in hands:
-            hand += [m for m, with_ in TOGETHER.items() if with_ in hand]
-            dealt.append((sorted(files), sorted(hand), hand is hands[0]))
+    most = sum(own.total() for own in work.values()) / shards
+    while len(dealt := deal_up_to(work, most)) > shards:
+        most *= 1.01
     return dealt
 
 

@@ -17,9 +17,11 @@ from mutation_units import proved_files
 # many times as long, from the seconds of all provers in the summary that
 # tests/proof_steps.py writes
 SLOW = {
+    "optimization-certificates.adb": 2.5,
+    "optimization-lp.adb": 2.5,
     "optimization-mip.adb": 2.5,
-    "optimization-qp.adb": 5.0,
-    "optimization-spec-lemmas.adb": 2.5,
+    "optimization-qp.adb": 7.0,
+    "optimization-spec-lemmas.adb": 4.0,
 }
 
 
