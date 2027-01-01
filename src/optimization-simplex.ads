@@ -55,9 +55,17 @@ is
       Line   : Number_Vector (1 .. Num_Vars) := [others => 0.0];
       Saved  : Number_Vector (1 .. Num_Vars) := [others => 0.0];
 
-      --  A list of variables, in two parts
-      List_One : Variable_Vector (1 .. Num_Vars) := [others => 1];
-      List_Two : Variable_Vector (1 .. Num_Rows) := [others => 1];
+      --  Where Column, Row and Line are not zero
+      Column_Size, Row_Size, Line_Size : Dimension := 0;
+      Column_List, Row_List : Index_Vector (1 .. Num_Rows) := [others => 1];
+      Line_List             : Index_Vector (1 .. Num_Vars) := [others => 1];
+
+      --  The variables that may enter the basis in the dual method, how fast
+      --  the price of each falls, and how much is left of it. No more than
+      --  Num_Vars variables are outside the basis.
+      Candidate : Variable_Vector (1 .. Num_Vars) := [others => 1];
+      Rate      : Number_Vector (1 .. Num_Vars) := [others => 0.0];
+      Left      : Number_Vector (1 .. Num_Vars) := [others => 0.0];
 
       Is_Loaded : Boolean := False;
    end record;
