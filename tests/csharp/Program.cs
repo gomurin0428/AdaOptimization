@@ -181,7 +181,7 @@ void TestNullReference()
     Check(caught, "a NullReferenceException after a call");
 }
 
-Check(Native.Version() == 1, "the version");
+Check(Native.Version() == Native.ApiVersion, "the version");
 TestNullReference();
 TestLinearProgram(1);
 TestCancellation();

@@ -56,8 +56,12 @@
 extern "C" {
 #endif
 
-/* The version of this API; adaopt_version returns that of the library. */
-#define ADAOPT_API_VERSION 1
+/* The version of this API. It changes whenever a program that was compiled
+ * with an older header would not work with the library any more, for example
+ * because a struct has a new member. adaopt_version returns that of the
+ * library: a program that may meet another library than the one it was
+ * compiled for should compare the two before any other call. */
+#define ADAOPT_API_VERSION 2
 
 /* What a function returns. The solution is only written for ADAOPT_OK. */
 typedef enum adaopt_result {

@@ -26,7 +26,7 @@ is
    --  reading one must not raise an exception, whatever the switches are.
    pragma Validity_Checks (Off);
 
-   API_Version : constant := 1;
+   API_Version : constant := 2;  --  ADAOPT_API_VERSION in the header
 
    ---------------------------------
    -- The program that loads this --

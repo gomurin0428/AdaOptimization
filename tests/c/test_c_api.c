@@ -996,11 +996,27 @@ static void test_transportation(void)
     free(workspace);
 }
 
+/* A program that was compiled with an older header passes the structs of that
+ * header. So when one of these sizes changes, ADAOPT_API_VERSION must too. */
+static void test_version(void)
+{
+    CHECK(adaopt_version() == ADAOPT_API_VERSION);
+    CHECK(ADAOPT_API_VERSION == 2);
+    CHECK(sizeof(adaopt_tolerances) == 24);
+    CHECK(sizeof(adaopt_problem) == 64);
+    CHECK(sizeof(adaopt_solution) == 64);
+    CHECK(sizeof(adaopt_mip_solution) == 48);
+    CHECK(sizeof(adaopt_assignment) == 56);
+    CHECK(sizeof(adaopt_network) == 48);
+    CHECK(sizeof(adaopt_flow_solution) == 48);
+    CHECK(sizeof(adaopt_transportation) == 80);
+}
+
 int test_c_api(int stop_at_first, int slow_library)
 {
     stop_at_failure = stop_at_first;
     is_slow = slow_library;
-    CHECK(adaopt_version() == ADAOPT_API_VERSION);
+    test_version();
     test_lp();
     test_bounds();
     test_certificates();

@@ -76,6 +76,9 @@ public static unsafe class Native
     // .NET adds the ending for the system: .dll, .so or .dylib.
     private const string Library = "libadaoptimization";
 
+    // ADAOPT_API_VERSION of the header that the declarations here follow
+    public const int ApiVersion = 2;
+
     [DllImport(Library, EntryPoint = "adaopt_version",
                CallingConvention = CallingConvention.Cdecl)]
     public static extern int Version();
