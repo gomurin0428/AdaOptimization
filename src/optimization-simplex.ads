@@ -61,6 +61,9 @@ is
      (S.Num_Vars = Model.Num_Vars and then S.Num_Rows = Model.Num_Rows)
    with Global => null;
 
+   function Num_All (S : State) return Variable is (S.Num_Vars + S.Num_Rows)
+   with Global => null;
+
    --  Scales, and the basis of the slacks with every X at its lower bound
    procedure Start (Model : Dense_Problem; S : in out State)
    with Global => null, Pre => Same_Size (Model, S);

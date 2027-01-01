@@ -10,39 +10,141 @@ is
    --  that row of the inverse of B, and no less than this.
    Least_Weight : constant := 1.0E-4;
 
-   procedure Set_Scales (Model : Dense_Problem; S : in out State) is
+   -------------
+   -- Numbers --
+   -------------
+
+   --  Small functions, so that the proof that a number stays in its range
+   --  does not have to look at the state around it
+
+   function Larger (A, B : Number) return Number is (if A > B then A else B)
+   with Global => null;
+
+   function Smaller (A, B : Number) return Number is (if A < B then A else B)
+   with Global => null;
+
+   function Plus (A, B : Number) return Number is (Clamp (A + B))
+   with Global => null;
+
+   function Scaled_Size (A : Coeff_Float; Scale : Scale_Factor) return Number
+   is
+     (abs A * Scale)
+   with Global => null;
+
+   function Over_Square (A, Pivot : Number) return Number is
+     (Clamp (A / (Pivot * Pivot)))
+   with Global => null, Pre => abs Pivot >= Pivot_Floor;
+
+   --  How much a row with this weight is worth in the dual method
+   function Worth (Miss, Weight : Number) return Number is
+     (Clamp
+        (Long_Float'Min (1.0E40, abs Miss) * Long_Float'Min (1.0E40, abs Miss)
+         / Long_Float'Max (Least_Weight, Weight)))
+   with Global => null;
+
+   ---------------
+   -- Variables --
+   ---------------
+
+   --  What belongs to the variable V, which is one of X or a slack
+
+   function Place_Of (S : State; V : Variable) return Place is
+     (if V > S.Num_Vars then S.Row_Place (V - S.Num_Vars)
+      else S.Col_Place (V))
+   with Global => null, Pre => V <= Num_All (S);
+
+   function Low_Of (S : State; V : Variable) return Number is
+     (if V > S.Num_Vars then S.Row_Low (V - S.Num_Vars)
+      else S.Col_Low (V))
+   with Global => null, Pre => V <= Num_All (S);
+
+   function High_Of (S : State; V : Variable) return Number is
+     (if V > S.Num_Vars then S.Row_High (V - S.Num_Vars)
+      else S.Col_High (V))
+   with Global => null, Pre => V <= Num_All (S);
+
+   function Price_Of (S : State; V : Variable) return Number is
+     (if V > S.Num_Vars then -S.Row_Price (V - S.Num_Vars)
+      else S.Col_Price (V))
+   with Global => null, Pre => V <= Num_All (S);
+
+   --  The distance of its bounds; Limit if it lacks one
+   function Width_Of (S : State; V : Variable) return Number is
+     (if Has_Low (Low_Of (S, V)) and then Has_High (High_Of (S, V))
+      then Clamp (High_Of (S, V) - Low_Of (S, V)) else Limit)
+   with Global => null, Pre => V <= Num_All (S);
+
+   --  The value of a variable outside the basis
+   function Held (Where : Place; Low, High : Number) return Number is
+     (case Where is
+         when At_Lower => Low,
+         when At_Upper => High,
+         when others   => 0.0)
+   with Global => null;
+
+   function Held_Value (S : State; V : Variable) return Number is
+     (Held (Place_Of (S, V), Low_Of (S, V), High_Of (S, V)))
+   with Global => null, Pre => V <= Num_All (S);
+
+   procedure Put (S : in out State; V : Variable; Where : Place)
+   with Global => null, Pre => V <= Num_All (S)
+   is
+   begin
+      if V > S.Num_Vars then
+         S.Row_Place (V - S.Num_Vars) := Where;
+      else
+         S.Col_Place (V) := Where;
+      end if;
+   end Put;
+
+   --  The variable at position I of the basis. As in Row_Of, it is held to
+   --  those that exist.
+   function Basic_At (S : State; I : Index) return Variable is
+     (Variable'Min (S.B_Var (I), Num_All (S)))
+   with
+     Global => null,
+     Pre    => I <= S.Num_Rows,
+     Post   => Basic_At'Result <= Num_All (S);
+
+   ---------------
+   -- The state --
+   ---------------
+
+   procedure Set_Scales (Model : Dense_Problem; S : in out State)
+   with Global => null, Pre => Same_Size (Model, S)
+   is
       Least, Greatest, Size : Number;
-      J                     : Index;
+      I, J                  : Index;
    begin
       S.F.Col_Scale := [others => 1.0];
       for Pass in 1 .. 2 loop
          for I in 1 .. S.Num_Rows loop
             Least := Limit;
             Greatest := 0.0;
-            for E in 1 .. S.F.Row_Size (I) loop
-               J := S.F.Row_Col (I, E);
-               Size := abs Model.A (I, J) * S.F.Col_Scale (J);
-               Least := Long_Float'Min (Least, Size);
-               Greatest := Long_Float'Max (Greatest, Size);
+            for E in 1 .. Row_Length (S.F, I) loop
+               J := Col_Of (S.F, S.F.Row_Col (I, E));
+               Size := Scaled_Size (Model.A (I, J), S.F.Col_Scale (J));
+               Least := Smaller (Least, Size);
+               Greatest := Larger (Greatest, Size);
             end loop;
             S.F.Row_Scale (I) := Balance (Least, Greatest);
          end loop;
          for J in 1 .. S.Num_Vars loop
             Least := Limit;
             Greatest := 0.0;
-            for E in 1 .. S.F.Col_Size (J) loop
-               Size := abs Model.A (S.F.Col_Row (J, E), J)
-                 * S.F.Row_Scale (S.F.Col_Row (J, E));
-               Least := Long_Float'Min (Least, Size);
-               Greatest := Long_Float'Max (Greatest, Size);
+            for E in 1 .. Col_Length (S.F, J) loop
+               I := Row_Of (S.F, S.F.Col_Row (J, E));
+               Size := Scaled_Size (Model.A (I, J), S.F.Row_Scale (I));
+               Least := Smaller (Least, Size);
+               Greatest := Larger (Greatest, Size);
             end loop;
             S.F.Col_Scale (J) := Balance (Least, Greatest);
          end loop;
       end loop;
       Greatest := 0.0;
       for J in 1 .. S.Num_Vars loop
-         Greatest := Long_Float'Max
-           (Greatest, abs Model.Cost (J) * S.F.Col_Scale (J));
+         Greatest := Larger
+           (Greatest, Scaled_Size (Model.Cost (J), S.F.Col_Scale (J)));
       end loop;
       S.Cost_Scale := Balance (Greatest, Greatest);
    end Set_Scales;
@@ -73,7 +175,7 @@ is
    begin
       --  The weights belong to the variables, whose positions change.
       for I in 1 .. S.Num_Rows loop
-         V := S.B_Var (I);
+         V := Basic_At (S, I);
          if V > S.Num_Vars then
             S.Other (V - S.Num_Vars) := S.Weight (I);
          else
@@ -82,7 +184,7 @@ is
       end loop;
       Factorize (Model, S.F, S.Col_Place, S.Row_Place, S.B_Var);
       for I in 1 .. S.Num_Rows loop
-         V := S.B_Var (I);
+         V := Basic_At (S, I);
          S.Weight (I) :=
            (if V > S.Num_Vars then S.Other (V - S.Num_Vars)
             else S.Saved (V));
@@ -92,9 +194,20 @@ is
       end loop;
    end Refactor;
 
-   --  The bounds of the scaled problem. A variable outside the basis goes to
-   --  one that it has.
-   procedure Set_Bounds (Model : Dense_Problem; S : in out State) is
+   --  Where a variable outside the basis is, if it was at Where before and
+   --  now has these bounds
+   function New_Place (Where : Place; Low, High : Number) return Place is
+     (if Where = At_Upper and then Has_High (High) then At_Upper
+      elsif Has_Low (Low) then At_Lower
+      elsif Has_High (High) then At_Upper
+      else At_Zero)
+   with Global => null;
+
+   --  The bounds in scaled numbers, and the variables outside the basis at one
+   --  that they have
+   procedure Set_Bounds (Model : Dense_Problem; S : in out State)
+   with Global => null, Pre => Same_Size (Model, S)
+   is
    begin
       for J in 1 .. S.Num_Vars loop
          S.Col_Low (J) :=
@@ -105,11 +218,7 @@ is
             then Model.Upper (J) / S.F.Col_Scale (J) else No_Bound);
          if S.Col_Place (J) /= Basic then
             S.Col_Place (J) :=
-              (if S.Col_Place (J) = At_Upper and then Has_High (S.Col_High (J))
-               then At_Upper
-               elsif Has_Low (S.Col_Low (J)) then At_Lower
-               elsif Has_High (S.Col_High (J)) then At_Upper
-               else At_Zero);
+              New_Place (S.Col_Place (J), S.Col_Low (J), S.Col_High (J));
          end if;
       end loop;
       for I in 1 .. S.Num_Rows loop
@@ -121,46 +230,15 @@ is
             then -Model.Row_Min (I) * S.F.Row_Scale (I) else No_Bound);
          if S.Row_Place (I) /= Basic then
             S.Row_Place (I) :=
-              (if S.Row_Place (I) = At_Upper and then Has_High (S.Row_High (I))
-               then At_Upper
-               elsif Has_Low (S.Row_Low (I)) then At_Lower
-               elsif Has_High (S.Row_High (I)) then At_Upper
-               else At_Zero);
+              New_Place (S.Row_Place (I), S.Row_Low (I), S.Row_High (I));
          end if;
       end loop;
    end Set_Bounds;
 
-   --  The variable V, which is one of X or a slack
-
-   function Place_Of (S : State; V : Variable) return Place is
-     (if V > S.Num_Vars then S.Row_Place (V - S.Num_Vars)
-      else S.Col_Place (V));
-   function Low_Of (S : State; V : Variable) return Number is
-     (if V > S.Num_Vars then S.Row_Low (V - S.Num_Vars)
-      else S.Col_Low (V));
-   function High_Of (S : State; V : Variable) return Number is
-     (if V > S.Num_Vars then S.Row_High (V - S.Num_Vars)
-      else S.Col_High (V));
-   function Price_Of (S : State; V : Variable) return Number is
-     (if V > S.Num_Vars then -S.Row_Price (V - S.Num_Vars)
-      else S.Col_Price (V));
-
-   procedure Put (S : in out State; V : Variable; Where : Place) is
-   begin
-      if V > S.Num_Vars then
-         S.Row_Place (V - S.Num_Vars) := Where;
-      else
-         S.Col_Place (V) := Where;
-      end if;
-   end Put;
-
-   --  The value of a variable outside the basis
-   function Held (Where : Place; Low, High : Number) return Number is
-     (case Where is when At_Lower => Low, when At_Upper => High,
-                    when others => 0.0);
-
    --  The values of the basic variables, and their bounds
-   procedure Set_Values (Model : Dense_Problem; S : in out State) is
+   procedure Set_Values (Model : Dense_Problem; S : in out State)
+   with Global => null, Pre => Same_Size (Model, S)
+   is
       V     : Variable;
       Value : Number;
    begin
@@ -176,24 +254,28 @@ is
       end loop;
       Solve (S.F, S.B_Value);
       for I in 1 .. S.Num_Rows loop
-         V := S.B_Var (I);
+         V := Basic_At (S, I);
          S.B_Low (I) := Low_Of (S, V);
          S.B_High (I) := High_Of (S, V);
       end loop;
    end Set_Values;
 
-   procedure Set_Basic_Costs (S : in out State) is
+   procedure Set_Basic_Costs (S : in out State)
+   with Global => null
+   is
       V : Variable;
    begin
       for I in 1 .. S.Num_Rows loop
-         V := S.B_Var (I);
+         V := Basic_At (S, I);
          S.B_Cost (I) := (if V > S.Num_Vars then 0.0 else S.Cost (V));
       end loop;
    end Set_Basic_Costs;
 
    --  The prices for the costs of the basic variables in B_Cost
    procedure Set_Prices
-     (Model : Dense_Problem; S : in out State; Phase_One : Boolean) is
+     (Model : Dense_Problem; S : in out State; Phase_One : Boolean)
+   with Global => null, Pre => Same_Size (Model, S)
+   is
    begin
       S.Row_Price := S.B_Cost;
       Solve_Transposed (S.F, S.Row_Price);
@@ -205,66 +287,78 @@ is
       Add_Rows (Model, S.F, -1.0, S.Row_Price, S.Col_Price);
    end Set_Prices;
 
-   --  The same with corrections that make up for the errors of the factors;
-   --  what is no more than a rounding error becomes zero.
-   procedure Set_True_Prices
+   --  Col_Price, what the multipliers in Row_Price leave of the costs, and in
+   --  Saved the sizes of the terms of these sums
+   procedure Set_Column_Prices
      (Model : Dense_Problem; S : in out State; Phase_One : Boolean)
+   with Global => null, Pre => Same_Size (Model, S)
    is
       V            : Variable;
-      Factor, Term : Number;
       J            : Index;
-      Largest      : Number;
+      Factor, Term : Number;
    begin
-      for Pass in 1 .. 3 loop
-         if Phase_One then
-            S.Col_Price := [others => 0.0];
-            S.Saved := [others => 0.0];
-            for I in 1 .. S.Num_Rows loop
-               V := S.B_Var (I);
-               if V <= S.Num_Vars then
-                  S.Col_Price (V) := S.B_Cost (I);
-                  S.Saved (V) := abs S.B_Cost (I);
-               end if;
-            end loop;
-         else
-            S.Col_Price := S.Cost;
-            S.Saved := S.Cost_Size;
-         end if;
+      if Phase_One then
+         S.Col_Price := [others => 0.0];
+         S.Saved := [others => 0.0];
          for I in 1 .. S.Num_Rows loop
-            if S.Row_Price (I) /= 0.0 then
-               Factor := Clamp (S.Row_Price (I) * S.F.Row_Scale (I));
-               for E in 1 .. S.F.Row_Size (I) loop
-                  J := S.F.Row_Col (I, E);
-                  Term := Clamp
-                    (Factor * (Model.A (I, J) * S.F.Col_Scale (J)));
-                  S.Col_Price (J) := Clamp (S.Col_Price (J) - Term);
-                  S.Saved (J) := Clamp (S.Saved (J) + abs Term);
-               end loop;
+            V := Basic_At (S, I);
+            if V <= S.Num_Vars then
+               S.Col_Price (V) := S.B_Cost (I);
+               S.Saved (V) := abs S.B_Cost (I);
             end if;
          end loop;
-         exit when Pass = 3;
+      else
+         S.Col_Price := S.Cost;
+         S.Saved := S.Cost_Size;
+      end if;
+      for I in 1 .. S.Num_Rows loop
+         if S.Row_Price (I) /= 0.0 then
+            Factor := Clamp (S.Row_Price (I) * S.F.Row_Scale (I));
+            for E in 1 .. Row_Length (S.F, I) loop
+               J := Col_Of (S.F, S.F.Row_Col (I, E));
+               Term := Clamp (Factor * (Model.A (I, J) * S.F.Col_Scale (J)));
+               S.Col_Price (J) := Plus (S.Col_Price (J), -Term);
+               S.Saved (J) := Plus (S.Saved (J), abs Term);
+            end loop;
+         end if;
+      end loop;
+   end Set_Column_Prices;
+
+   --  The prices from A itself. Two corrections make up for the errors of the
+   --  factors: they bring the prices of the basic variables back to zero.
+   --  What is no more than a rounding error becomes zero.
+   procedure Set_True_Prices
+     (Model : Dense_Problem; S : in out State; Phase_One : Boolean)
+   with Global => null, Pre => Same_Size (Model, S)
+   is
+      V       : Variable;
+      Largest : Number;
+   begin
+      for Pass in 1 .. 2 loop
+         Set_Column_Prices (Model, S, Phase_One);
          Largest := 0.0;
          for I in 1 .. S.Num_Rows loop
-            V := S.B_Var (I);
+            V := Basic_At (S, I);
             if V > S.Num_Vars then
                S.Row (I) := Clamp
                  ((if Phase_One then S.B_Cost (I) else 0.0)
                   - S.Row_Price (V - S.Num_Vars));
             else
                S.Row (I) := S.Col_Price (V);
-               Largest := Long_Float'Max (Largest, S.Saved (V));
+               Largest := Larger (Largest, S.Saved (V));
             end if;
          end loop;
          Solve_Transposed (S.F, S.Row);
          for I in 1 .. S.Num_Rows loop
             S.Row_Price (I) := Clamp (S.Row_Price (I) + S.Row (I));
-            if S.Row_Place (I) = Basic and then not Phase_One then
-               S.Row_Price (I) := 0.0;
-            elsif abs S.Row_Price (I) <= Row_Noise * Largest then
+            if (S.Row_Place (I) = Basic and then not Phase_One)
+              or else abs S.Row_Price (I) <= Row_Noise * Largest
+            then
                S.Row_Price (I) := 0.0;
             end if;
          end loop;
       end loop;
+      Set_Column_Prices (Model, S, Phase_One);
       for J in 1 .. S.Num_Vars loop
          if S.Col_Place (J) = Basic
            or else abs S.Col_Price (J) <= Col_Noise * S.Saved (J)
@@ -274,56 +368,11 @@ is
       end loop;
    end Set_True_Prices;
 
-   --  Puts each variable with two bounds where its price has the right sign.
-   --  Is_Dual: then all have it.
-   procedure Turn (S : in out State; Is_Dual : out Boolean) is
-   begin
-      Is_Dual := True;
-      for J in 1 .. S.Num_Vars loop
-         if S.Col_Place (J) /= Basic and then S.Col_Low (J) < S.Col_High (J)
-         then
-            if S.Col_Price (J) < -Floor and then S.Col_Place (J) /= At_Upper
-            then
-               if Has_High (S.Col_High (J)) then
-                  S.Col_Place (J) := At_Upper;
-               else
-                  Is_Dual := False;
-               end if;
-            elsif S.Col_Price (J) > Floor and then S.Col_Place (J) /= At_Lower
-            then
-               if Has_Low (S.Col_Low (J)) then
-                  S.Col_Place (J) := At_Lower;
-               else
-                  Is_Dual := False;
-               end if;
-            end if;
-         end if;
-      end loop;
-      for I in 1 .. S.Num_Rows loop
-         if S.Row_Place (I) /= Basic and then S.Row_Low (I) < S.Row_High (I)
-         then
-            if -S.Row_Price (I) < -Floor and then S.Row_Place (I) /= At_Upper
-            then
-               if Has_High (S.Row_High (I)) then
-                  S.Row_Place (I) := At_Upper;
-               else
-                  Is_Dual := False;
-               end if;
-            elsif -S.Row_Price (I) > Floor
-              and then S.Row_Place (I) /= At_Lower
-            then
-               if Has_Low (S.Row_Low (I)) then
-                  S.Row_Place (I) := At_Lower;
-               else
-                  Is_Dual := False;
-               end if;
-            end if;
-         end if;
-      end loop;
-   end Turn;
-
    --  Column: the sum over the columns of the basis that is that of V
    procedure Set_Column (Model : Dense_Problem; S : in out State; V : Variable)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, S) and then V <= Num_All (S)
    is
    begin
       S.Column := [others => 0.0];
@@ -335,13 +384,16 @@ is
       Solve (S.F, S.Column);
    end Set_Column;
 
-   --  V takes the place R of the basis with this value; the variable there
+   --  V takes position R of the basis with this value; the variable there
    --  leaves for Where.
    procedure Swap
      (S : in out State; R : Index; V : Variable; Value : Number; Where : Place)
+   with
+     Global => null,
+     Pre    => R <= S.Num_Rows and then V <= Num_All (S)
    is
    begin
-      Put (S, S.B_Var (R), Where);
+      Put (S, Basic_At (S, R), Where);
       Put (S, V, Basic);
       S.B_Var (R) := V;
       S.B_Value (R) := Value;
@@ -354,6 +406,39 @@ is
    -- The dual method --
    ---------------------
 
+   --  Puts each variable with two bounds where its price has the right sign.
+   --  Is_Dual: then all have it.
+   procedure Turn (S : in out State; Is_Dual : out Boolean)
+   with Global => null
+   is
+      Price     : Number;
+      Low, High : Number;
+      Where     : Place;
+   begin
+      Is_Dual := True;
+      for V in 1 .. Num_All (S) loop
+         Where := Place_Of (S, V);
+         Low := Low_Of (S, V);
+         High := High_Of (S, V);
+         Price := Price_Of (S, V);
+         if Where /= Basic and then Low < High then
+            if Price < -Floor and then Where /= At_Upper then
+               if Has_High (High) then
+                  Put (S, V, At_Upper);
+               else
+                  Is_Dual := False;
+               end if;
+            elsif Price > Floor and then Where /= At_Lower then
+               if Has_Low (Low) then
+                  Put (S, V, At_Lower);
+               else
+                  Is_Dual := False;
+               end if;
+            end if;
+         end if;
+      end loop;
+   end Turn;
+
    --  The position whose value is furthest beyond a bound, for its weight; 0
    --  if all are within them
    procedure Choose_Row
@@ -361,6 +446,9 @@ is
       Slack  : Slack_Size;
       R      : out Dimension;
       Is_Low : out Boolean)
+   with
+     Global => null,
+     Post   => R <= S.Num_Rows
    is
       Best, Miss : Number := 0.0;
       Below      : Boolean;
@@ -378,46 +466,56 @@ is
                              ((if Below then S.B_Low (I) else S.B_High (I)),
                               Slack)
          then
-            Miss := Clamp
-              (Long_Float'Min (1.0E40, Miss) ** 2
-               / Long_Float'Max (Least_Weight, S.Weight (I)));
+            Miss := Worth (Miss, S.Weight (I));
             if Miss > Best then
                Best := Miss;
                R := I;
                Is_Low := Below;
             end if;
          end if;
+         pragma Loop_Invariant (R <= I);
       end loop;
    end Choose_Row;
 
-   --  A variable whose price goes to zero, at this rate for each unit that the
-   --  price of the one that leaves the basis grows
-   function Falls
-     (Where : Place; Low, High, Rate : Number) return Boolean
-   is
-     (Low < High
-      and then (case Where is
-                   when At_Lower => Rate > Floor,
-                   when At_Upper => Rate < -Floor,
-                   when At_Zero | Between => abs Rate > Floor,
-                   when Basic => False));
-
-   --  How far a price is from zero
-   function Left (Where : Place; Price : Number) return Number is
-     (case Where is when At_Lower => Long_Float'Max (0.0, Price),
-                    when At_Upper => Long_Float'Max (0.0, -Price),
-                    when others => 0.0);
-
+   --  How fast the price of V falls while that of the variable that leaves
+   --  the basis grows
    function Rate_Of (S : State; V : Variable) return Number is
-     (if V > S.Num_Vars then S.Row (V - S.Num_Vars) else S.Line (V));
+     (if V > S.Num_Vars then S.Row (V - S.Num_Vars) else S.Line (V))
+   with Global => null, Pre => V <= Num_All (S);
 
-   --  The list of variables in List_One and List_Two
+   --  At this rate, the price comes to have the wrong sign.
+   function Falls (S : State; V : Variable; Rate : Number) return Boolean is
+     (Low_Of (S, V) < High_Of (S, V)
+      and then (case Place_Of (S, V) is
+                   when At_Lower          => Rate > Floor,
+                   when At_Upper          => Rate < -Floor,
+                   when At_Zero | Between => abs Rate > Floor,
+                   when Basic             => False))
+   with Global => null, Pre => V <= Num_All (S);
+
+   --  How far the price is from that
+   function Price_Left (S : State; V : Variable) return Number is
+     (case Place_Of (S, V) is
+         when At_Lower => Long_Float'Max (0.0, Price_Of (S, V)),
+         when At_Upper => Long_Float'Max (0.0, -Price_Of (S, V)),
+         when others   => 0.0)
+   with Global => null, Pre => V <= Num_All (S);
+
+   --  The list of variables in List_One and List_Two, held to those that
+   --  exist
 
    function Listed (S : State; K : Variable) return Variable is
-     (if K > S.Num_Vars then S.List_Two (K - S.Num_Vars)
-      else S.List_One (K));
+     (Variable'Min
+        ((if K > S.Num_Vars then S.List_Two (K - S.Num_Vars)
+          else S.List_One (K)), Num_All (S)))
+   with
+     Global => null,
+     Pre    => K <= Num_All (S),
+     Post   => Listed'Result <= Num_All (S);
 
-   procedure Put_Listed (S : in out State; K, V : Variable) is
+   procedure Put_Listed (S : in out State; K, V : Variable)
+   with Global => null, Pre => K <= Num_All (S)
+   is
    begin
       if K > S.Num_Vars then
          S.List_Two (K - S.Num_Vars) := V;
@@ -426,20 +524,22 @@ is
       end if;
    end Put_Listed;
 
-   --  The variable Q that enters the basis. Those before it in the list, 1 ..
-   --  Turned, go to their other bounds: their prices change their signs
-   --  before that of Q is zero, and the variable that leaves still stays
-   --  beyond its bound by then.
+   --  The variable Q that enters the basis, or 0. Those before it in the
+   --  list, 1 .. Turned, go to their other bounds: their prices change their
+   --  signs before that of Q is zero, and the variable that leaves still
+   --  stays beyond its bound by then. Miss: how far it is beyond it now
    procedure Choose_Entering
      (S      : in out State;
       Is_Low : Boolean;
       Miss   : Number;
       Q      : out Natural;
       Turned : out Natural)
+   with
+     Global => null,
+     Post   => Q <= Num_All (S) and then Turned <= Num_All (S)
    is
-      Sign    : constant Number := (if Is_Low then -1.0 else 1.0);
       Last    : Natural := 0;
-      First   : Natural := 0;
+      First   : Natural := 0;  --  how many were in the groups so far
       Rest    : Number := Miss;
       Longest : Number;
       Best    : Number;
@@ -448,37 +548,34 @@ is
    begin
       Q := 0;
       Turned := 0;
-      for V in 1 .. S.Num_Vars + S.Num_Rows loop
-         if Falls (Place_Of (S, V), Low_Of (S, V), High_Of (S, V),
-                   Sign * Rate_Of (S, V))
+      for V in 1 .. Num_All (S) loop
+         if Falls (S, V, (if Is_Low then -Rate_Of (S, V) else Rate_Of (S, V)))
          then
             Last := Last + 1;
             Put_Listed (S, Last, V);
          end if;
+         pragma Loop_Invariant (Last <= V);
       end loop;
-      --  First: how many are in the groups before this one
-      while First < Last loop
+      for Group in 1 .. Last loop
+         pragma Loop_Invariant (First <= Last);
+         pragma Loop_Invariant (Q <= Num_All (S) and then Turned <= Last);
+         exit when First = Last;
          Longest := Limit;
          for K in First + 1 .. Last loop
             V := Listed (S, K);
-            Longest := Long_Float'Min
-              (Longest,
-               Clamp ((Left (Place_Of (S, V), Price_Of (S, V)) + Floor)
-                      / abs Rate_Of (S, V)));
+            Rate := Larger (Floor, abs Rate_Of (S, V));
+            Longest := Smaller
+              (Longest, Ratio (Plus (Price_Left (S, V), Floor), Rate));
          end loop;
          Turned := First;
          Best := 0.0;
          for K in Turned + 1 .. Last loop
             V := Listed (S, K);
-            Rate := abs Rate_Of (S, V);
-            if Clamp (Left (Place_Of (S, V), Price_Of (S, V)) / Rate)
-                 <= Longest
-            then
-               Rest :=
-                 (if Has_Low (Low_Of (S, V)) and then Has_High (High_Of (S, V))
-                  then Clamp (Rest - Rate * Clamp (High_Of (S, V)
-                                                   - Low_Of (S, V)))
-                  else -Limit);
+            Rate := Larger (Floor, abs Rate_Of (S, V));
+            if Ratio (Price_Left (S, V), Rate) <= Longest then
+               Rest := (if Width_Of (S, V) < Limit
+                        then Clamp (Rest - Rate * Width_Of (S, V))
+                        else -Limit);
                if Rate > Best then
                   Best := Rate;
                   Q := V;
@@ -488,6 +585,8 @@ is
                Put_Listed (S, First, V);
                Put_Listed (S, K, W);
             end if;
+            pragma Loop_Invariant (First <= K);
+            pragma Loop_Invariant (Q <= Num_All (S));
          end loop;
          exit when Rest < 0.0;
       end loop;
@@ -496,6 +595,9 @@ is
    --  Moves the first Turned variables of the list to their other bounds.
    procedure Turn_Listed
      (Model : Dense_Problem; S : in out State; Turned : Natural)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, S) and then Turned <= Num_All (S)
    is
       V     : Variable;
       Width : Number;
@@ -503,7 +605,7 @@ is
       S.Other := [others => 0.0];
       for K in 1 .. Turned loop
          V := Listed (S, K);
-         Width := Clamp (High_Of (S, V) - Low_Of (S, V));
+         Width := Width_Of (S, V);
          if Place_Of (S, V) = At_Lower then
             Put (S, V, At_Upper);
             Width := -Width;
@@ -523,7 +625,11 @@ is
       end loop;
    end Turn_Listed;
 
-   function Dot (A, B : Number_Vector) return Number is
+   function Dot (A, B : Number_Vector) return Number
+   with
+     Global => null,
+     Pre    => A'First = B'First and then A'Last = B'Last
+   is
       Sum : Number := 0.0;
    begin
       for I in A'Range loop
@@ -534,8 +640,61 @@ is
       return Sum;
    end Dot;
 
+   --  The prices after a change of that of the variable that leaves the
+   --  basis by Fall. The one of Q becomes zero.
+   procedure Change_Prices (S : in out State; Q : Variable; Fall : Number)
+   with Global => null, Pre => Q <= Num_All (S)
+   is
+   begin
+      if Fall /= 0.0 then
+         for J in 1 .. S.Num_Vars loop
+            if S.Line (J) /= 0.0 then
+               S.Col_Price (J) :=
+                 Plus_Product (S.Col_Price (J), -Fall, S.Line (J));
+            end if;
+         end loop;
+         for I in 1 .. S.Num_Rows loop
+            if S.Row (I) /= 0.0 then
+               S.Row_Price (I) :=
+                 Plus_Product (S.Row_Price (I), Fall, S.Row (I));
+            end if;
+         end loop;
+      end if;
+      if Q > S.Num_Vars then
+         S.Row_Price (Q - S.Num_Vars) := 0.0;
+      else
+         S.Col_Price (Q) := 0.0;
+      end if;
+   end Change_Prices;
+
+   --  The weights after a pivot with Row and Column in row R
+   procedure Change_Weights (S : in out State; R : Index; Pivot : Number)
+   with
+     Global => null,
+     Pre    => R <= S.Num_Rows and then abs Pivot >= Pivot_Floor
+   is
+      Own    : constant Number := Dot (S.Row, S.Row);
+      Factor : Number;
+   begin
+      S.Other := S.Row;
+      Solve (S.F, S.Other);
+      for I in 1 .. S.Num_Rows loop
+         if S.Column (I) /= 0.0 and then I /= R then
+            Factor := Ratio (S.Column (I), Pivot);
+            S.Weight (I) := Larger
+              (Plus_Product
+                 (S.Weight (I), Factor,
+                  Clamp (Factor * Own - 2.0 * S.Other (I))),
+               Least_Weight);
+         end if;
+      end loop;
+      S.Weight (R) := Larger (Least_Weight, Over_Square (Own, Pivot));
+   end Change_Weights;
+
    --  New factors, and everything that follows from them
-   procedure Renew (Model : Dense_Problem; S : in out State) is
+   procedure Renew (Model : Dense_Problem; S : in out State)
+   with Global => null, Pre => Same_Size (Model, S)
+   is
    begin
       Refactor (Model, S);
       Set_Bounds (Model, S);
@@ -555,19 +714,27 @@ is
       Max_Iterations : Natural;
       Count          : in out Natural;
       Ending         : out Outcome)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, S) and then Count <= Max_Iterations,
+     Post   => Count <= Max_Iterations
    is
-      R             : Dimension;
-      Q, Turned     : Natural;
-      Idle_Limit    : constant Natural := S.Num_Vars + S.Num_Rows;
-      Is_Low        : Boolean;
-      Pivot, Rate   : Number;
-      Fall, Step    : Number;
-      Stop, Value   : Number;
-      Own, Ratio    : Number;
-      Idle          : Natural := 0;
-      Is_Sure       : Boolean := False;
+      Idle_Limit  : constant Natural := Num_All (S);
+      R           : Dimension;
+      Q, Turned   : Natural;
+      Is_Low      : Boolean;
+      Pivot, Rate : Number;
+      Fall, Step  : Number;
+      Stop, Value : Number;
+      Idle        : Natural := 0;
+
+      --  The factors are new, and there was no pivot since.
+      Is_Sure     : Boolean := False;
    begin
       loop
+         pragma Loop_Invariant (Count <= Max_Iterations);
+         pragma Loop_Variant (Increases => Count, Increases => Is_Sure);
+
          Choose_Row (S, Slack, R, Is_Low);
          if Idle > Idle_Limit then
             Ending := Failed;
@@ -584,11 +751,9 @@ is
          Solve_Transposed (S.F, S.Row);
          S.Line := [others => 0.0];
          Add_Rows (Model, S.F, 1.0, S.Row, S.Line);
+         Stop := (if Is_Low then S.B_Low (R) else S.B_High (R));
          Choose_Entering
-           (S, Is_Low,
-            (if Is_Low then Clamp (S.B_Low (R) - S.B_Value (R))
-             else Clamp (S.B_Value (R) - S.B_High (R))),
-            Q, Turned);
+           (S, Is_Low, abs Clamp (S.B_Value (R) - Stop), Q, Turned);
          if Q = 0 then
             --  No other variable can bring this one back to its bound.
             for I in 1 .. S.Num_Rows loop
@@ -598,78 +763,32 @@ is
             return;
          end if;
          Set_Column (Model, S, Q);
-         Rate := (if Q > S.Num_Vars then S.Row (Q - S.Num_Vars)
-                  else S.Line (Q));
+         Rate := Rate_Of (S, Q);
          Pivot := S.Column (R);
          if abs (Pivot - Rate) > 1.0E-7 * (1.0 + abs Rate)
-           or else abs Pivot < Pivot_Floor
+           or else abs Pivot < Pivot_Floor or else abs Rate < Pivot_Floor
          then
             --  The factors have become too inexact.
-            if S.F.Num_Updates = 0 and then Is_Sure then
+            if Is_Sure then
                Ending := Failed;
                return;
             end if;
-            Is_Sure := True;
             Renew (Model, S);
+            Is_Sure := True;
          else
             Is_Sure := False;
             Count := Count + 1;
-
-            --  The prices
-            Fall := Clamp (Price_Of (S, Q) / Rate);
-            if (case Place_Of (S, Q) is
-                   when At_Lower => Price_Of (S, Q) < 0.0,
-                   when At_Upper => Price_Of (S, Q) > 0.0,
-                   when others => True)
-            then
-               Fall := 0.0;
-            end if;
+            Fall := (if Price_Left (S, Q) > 0.0
+                     then Ratio (Price_Of (S, Q), Rate) else 0.0);
             Idle := (if abs Fall > 1.0E-12 then 0
                      else Natural'Min (Idle, Idle_Limit) + 1);
             if Turned > 0 then
                Turn_Listed (Model, S, Turned);
             end if;
-            if Fall /= 0.0 then
-               for J in 1 .. S.Num_Vars loop
-                  if S.Line (J) /= 0.0 then
-                     S.Col_Price (J) :=
-                       Plus_Product (S.Col_Price (J), -Fall, S.Line (J));
-                  end if;
-               end loop;
-               for I in 1 .. S.Num_Rows loop
-                  if S.Row (I) /= 0.0 then
-                     S.Row_Price (I) :=
-                       Plus_Product (S.Row_Price (I), Fall, S.Row (I));
-                  end if;
-               end loop;
-            end if;
-            if Q > S.Num_Vars then
-               S.Row_Price (Q - S.Num_Vars) := 0.0;
-            else
-               S.Col_Price (Q) := 0.0;
-            end if;
-
-            --  The weights
-            Own := Dot (S.Row, S.Row);
-            S.Other := S.Row;
-            Solve (S.F, S.Other);
-            for I in 1 .. S.Num_Rows loop
-               if S.Column (I) /= 0.0 and then I /= R then
-                  Ratio := Clamp (S.Column (I) / Pivot);
-                  S.Weight (I) := Long_Float'Max
-                    (Clamp (S.Weight (I)
-                            + Ratio * Clamp (Ratio * Own - 2.0 * S.Other (I))),
-                     Least_Weight);
-               end if;
-            end loop;
-            S.Weight (R) := Long_Float'Max
-              (Least_Weight, Clamp (Own / (Pivot * Pivot)));
-
-            --  The values
-            Stop := (if Is_Low then S.B_Low (R) else S.B_High (R));
-            Step := Clamp ((S.B_Value (R) - Stop) / Pivot);
-            Value := Clamp
-              (Held (Place_Of (S, Q), Low_Of (S, Q), High_Of (S, Q)) + Step);
+            Change_Prices (S, Q, Fall);
+            Change_Weights (S, R, Pivot);
+            Step := Ratio (Plus (S.B_Value (R), -Stop), Pivot);
+            Value := Clamp (Held_Value (S, Q) + Step);
             for I in 1 .. S.Num_Rows loop
                if S.Column (I) /= 0.0 then
                   S.B_Value (I) :=
@@ -677,7 +796,7 @@ is
                end if;
             end loop;
             Swap (S, R, Q, Value, (if Is_Low then At_Lower else At_Upper));
-            if S.F.Num_Updates = Max_Updates then
+            if Is_Full (S.F) then
                Renew (Model, S);
             end if;
          end if;
@@ -688,10 +807,12 @@ is
    -- The primal method --
    -----------------------
 
-   --  The costs of the basic variables: what they are beyond their bounds as
-   --  long as one of them is
+   --  The costs of the basic variables: how fast they get further from their
+   --  bounds as long as one of them is beyond one (phase one), and then those
+   --  of the problem
    procedure Set_Phase
      (S : in out State; Slack : Slack_Size; Phase_One : out Boolean)
+   with Global => null
    is
    begin
       Phase_One := False;
@@ -717,73 +838,80 @@ is
       end if;
    end Set_Phase;
 
-   --  The variable with the largest price (with Bland: the first one) among
-   --  those that improve the objective; 0 if there is none
+   --  A change of this variable improves the objective.
+   function Helps
+     (Where : Place; Low, High, Price : Number; Slack : Slack_Size)
+      return Boolean
+   is
+     (abs Price > Slack and then Low < High
+      and then (case Where is
+                   when At_Lower          => Price < 0.0,
+                   when At_Upper          => Price > 0.0,
+                   when At_Zero | Between => True,
+                   when Basic             => False))
+   with Global => null;
+
+   --  The variable whose change improves the objective fastest per unit, or
+   --  with Bland's rule the first one that improves it at all; 0 if none does
    procedure Choose_Column
-     (S : State; Bland : Boolean; Slack : Slack_Size;
-      Q : out Natural; Rises : out Boolean)
+     (S     : State;
+      Bland : Boolean;
+      Slack : Slack_Size;
+      Q     : out Natural;
+      Rises : out Boolean)
+   with
+     Global => null,
+     Post   => Q <= Num_All (S)
    is
       Best : Number := Slack;
-
-      procedure Try
-        (V : Variable; Price, Low, High : Number; Where : Place) is
-      begin
-         if abs Price > Slack and then Low < High
-           and then (case Where is
-                        when At_Lower => Price < 0.0,
-                        when At_Upper => Price > 0.0,
-                        when At_Zero | Between => True,
-                        when Basic => False)
-           and then (if Bland then Q = 0 else abs Price > Best)
-         then
-            Q := V;
-            Rises := Price < 0.0;
-            Best := abs Price;
-         end if;
-      end Try;
    begin
       Q := 0;
       Rises := True;
       for J in 1 .. S.Num_Vars loop
-         Try (J, S.Col_Price (J), S.Col_Low (J), S.Col_High (J),
-              S.Col_Place (J));
+         if Helps (S.Col_Place (J), S.Col_Low (J), S.Col_High (J),
+                   S.Col_Price (J), Slack)
+           and then (if Bland then Q = 0 else abs S.Col_Price (J) > Best)
+         then
+            Q := J;
+            Rises := S.Col_Price (J) < 0.0;
+            Best := abs S.Col_Price (J);
+         end if;
+         pragma Loop_Invariant (Q <= J);
       end loop;
       for I in 1 .. S.Num_Rows loop
-         Try (S.Num_Vars + I, -S.Row_Price (I), S.Row_Low (I), S.Row_High (I),
-              S.Row_Place (I));
+         if Helps (S.Row_Place (I), S.Row_Low (I), S.Row_High (I),
+                   -S.Row_Price (I), Slack)
+           and then (if Bland then Q = 0 else abs S.Row_Price (I) > Best)
+         then
+            Q := S.Num_Vars + I;
+            Rises := -S.Row_Price (I) < 0.0;
+            Best := abs S.Row_Price (I);
+         end if;
+         pragma Loop_Invariant (Q <= S.Num_Vars + I);
       end loop;
    end Choose_Column;
 
-   --  The bound that a basic variable with this rate gets to, or No_Bound
-   function Stop_Of
-     (Value, Low, High, Rate : Number; Slack : Slack_Size) return Number
-   is
-     (if Rate > 0.0
-      then (if Has_Low (Low) and then Value < Low - Margin (Low, Slack)
-            then Low
-            elsif Has_High (High)
-              and then Value <= High + Margin (High, Slack)
-            then High
-            else No_Bound)
-      else (if Has_High (High) and then Value > High + Margin (High, Slack)
-            then High
-            elsif Has_Low (Low)
-              and then Value >= Low - Margin (Low, Slack)
-            then Low
-            else -No_Bound));
-
-   --  The basic variable that stops the one that moves, with the largest
-   --  pivot among those that get to a bound first (within the tolerance). R =
-   --  0: none does, or the one that moves gets to its other bound (Turns).
+   --  What stops the way of the values first: the basic variable at position
+   --  R, at its bound Stop, or the one that moves, which has Room to its other
+   --  bound (Turns), or nothing. Among the basic variables that stop it at
+   --  almost the same step, the one that moves fastest is taken (Harris), or
+   --  the first variable with Bland's rule.
    procedure Choose_Stop
-     (S : State; Bland : Boolean; Slack : Slack_Size;
+     (S     : State;
+      Bland : Boolean;
+      Slack : Slack_Size;
       Room  : Number;
-      R     : out Dimension; Turns : out Boolean;
-      Stop  : out Number; Step : out Number)
+      R     : out Dimension;
+      Turns : out Boolean;
+      Stop  : out Number;
+      Step  : out Number)
+   with
+     Global => null,
+     Post   => R <= S.Num_Rows
    is
       Longest : Number := Limit;
       Bound   : Number;
-      Ratio   : Number;
+      Exact   : Number;
       Size    : Number := 0.0;
    begin
       R := 0;
@@ -794,10 +922,9 @@ is
             Bound := Stop_Of
               (S.B_Value (I), S.B_Low (I), S.B_High (I), S.B_Way (I), Slack);
             if abs Bound < No_Bound then
-               Longest := Long_Float'Min
+               Longest := Smaller
                  (Longest,
-                  Clamp ((abs (Bound - S.B_Value (I)) + Margin (Bound, Slack))
-                         / abs S.B_Way (I)));
+                  Late_Step (S.B_Value (I), Bound, S.B_Way (I), Slack));
             end if;
          end if;
       end loop;
@@ -811,8 +938,8 @@ is
             Bound := Stop_Of
               (S.B_Value (I), S.B_Low (I), S.B_High (I), S.B_Way (I), Slack);
             if abs Bound < No_Bound then
-               Ratio := Clamp ((Bound - S.B_Value (I)) / S.B_Way (I));
-               if Ratio <= Longest
+               Exact := Exact_Step (S.B_Value (I), Bound, S.B_Way (I));
+               if Exact <= Longest
                  and then
                    (if Bland
                     then R = 0 or else S.B_Var (I) < S.B_Var (R)
@@ -820,11 +947,12 @@ is
                then
                   R := I;
                   Stop := Bound;
-                  Step := Long_Float'Max (0.0, Ratio);
-                  Size := abs S.B_Way (I);
+                  Step := Larger (0.0, Exact);
+                  Size := Larger (S.B_Way (I), -S.B_Way (I));
                end if;
             end if;
          end if;
+         pragma Loop_Invariant (R <= I);
       end loop;
    end Choose_Stop;
 
@@ -838,6 +966,10 @@ is
       Count          : in out Natural;
       Is_Fresh       : in out Boolean;
       Ending         : out Outcome)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, S) and then Count <= Max_Iterations,
+     Post   => Count <= Max_Iterations
    is
       Phase_One  : Boolean;
       Was_One    : Boolean := True;
@@ -848,10 +980,18 @@ is
       Stop, Step : Number;
       Value      : Number;
       Idle       : Natural := 0;
-      Chances    : Natural := S.Num_Vars + S.Num_Rows;
+
+      --  How often the prices from A itself may still lead to another step,
+      --  and how often a step of phase two may still lead back to phase one.
+      --  Without a limit, two bases that the tolerances judge differently
+      --  could follow each other for ever.
+      Chances    : Natural := Num_All (S);
       Returns    : Natural := 10;
    begin
       loop
+         pragma Loop_Invariant (Count <= Max_Iterations);
+         pragma Loop_Variant (Increases => Count, Increases => Is_Fresh);
+
          Set_Phase (S, Slack, Phase_One);
          if Phase_One and then not Was_One then
             if Returns = 0 then
@@ -872,6 +1012,8 @@ is
          end if;
 
          if Q = 0 then
+            --  Nothing improves the objective; true only if the values are,
+            --  too.
             if Is_Fresh then
                Ending := (if Phase_One then Infeasible else Optimal);
                return;
@@ -888,13 +1030,12 @@ is
                  (if Rises then -S.Column (I) else S.Column (I));
             end loop;
             Choose_Stop
-              (S, Idle > Patience, Slack,
-               (if Has_Low (Low_Of (S, Q)) and then Has_High (High_Of (S, Q))
-                then Clamp (High_Of (S, Q) - Low_Of (S, Q)) else Limit),
-               R, Turns, Stop, Step);
+              (S, Idle > Patience, Slack, Width_Of (S, Q), R, Turns, Stop,
+               Step);
             Count := Count + 1;
             Is_Fresh := False;
             if R = 0 and then not Turns then
+               --  The way goes on without end, for Get_Ray.
                S.Line := [others => 0.0];
                S.Row := [others => 0.0];
                if Q > S.Num_Vars then
@@ -908,20 +1049,20 @@ is
             Idle :=
               (if Step > 1.0E-12 then 0
                else Natural'Min (Idle, Patience) + 1);
-            Value := Held (Place_Of (S, Q), Low_Of (S, Q), High_Of (S, Q));
+            Value := Held_Value (S, Q);
             for I in 1 .. S.Num_Rows loop
                if S.B_Way (I) /= 0.0 then
                   S.B_Value (I) :=
                     Plus_Product (S.B_Value (I), S.B_Way (I), Step);
                end if;
             end loop;
-            if Turns then
+            if R = 0 then
                Put (S, Q, (if Rises then At_Upper else At_Lower));
             else
                Swap
                  (S, R, Q, Clamp (Value + (if Rises then Step else -Step)),
                   (if Stop = S.B_Low (R) then At_Lower else At_Upper));
-               if S.F.Num_Updates = Max_Updates then
+               if Is_Full (S.F) then
                   Refactor (Model, S);
                   Set_Bounds (Model, S);
                   Set_Values (Model, S);
@@ -941,9 +1082,9 @@ is
       Count          : in out Natural;
       Ending         : out Outcome)
    is
+      Before   : constant Natural := Count;
       Is_Dual  : Boolean := False;
       Is_Fresh : Boolean;
-      Before   : constant Natural := Count;
    begin
       Set_Bounds (Model, S);
       if Use_Dual then
@@ -969,9 +1110,10 @@ is
    function Within_Bounds
      (Model : Dense_Problem; V : Index; X : Finite_Float) return Finite_Float
    is
-     (Long_Float'Max (Model.Lower (V), Long_Float'Min (Model.Upper (V), X)));
+     (Long_Float'Max (Model.Lower (V), Long_Float'Min (Model.Upper (V), X)))
+   with Global => null, Pre => V <= Model.Num_Vars;
 
-   --  With corrections that make up for the errors of the factors
+   --  Two corrections make up for the errors of the factors.
    procedure Get_Point
      (Model : Dense_Problem; S : in out State; X : in out Vector)
    is
@@ -986,10 +1128,10 @@ is
             X (J) := (case S.Col_Place (J) is
                          when At_Lower => Model.Lower (J),
                          when At_Upper => Model.Upper (J),
-                         when others => 0.0);
+                         when others   => 0.0);
          end loop;
          for I in 1 .. S.Num_Rows loop
-            V := S.B_Var (I);
+            V := Basic_At (S, I);
             if V <= S.Num_Vars then
                X (V) := Within_Bounds
                  (Model, V, S.B_Value (I) * S.F.Col_Scale (V));
@@ -1001,14 +1143,14 @@ is
             S.Other (I) := 0.0;
             if S.Row_Place (I) /= Basic then
                Sum := 0.0;
-               for E in 1 .. S.F.Row_Size (I) loop
-                  J := S.F.Row_Col (I, E);
+               for E in 1 .. Row_Length (S.F, I) loop
+                  J := Col_Of (S.F, S.F.Row_Col (I, E));
                   Sum := Plus_Wide (Sum, Model.A (I, J), X (J));
                end loop;
                S.Other (I) := Clamp
                  (-Sum * S.F.Row_Scale (I)
                   - Held (S.Row_Place (I), S.Row_Low (I), S.Row_High (I)));
-               Largest := Long_Float'Max (Largest, abs S.Other (I));
+               Largest := Larger (Largest, abs S.Other (I));
             end if;
          end loop;
          exit when Largest = 0.0;
@@ -1030,26 +1172,27 @@ is
    procedure Get_Ray
      (Model : Dense_Problem; S : in out State; Ray : in out Vector)
    is
-      V    : Variable;
-      J    : Index;
-      Miss : Number;
+      Passes : constant := 3;
+      V      : Variable;
+      J      : Index;
+      Miss   : Number;
    begin
-      for Pass in 1 .. 3 loop
+      for Pass in 1 .. Passes loop
          for J in 1 .. S.Num_Vars loop
             Ray (J) := S.Line (J) * S.F.Col_Scale (J);
          end loop;
          for I in 1 .. S.Num_Rows loop
-            V := S.B_Var (I);
+            V := Basic_At (S, I);
             if V <= S.Num_Vars then
                Ray (V) := S.B_Way (I) * S.F.Col_Scale (V);
             end if;
          end loop;
-         exit when Pass = 3;
+         exit when Pass = Passes;
          for I in 1 .. S.Num_Rows loop
             Miss := 0.0;
             if S.Row_Place (I) /= Basic then
-               for E in 1 .. S.F.Row_Size (I) loop
-                  J := S.F.Row_Col (I, E);
+               for E in 1 .. Row_Length (S.F, I) loop
+                  J := Col_Of (S.F, S.F.Row_Col (I, E));
                   Miss := Clamp (Miss - Clamp (Model.A (I, J) * Ray (J)));
                end loop;
                Miss := Clamp (Miss * S.F.Row_Scale (I) - S.Row (I));
