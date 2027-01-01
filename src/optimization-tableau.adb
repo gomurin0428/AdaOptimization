@@ -3,6 +3,11 @@ pragma Ada_2022;
 package body Optimization.Tableau
   with SPARK_Mode
 is
+   --  Most elements of a larger problem are zeros. Some of the sums below
+   --  leave out the products with a zero, which change nothing. A pivot and
+   --  Set_Prices do not: there the test costs more than it saves once T has
+   --  filled up.
+
    -------------
    -- Scaling --
    -------------
@@ -312,7 +317,9 @@ is
       for I in 1 .. D.Num_Rows loop
          Sum := 0.0;
          for J in 1 .. D.Num_Vars loop
-            Sum := Plus_Product (Sum, D.T (I, J), D.N_Value (J));
+            if D.N_Value (J) /= 0.0 then
+               Sum := Plus_Product (Sum, D.T (I, J), D.N_Value (J));
+            end if;
          end loop;
          D.B_Value (I) := Sum;
       end loop;
@@ -405,9 +412,11 @@ is
          Factor := Clamp (D.Row_Price (I) * D.Row_Scale (I));
          if Factor /= 0.0 then
             for J in 1 .. D.Num_Vars loop
-               Term := Clamp (Factor * Model.A (I, J));
-               D.Col_Price (J) := Clamp (D.Col_Price (J) - Term);
-               D.Col_Size (J) := Clamp (D.Col_Size (J) + abs Term);
+               if Model.A (I, J) /= 0.0 then
+                  Term := Clamp (Factor * Model.A (I, J));
+                  D.Col_Price (J) := Clamp (D.Col_Price (J) - Term);
+                  D.Col_Size (J) := Clamp (D.Col_Size (J) + abs Term);
+               end if;
             end loop;
          end if;
       end loop;
@@ -449,10 +458,12 @@ is
                Left := D.Col_Price (V);
                Size := D.Col_Size (V);
                for J in 1 .. D.Num_Vars loop
-                  D.Price (J) :=
-                    Plus_Product (D.Price (J), Left, D.T (I, J));
-                  D.Noise (J) :=
-                    Plus_Product (D.Noise (J), Size, abs D.T (I, J));
+                  if D.T (I, J) /= 0.0 then
+                     D.Price (J) :=
+                       Plus_Product (D.Price (J), Left, D.T (I, J));
+                     D.Noise (J) :=
+                       Plus_Product (D.Noise (J), Size, abs D.T (I, J));
+                  end if;
                end loop;
             end if;
          end loop;
@@ -877,8 +888,10 @@ is
             if Is_Row (D, V) then
                Sum := 0.0;
                for K in 1 .. D.Num_Vars loop
-                  Sum := Plus_Wide
-                    (Sum, Model.A (V - D.Num_Vars, K), X (K));
+                  if Model.A (V - D.Num_Vars, K) /= 0.0 then
+                     Sum := Plus_Wide
+                       (Sum, Model.A (V - D.Num_Vars, K), X (K));
+                  end if;
                end loop;
                D.Price (J) := Clamp
                  (D.N_Value (J)
@@ -888,7 +901,9 @@ is
          for I in 1 .. D.Num_Rows loop
             Moved := 0.0;
             for J in 1 .. D.Num_Vars loop
-               Moved := Plus_Product (Moved, D.T (I, J), D.Price (J));
+               if D.Price (J) /= 0.0 then
+                  Moved := Plus_Product (Moved, D.T (I, J), D.Price (J));
+               end if;
             end loop;
             D.B_Value (I) := Clamp (D.B_Value (I) + Moved);
          end loop;
