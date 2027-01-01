@@ -502,12 +502,12 @@ is
 
    --  It lies in front of that memory once a solution has left it in a state
    --  that a warm start can use. Memory of the same size, but with anything
-   --  else in it, could make the solver write where it should not: the sums
-   --  of what is there tell whether it has changed since.
+   --  else in it, could make the solver write where it should not: two hash
+   --  values of what is there tell whether it has changed since.
    type QP_Mark is record
       Seal               : Unsigned_64;
       Num_Vars, Num_Rows : Integer_32;
-      Sum, Sum_Of_Sums   : Unsigned_64;
+      Hash, Other_Hash   : Unsigned_64;
    end record
    with Convention => C, Size => 256;
 
@@ -517,21 +517,30 @@ is
    type C_Words is array (Storage_Count range <>) of Unsigned_64
    with Convention => C;
 
+   --  A word that changes alone always changes both hash values, since each
+   --  step can be undone. Changes in several words would have to be made for
+   --  the purpose to go unnoticed.
    function Mark_Of
      (Num_Vars : Index; Num_Rows : Dimension; Place : Pointer) return QP_Mark
    is
-      Memory           : QP_Memory (Num_Vars, Num_Rows)
+      Factor       : constant Unsigned_64 := 16#9E37_79B9_7F4A_7C15#;
+      Other_Factor : constant Unsigned_64 := 16#C4CE_B9FE_1A85_EC53#;
+      Memory       : QP_Memory (Num_Vars, Num_Rows)
       with Import, Address => Place;
-      Words            : C_Words (1 .. Memory'Size / 64)
+      Words        : C_Words (1 .. Memory'Size / 64)
       with Import, Address => Place;
-      Sum, Sum_Of_Sums : Unsigned_64 := Sealed;  --  not 0, for zeros
+      Mark         : QP_Mark :=
+        (Seal => Sealed, Num_Vars => Integer_32 (Num_Vars),
+         Num_Rows => Integer_32 (Num_Rows), Hash | Other_Hash => 0);
    begin
       for Word of Words loop
-         Sum := Sum + Word;
-         Sum_Of_Sums := Sum_Of_Sums + Sum;
+         Mark.Hash :=
+           Rotate_Left (Mark.Hash + Word * Factor, 31) * Other_Factor + 1;
+         Mark.Other_Hash :=
+           Rotate_Left (Mark.Other_Hash + Word * Other_Factor, 29) * Factor
+           + 1;
       end loop;
-      return (Sealed, Integer_32 (Num_Vars), Integer_32 (Num_Rows), Sum,
-              Sum_Of_Sums);
+      return Mark;
    end Mark_Of;
 
    function QP_Workspace_Size
