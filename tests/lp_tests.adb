@@ -458,6 +458,50 @@ package body LP_Tests is
       end;
    end Try_Small;
 
+   --  A far bound must not keep an answer from being proved.
+   procedure Try_Far (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, Most (9, Number));
+         M      : constant Index := Int (1, Most (8, Number));
+         Name   : constant String := "LP" & Number'Image & ", far bounds";
+         Model  : Dense_Problem (N, M);
+         Answer : Solution (N, M);
+         Part   : Dense_Problem (N, M);
+      begin
+         Set_Planted (Model, Answer);
+         Turn_Around (Model);
+         if not Runs_Away (Model) then
+            Set_Far_Bounds (Model);
+            Expect (Name, Model, Optimal_Verified, Answer.Objective);
+         end if;
+         Set_Infeasible (Model, Answer);
+         Turn_Around (Model);
+
+         --  What has no part in the proof makes no difference.
+         Part := Model;
+         for I in 1 .. M loop
+            if Answer.Farkas (I) = 0.0 then
+               Part.Row_Max (I) := No_Bound;
+               for J in 1 .. N loop
+                  Part.A (I, J) := 0.0;
+               end loop;
+            end if;
+         end loop;
+         for J in 1 .. N loop
+            if (for all I in 1 .. M => Part.A (I, J) = 0.0) then
+               Part.Lower (J) := 0.0;
+               Part.Upper (J) := 0.0;
+            end if;
+         end loop;
+         if not Runs_Away (Part, Is_Empty => True) then
+            Set_Far_Bounds (Model);
+            Expect (Name & ", infeasible", Model, Infeasible_Verified);
+         end if;
+      end;
+   end Try_Far;
+
    --  With as many pivots as the answer needs, and with fewer
    procedure Try_Limit (Number : Positive) is
    begin
@@ -588,6 +632,7 @@ package body LP_Tests is
       Try_Hard (Number);
       Try_Any (Number);
       Try_Small (Number);
+      Try_Far (Number);
       Try_Limit (Number);
       Try_Fine (Number);
       Try_Again (Number);
@@ -614,7 +659,7 @@ package body LP_Tests is
          for Number in 1 .. 20_000 loop
             Try (Number);
          end loop;
-         Check (Pivots <= 638_000,
+         Check (Pivots <= 838_000,
                 "a slower method:" & Pivots'Image & " pivots");
          Check (Unsolved <= 5 and then Unsolved_Fine <= 22,
                 "problems without an answer:" & Unsolved'Image

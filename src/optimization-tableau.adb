@@ -96,6 +96,7 @@ is
          Cost := Model.Cost (J) * D.Col_Scale (J) * D.Cost_Scale;
          D.Cost (J) := (if Model.Sense = Minimize then Cost else -Cost);
          D.Cost_Size (J) := abs Cost;
+         D.Cost_Sums (J) := 0.0;
       end loop;
    end Set_Costs;
 
@@ -144,7 +145,7 @@ is
    procedure Start (Model : Dense_Problem; D : in out Dictionary) is
    begin
       Reset (Model, D);
-      D.Col_Place := [others => At_Lower];
+      D.Col_Place := [others => At_Zero];
    end Start;
 
    procedure Exchange (D : in out Dictionary; R, Q : Index)
@@ -271,6 +272,14 @@ is
      Global => null,
      Pre    => V <= D.Num_Vars + D.Num_Rows;
 
+   --  The bound that is closer to zero. Far from it, the values of the basic
+   --  variables would lose the digits that matter.
+   function Nearer_Bound (Low, High : Number) return Place is
+     (if Has_High (High) and then abs High < abs Low then At_Upper
+      elsif Has_Low (Low) then At_Lower
+      else At_Zero)
+   with Global => null;
+
    procedure Set_Bounds (Model : Dense_Problem; D : in out Dictionary) is
       V         : Variable;
       Where     : Place;
@@ -294,17 +303,17 @@ is
          if Where = Between and then Low < High then
             D.N_Value (J) := Long_Float'Max
               (Low, Long_Float'Min (High, Kept_Value (D, V)));
-         elsif Where = At_Upper and then Has_High (High) then
-            D.N_Value (J) := High;
-         elsif Has_Low (Low) then
-            Where := At_Lower;
-            D.N_Value (J) := Low;
-         elsif Has_High (High) then
-            Where := At_Upper;
-            D.N_Value (J) := High;
          else
-            Where := At_Zero;
-            D.N_Value (J) := 0.0;
+            if not ((Where = At_Lower and then Has_Low (Low))
+                    or else (Where = At_Upper and then Has_High (High)))
+            then
+               Where := Nearer_Bound (Low, High);
+            end if;
+            D.N_Value (J) :=
+              (case Where is
+                  when At_Lower => Low,
+                  when At_Upper => High,
+                  when others   => 0.0);
          end if;
          Put (D, V, Where);
       end loop;
@@ -325,9 +334,19 @@ is
       end loop;
    end Set_Values;
 
+   --  What a unit of V costs in the phase at hand. Set_Phase adds what it
+   --  costs in phase one to be beyond a bound.
+   function Cost_Of
+     (D : Dictionary; V : Variable; Phase_One : Boolean) return Number
+   is
+     (if Is_Row (D, V) then 0.0
+      else Clamp ((if Phase_One then 0.0 else D.Cost (V)) + D.Shift (V)))
+   with Global => null;
+
    procedure Set_Phase
      (D : in out Dictionary; Tolerance : Small_Number; Phase_One : out Boolean)
    is
+      Way : Number;
    begin
       Phase_One := False;
       for I in 1 .. D.Num_Rows loop
@@ -335,17 +354,17 @@ is
            and then D.B_Value (I)
                       < D.B_Low (I) - Margin (D.B_Low (I), Tolerance)
          then
-            D.B_Cost (I) := -1.0;
-            Phase_One := True;
+            Way := -1.0;
          elsif Has_High (D.B_High (I))
            and then D.B_Value (I)
                       > D.B_High (I) + Margin (D.B_High (I), Tolerance)
          then
-            D.B_Cost (I) := 1.0;
-            Phase_One := True;
+            Way := 1.0;
          else
-            D.B_Cost (I) := 0.0;
+            Way := 0.0;
          end if;
+         D.B_Cost (I) := Clamp (Way + Cost_Of (D, D.B_Var (I), True));
+         Phase_One := Phase_One or else Way /= 0.0;
       end loop;
       if not Phase_One then
          Set_Basic_Costs (D);
@@ -353,22 +372,17 @@ is
    end Set_Phase;
 
    procedure Set_Basic_Costs (D : in out Dictionary) is
-      V : Variable;
    begin
       for I in 1 .. D.Num_Rows loop
-         V := D.B_Var (I);
-         D.B_Cost (I) := (if Is_Row (D, V) then 0.0 else D.Cost (V));
+         D.B_Cost (I) := Cost_Of (D, D.B_Var (I), Phase_One => False);
       end loop;
    end Set_Basic_Costs;
 
    procedure Set_Prices (D : in out Dictionary; Phase_One : Boolean) is
-      V      : Variable;
       Factor : Number;
    begin
       for J in 1 .. D.Num_Vars loop
-         V := D.N_Var (J);
-         D.Price (J) :=
-           (if Phase_One or else Is_Row (D, V) then 0.0 else D.Cost (V));
+         D.Price (J) := Cost_Of (D, D.N_Var (J), Phase_One);
       end loop;
       for I in 1 .. D.Num_Rows loop
          Factor := D.B_Cost (I);
@@ -392,20 +406,23 @@ is
       V            : Variable;
       Factor, Term : Number;
    begin
+      for J in 1 .. D.Num_Vars loop
+         D.Col_Price (J) := Clamp
+           (Cost_Of (D, J, Phase_One) / D.Col_Scale (J));
+         D.Col_Size (J) :=
+           (if Phase_One then abs D.Col_Price (J)
+            else Clamp (D.Cost_Size (J) / D.Col_Scale (J)));
+         D.Col_Sums (J) :=
+           (if Phase_One then 0.0
+            else Clamp (D.Cost_Sums (J) / D.Col_Scale (J)));
+      end loop;
       if Phase_One then
-         D.Col_Price := [others => 0.0];
-         D.Col_Size := [others => 0.0];
          for I in 1 .. D.Num_Rows loop
             V := D.B_Var (I);
             if not Is_Row (D, V) then
                D.Col_Price (V) := Clamp (D.B_Cost (I) / D.Col_Scale (V));
                D.Col_Size (V) := abs D.Col_Price (V);
             end if;
-         end loop;
-      else
-         for J in 1 .. D.Num_Vars loop
-            D.Col_Price (J) := Clamp (D.Cost (J) / D.Col_Scale (J));
-            D.Col_Size (J) := Clamp (D.Cost_Size (J) / D.Col_Scale (J));
          end loop;
       end if;
       for I in 1 .. D.Num_Rows loop
@@ -416,6 +433,8 @@ is
                   Term := Clamp (Factor * Model.A (I, J));
                   D.Col_Price (J) := Clamp (D.Col_Price (J) - Term);
                   D.Col_Size (J) := Clamp (D.Col_Size (J) + abs Term);
+                  D.Col_Sums (J) := Clamp
+                    (D.Col_Sums (J) + (abs Term + abs D.Col_Price (J)));
                end if;
             end loop;
          end if;
@@ -423,6 +442,7 @@ is
       for J in 1 .. D.Num_Vars loop
          D.Col_Price (J) := Clamp (D.Col_Price (J) * D.Col_Scale (J));
          D.Col_Size (J) := Clamp (D.Col_Size (J) * D.Col_Scale (J));
+         D.Col_Sums (J) := Clamp (D.Col_Sums (J) * D.Col_Scale (J));
       end loop;
    end Set_Column_Prices;
 
@@ -457,6 +477,12 @@ is
             if not Is_Row (D, V) then
                Left := D.Col_Price (V);
                Size := D.Col_Size (V);
+               if Pass = Passes and then abs Left <= Col_Noise * Size then
+                  --  Just a rounding error of its own terms, but it may be
+                  --  more than all the terms of another variable.
+                  Left := 0.0;
+                  Size := 0.0;
+               end if;
                for J in 1 .. D.Num_Vars loop
                   if D.T (I, J) /= 0.0 then
                      D.Price (J) :=
@@ -495,6 +521,142 @@ is
             else 0.0);
       end loop;
    end Set_True_Prices;
+
+   ------------
+   -- Shifts --
+   ------------
+
+   function Shift_For
+     (Old, Price, Error, Zero, X, Low, High, Most : Number) return Number
+   is
+      --  Twice as much as the method and the rounding errors of the proof
+      --  together can take away from it
+      Size : constant Number := Clamp (2.0 * (Zero + Error));
+
+      If_More : constant Number := Loss (Size, Error, X, Low, High);
+      If_Less : constant Number := Loss (-Size, Error, X, Low, High);
+   begin
+      if Size = 0.0 or else abs Old >= 0.5 * Size
+        or else Long_Float'Max (Loss (Zero, Error, X, Low, High),
+                                Loss (-Zero, Error, X, Low, High)) <= Most
+        or else Long_Float'Min (If_More, If_Less)
+          > Long_Float'Max (Most, Loss (Price, Error, X, Low, High))
+      then
+         return Old;
+      else
+         return (if If_More <= If_Less then -Size else Size);
+      end if;
+   end Shift_For;
+
+   --  The reduced cost of the variable X (V) for the costs of the problem
+   function Own_Price (D : Dictionary; V : Index) return Number is
+     (Clamp (D.Col_Price (V) - D.Shift (V)))
+   with
+     Global => null,
+     Pre    => V <= D.Num_Vars;
+
+   --  What the proof loses on the variable X (V) with the value X
+   function Loss_Of
+     (D : Dictionary; V : Index; X, Low, High : Number) return Number
+   is
+     (Loss (Own_Price (D, V), Price_Error (D.Col_Sums (V)), X, Low, High))
+   with
+     Global => null,
+     Pre    => V <= D.Num_Vars;
+
+   procedure Set_Shift
+     (D                  : in out Dictionary;
+      V                  : Index;
+      X, Low, High, Most : Number;
+      Zero               : Small_Number;
+      Is_Changed         : in out Boolean)
+   with
+     Global => null,
+     Pre    => V <= D.Num_Vars and then Is_Dictionary (D),
+     Post   => Is_Dictionary (D)
+   is
+      Shift : constant Number := Shift_For
+        (D.Shift (V), Own_Price (D, V), Price_Error (D.Col_Sums (V)),
+         Long_Float'Max (Zero, Col_Noise * D.Col_Size (V)),
+         X, Low, High, Most);
+   begin
+      if Shift /= D.Shift (V) then
+         D.Shift (V) := Shift;
+         Is_Changed := True;
+      end if;
+   end Set_Shift;
+
+   procedure Set_Shifts
+     (D          : in out Dictionary;
+      Phase_One  : Boolean;
+      Gap        : Tolerance_Value;
+      Objective  : Number;
+      Zero       : Small_Number;
+      Is_Changed : out Boolean)
+   is
+      --  The reduced cost of the variable of row I in the proof is zero but
+      --  for rounding errors. In phase one, it is one if the variable is
+      --  beyond a bound.
+      function Is_Loose (I : Index) return Boolean is
+        (not Is_Row (D, D.B_Var (I))
+         and then not (Phase_One and then D.B_Cost (I) /= 0.0))
+      with Pre => I <= D.Num_Rows;
+
+      V       : Variable;
+      Missing : Number := 0.0;
+      Lost    : Number := 0.0;
+      Allowed : Number;
+      Most    : Number;
+   begin
+      for I in 1 .. D.Num_Rows loop
+         V := D.B_Var (I);
+         Missing := Clamp
+           (Missing + Excess (D.B_Value (I), D.B_Low (I), D.B_High (I)));
+         if Is_Loose (I) then
+            Lost := Clamp
+              (Lost
+               + Loss_Of (D, V, D.B_Value (I), D.B_Low (I), D.B_High (I)));
+         end if;
+      end loop;
+      for J in 1 .. D.Num_Vars loop
+         V := D.N_Var (J);
+         if not Is_Row (D, V) then
+            Lost := Clamp
+              (Lost
+               + Loss_Of (D, V, D.N_Value (J), D.N_Low (J), D.N_High (J)));
+         end if;
+      end loop;
+
+      --  In phase one the proof shows that the bounds are missed by Missing in
+      --  all. Half of what it can lose is for the tolerances and for the
+      --  rounding errors that are not counted here.
+      Allowed := 0.5 *
+        (if Phase_One then Missing
+         else Gap * Long_Float'Max (D.Cost_Scale, abs Objective));
+      Is_Changed := False;
+      if Lost > Allowed then
+         --  The variables that lose no more than Most lose half of it at most
+         --  in all.
+         Most := 0.5 * Allowed / Long_Float (D.Num_Vars);
+         for I in 1 .. D.Num_Rows loop
+            pragma Loop_Invariant (Is_Dictionary (D));
+            if Is_Loose (I) then
+               Set_Shift
+                 (D, D.B_Var (I), D.B_Value (I), D.B_Low (I), D.B_High (I),
+                  Most, Zero, Is_Changed);
+            end if;
+         end loop;
+         for J in 1 .. D.Num_Vars loop
+            pragma Loop_Invariant (Is_Dictionary (D));
+            V := D.N_Var (J);
+            if not Is_Row (D, V) then
+               Set_Shift
+                 (D, V, D.N_Value (J), D.N_Low (J), D.N_High (J), Most, Zero,
+                  Is_Changed);
+            end if;
+         end loop;
+      end if;
+   end Set_Shifts;
 
    -----------
    -- Steps --
@@ -694,10 +856,31 @@ is
       end loop;
    end Set_Way;
 
+   function Objective_Of (D : Dictionary) return Number
+   with
+     Global => null,
+     Pre    => Is_Dictionary (D)
+   is
+      Sum : Number := 0.0;
+   begin
+      for I in 1 .. D.Num_Rows loop
+         if not Is_Row (D, D.B_Var (I)) then
+            Sum := Plus_Product (Sum, D.Cost (D.B_Var (I)), D.B_Value (I));
+         end if;
+      end loop;
+      for J in 1 .. D.Num_Vars loop
+         if not Is_Row (D, D.N_Var (J)) then
+            Sum := Plus_Product (Sum, D.Cost (D.N_Var (J)), D.N_Value (J));
+         end if;
+      end loop;
+      return Sum;
+   end Objective_Of;
+
    procedure Run
      (Model          : Dense_Problem;
       D              : in out Dictionary;
       Tolerance      : Small_Number;
+      Gap            : Tolerance_Value;
       Max_Iterations : Natural;
       Count          : in out Natural;
       Ending         : out Outcome)
@@ -705,15 +888,17 @@ is
       Phase_One  : Boolean;
       Was_One    : Boolean := True;
       Is_Fresh   : Boolean := True;
+      Has_Shifts : Boolean := False;
+      Is_Changed : Boolean;
       Rises      : Boolean;
       Q, R, K    : Dimension;
       Stop, Step : Number;
       Idle       : Natural := 0;
 
-      --  How often the prices from A itself may still lead to another step,
-      --  and how often a step of phase two may still lead back to phase one.
-      --  Without a limit, two bases that the tolerances judge differently
-      --  could follow each other for ever.
+      --  How often the prices from A itself may still lead to another step or
+      --  to shifts, and how often a step of phase two may still lead back to
+      --  phase one. Without a limit, two bases that the tolerances judge
+      --  differently could follow each other for ever.
       Chances    : Natural := D.Num_Vars + D.Num_Rows;
       Returns    : Natural := 10;
 
@@ -721,14 +906,22 @@ is
       --  they are more than rounding errors.
       Floor      : constant := 1.0E-9;
    begin
+      D.Shift := [others => 0.0];
       Set_Bounds (Model, D);
       Set_Values (D);
       loop
          pragma Loop_Invariant (Is_Dictionary (D));
          pragma Loop_Invariant (Count <= Max_Iterations);
-         pragma Loop_Variant (Increases => Count, Increases => Is_Fresh);
+         pragma Loop_Variant
+           (Increases => Count, Decreases => Chances, Increases => Is_Fresh);
 
          Set_Phase (D, Tolerance, Phase_One);
+         if Has_Shifts and then Phase_One /= Was_One then
+            --  They were made for the costs of the other phase.
+            D.Shift := [others => 0.0];
+            Has_Shifts := False;
+            Set_Phase (D, Tolerance, Phase_One);
+         end if;
          if Phase_One and then not Was_One then
             if Returns = 0 then
                Ending := Failed;
@@ -741,16 +934,24 @@ is
          end if;
          Was_One := Phase_One;
          Choose_Column (D, Idle > Patience, Floor, Q, Rises);
+         Is_Changed := False;
          if Q = 0 and then Is_Fresh then
             Set_Row_Prices (Model, D, Phase_One);
             Set_True_Prices (Model, D, Phase_One);
             if Chances > 0 then
                Chances := Chances - 1;
                Choose_Column (D, Idle > Patience, 0.0, Q, Rises);
+               if Q = 0 then
+                  Set_Shifts
+                    (D, Phase_One, Gap, Objective_Of (D), 0.0, Is_Changed);
+                  Has_Shifts := Has_Shifts or else Is_Changed;
+               end if;
             end if;
          end if;
 
-         if Q = 0 then
+         if Is_Changed then
+            null;  --  Once more, with these costs
+         elsif Q = 0 then
             --  Nothing lowers the cost; true only if the values are, too.
             if Is_Fresh then
                Ending := (if Phase_One then Infeasible else Optimal);
@@ -779,7 +980,7 @@ is
             else
                Swap (D, R, Q, Stop);
             end if;
-            if D.Pivots >= Refresh_Interval then
+            if D.Pivots >= Refresh_Interval (D) then
                Refactor (Model, D);
                Set_Bounds (Model, D);
                Set_Values (D);
@@ -812,7 +1013,11 @@ is
    function Within_Bounds
      (Model : Dense_Problem; V : Index; X : Finite_Float) return Finite_Float
    is
-     (Long_Float'Max (Model.Lower (V), Long_Float'Min (Model.Upper (V), X)))
+     (if Has_Lower (Model.Lower (V)) and then X < Model.Lower (V)
+      then Model.Lower (V)
+      elsif Has_Upper (Model.Upper (V)) and then X > Model.Upper (V)
+      then Model.Upper (V)
+      else X)
    with
      Global => null,
      Pre    => V <= Model.Num_Vars;

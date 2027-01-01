@@ -62,7 +62,7 @@ where the sum is over the variables that lack a bound.
 
 **Exact points and tolerances.** The statement is about points that satisfy the constraints exactly. `X` need not: it can violate a bound within the primal tolerance, and so be better than every exact point. Usually the difference is as small as the tolerance. Where rows nearly contradict each other, it can be large, or there is no exact point at all: `x + 2y = 3` and `x + 2y = 3.0000002` have no solution, but (3, 0) satisfies both within the tolerance.
 
-**Bounds help, if they are real ones.** A bound of 1.0E9 that only means "no bound" is worse than none: the rounding error of a reduced cost, multiplied by 1.0E9, becomes a part of the dual bound, and the gap becomes too large to verify. In a quadratic program, where the rounding errors are larger, this begins at about 1.0E7. Give the range that a variable can really have, or leave the bound out.
+**Bounds help, if they are real ones.** A bound of 1.0E9 that only means "no bound" can be worse than none: if the sign of a reduced cost selects it, the rounding error of this cost, multiplied by 1.0E9, becomes a part of the dual bound, and the gap becomes too large to verify. If the other bound of the variable is near, the solvers avoid this: they give the variable a reduced cost just above its rounding error, with the sign for which the near bound counts. That does not help if both bounds are far away (from about 1.0E6), or if the solutions themselves reach that far. So give the range that a variable can really have, or leave the bound out.
 
 ### An infeasible problem
 

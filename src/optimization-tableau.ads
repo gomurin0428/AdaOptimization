@@ -37,9 +37,6 @@ is
    --  Smaller pivots would magnify rounding errors too much.
    Pivot_Floor : constant := 1.0E-9;
 
-   --  After this many pivots T is computed from A again.
-   Refresh_Interval : constant := 100;
-
    --  How long the objective may stand still before the search for the next
    --  pivot changes to Bland's rule, which cannot cycle
    Patience : constant := 30;
@@ -118,6 +115,13 @@ is
      Global => null,
      Pre    => abs Rate >= Pivot_Floor;
 
+   --  How far X is beyond its bounds
+   function Excess (X, Low, High : Number) return Number is
+     (if Has_Low (Low) and then X < Low then Clamp (Low - X)
+      elsif Has_High (High) and then X > High then Clamp (X - High)
+      else 0.0)
+   with Global => null;
+
    --  The power of two (between 2 ** (-31) and 2 ** 31) that brings the
    --  geometric mean of two sizes closest to one, or 1.0 if one of them is
    --  zero
@@ -125,6 +129,49 @@ is
    with
      Global => null,
      Post   => Balance'Result in 2.0 ** (-31) .. 2.0 ** 31;
+
+   ------------
+   -- Shifts --
+   ------------
+
+   --  The proof of an answer multiplies the reduced cost of each variable X
+   --  with the bound that its sign selects. For a variable between its bounds
+   --  this cost is zero, but the multipliers are rounded: the sign is that of
+   --  a rounding error, and the product is large if that selects a bound far
+   --  away. Since no multipliers are exact, the proof needs some that leave
+   --  such a variable a cost which is surely on the side of the nearer bound.
+   --  These are the multipliers for a problem in which the variable costs a
+   --  little less, or more.
+
+   --  The radius that the proof gives a reduced cost: 2.0 ** (-51) times
+   --  Sums, the sizes of all its products and partial sums
+   --  (Linalg.Add_Product)
+   function Price_Error (Sums : Number) return Number is
+     (Clamp (2.0 * Long_Float'Model_Epsilon * Sums))
+   with Global => null;
+
+   --  What the proof loses on a variable with the value X and with two bounds
+   --  if its reduced cost is Price, which the proof knows but for Error:
+   --  the difference of Price * X and what Certificates.Add_Bound_Term counts.
+   --  Without two bounds the sign of the price is a matter of the tolerances.
+   function Loss (Price, Error, X, Low, High : Number) return Number is
+     (if Has_Low (Low) and then Has_High (High)
+      then Clamp
+        (Clamp (Price * (X - (if Price >= 0.0 then Low else High)))
+         + Clamp (Error * Long_Float'Max
+             ((if Price > -Error then abs Low else 0.0),
+              (if Price < Error then abs High else 0.0))))
+      else 0.0)
+   with Global => null;
+
+   --  How much more the variable should cost for the method than it does, if
+   --  that is Old now and its reduced cost in the proof is Price: Old, unless
+   --  the proof can lose more than Most on the variable without a shift, but
+   --  no more with one, or no more than it does now. Up to the size Zero, the
+   --  method takes a price for zero.
+   function Shift_For
+     (Old, Price, Error, Zero, X, Low, High, Most : Number) return Number
+   with Global => null;
 
    --------------------
    -- The dictionary --
@@ -165,19 +212,27 @@ is
       N_Value, N_Low, N_High : Number_Vector (1 .. Num_Vars) :=
         [others => 0.0];
 
-      --  The costs of the variables X, and the sizes of the terms that these
-      --  are sums of; the costs of the basic variables in the phase at hand,
-      --  and what a unit of each of the others adds to the cost if the basic
-      --  ones follow it
+      --  The costs of the variables X. Each can be a sum: Cost_Size has the
+      --  sizes of its terms, and Cost_Sums those of its products and of its
+      --  partial sums, which the rounding errors depend on (Price_Error).
       Cost, Cost_Size : Number_Vector (1 .. Num_Vars) := [others => 0.0];
-      B_Cost          : Number_Vector (1 .. Num_Rows) := [others => 0.0];
-      Price           : Number_Vector (1 .. Num_Vars) := [others => 0.0];
+      Cost_Sums       : Number_Vector (1 .. Num_Vars) := [others => 0.0];
 
-      --  The same from A itself, in place of T, when the method comes to its
-      --  end: the multipliers of the rows, what they leave of the costs of
-      --  the variables X, and the sizes of the terms of these sums
+      --  The costs of the basic variables in the phase at hand, and what a
+      --  unit of each of the others adds to the cost if the basic ones follow
+      --  it
+      B_Cost : Number_Vector (1 .. Num_Rows) := [others => 0.0];
+      Price  : Number_Vector (1 .. Num_Vars) := [others => 0.0];
+
+      --  What these costs have more than Cost (Set_Shifts)
+      Shift : Number_Vector (1 .. Num_Vars) := [others => 0.0];
+
+      --  The prices from A itself, in place of T, when the method comes to
+      --  its end: the multipliers of the rows, and what they leave of the
+      --  costs of the variables X, with the sizes of these sums as above
       Row_Price           : Number_Vector (1 .. Num_Rows) := [others => 0.0];
       Col_Price, Col_Size : Number_Vector (1 .. Num_Vars) := [others => 0.0];
+      Col_Sums            : Number_Vector (1 .. Num_Vars) := [others => 0.0];
       Noise               : Number_Vector (1 .. Num_Vars) := [others => 0.0];
 
       --  The way that the values go next
@@ -203,6 +258,12 @@ is
       and then
       (for all J in 1 .. D.Num_Vars =>
          D.N_Var (J) <= D.Num_Vars + D.Num_Rows))
+   with Global => null;
+
+   --  T is computed from A again after as many pivots as that costs, or after
+   --  100 in a small problem.
+   function Refresh_Interval (D : Dictionary) return Positive is
+     (Positive'Max (100, D.Num_Rows))
    with Global => null;
 
    function Is_Row (D : Dictionary; V : Variable) return Boolean is
@@ -259,8 +320,8 @@ is
      Pre    => Same_Size (Model, D) and then Is_Dictionary (D),
      Post   => Is_Dictionary (D);
 
-   --  The basis of the rows, for Set_Bounds with every variable X at its
-   --  lower bound
+   --  The basis of the rows. Set_Bounds then finds a place for every variable
+   --  X.
    procedure Start (Model : Dense_Problem; D : in out Dictionary)
    with
      Global => null,
@@ -294,8 +355,9 @@ is
      Post   => Is_Dictionary (D);
 
    --  Puts every variable outside the basis at one of its bounds, the one it
-   --  was at if that still exists, or as close to its kept value as its
-   --  bounds allow if it is Between them. The others become Basic.
+   --  was at if that still exists, else the one that is closer to zero, or as
+   --  close to its kept value as its bounds allow if it is Between them. The
+   --  others become Basic.
    procedure Set_Bounds (Model : Dense_Problem; D : in out Dictionary)
    with
      Global => null,
@@ -333,8 +395,8 @@ is
 
    --  Row_Price for the costs of the phase at hand, from Price. Corrections
    --  make up for the error of T: they bring the reduced costs of the basic
-   --  variables back to zero. What is no more than a rounding error becomes
-   --  zero.
+   --  variables back to zero, or close to it relative to their terms. What is
+   --  no more than a rounding error becomes zero.
    procedure Set_Row_Prices
      (Model : Dense_Problem; D : in out Dictionary; Phase_One : Boolean)
    with
@@ -348,6 +410,23 @@ is
    with
      Global => null,
      Pre    => Same_Size (Model, D) and then Is_Dictionary (D),
+     Post   => Is_Dictionary (D);
+
+   --  Sets Shift where it is of use (Shift_For) if the proof would not do
+   --  without; Is_Changed if there is another such variable. Gap is how much
+   --  the proof of an optimum may lose, relative to the Objective, which is
+   --  the value times Cost_Scale. A price up to Zero counts as zero for the
+   --  method. Uses what Set_True_Prices leaves.
+   procedure Set_Shifts
+     (D          : in out Dictionary;
+      Phase_One  : Boolean;
+      Gap        : Tolerance_Value;
+      Objective  : Number;
+      Zero       : Small_Number;
+      Is_Changed : out Boolean)
+   with
+     Global => null,
+     Pre    => Is_Dictionary (D),
      Post   => Is_Dictionary (D);
 
    -----------------------
@@ -419,12 +498,14 @@ is
    type Outcome is (Optimal, Infeasible, Unbounded, Stopped, Failed);
 
    --  The simplex method: pivots until the basis is optimal for Cost or
-   --  proves something else, or until Count is Max_Iterations. If the end is
-   --  Unbounded, the way of the values is the one that has no end.
+   --  proves something else, or until Count is Max_Iterations. Gap is the one
+   --  of the proof (Set_Shifts). If the end is Unbounded, the way of the
+   --  values is the one that has no end.
    procedure Run
      (Model          : Dense_Problem;
       D              : in out Dictionary;
       Tolerance      : Small_Number;
+      Gap            : Tolerance_Value;
       Max_Iterations : Natural;
       Count          : in out Natural;
       Ending         : out Outcome)
