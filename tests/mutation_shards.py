@@ -40,7 +40,6 @@ from mutant_prove import to_prove
 from mutation_units import mutated_units
 
 ROOT = Path(__file__).resolve().parents[1]
-LINES = ROOT / ".adamutant" / "lines.json"
 MOST_SHARDS = 40
 LINES_PER_SHARD = 400
 # "#12 src/optimization-qp.adb:82:27 ArithmeticOperator + -> -"; mutants that
@@ -207,8 +206,6 @@ def run(shard: int, shards: int, files: list[str], since: str | None,
         f"{file}, lines " + ", ".join(f"{first}-{last}"
                                       for first, last in parts)
         for file, parts in mine.items()), flush=True)
-    LINES.parent.mkdir(exist_ok=True)
-    LINES.write_text(json.dumps(mine), encoding="utf-8", newline="\n")
     lines = {file: {line for first, last in parts
                     for line in range(first, last + 1)}
              for file, parts in mine.items()}
@@ -217,6 +214,7 @@ def run(shard: int, shards: int, files: list[str], since: str | None,
                  for file, own in lines.items()}
     with tempfile.TemporaryDirectory() as folder:
         before, environment = repository(lines, folder)
+        environment["ADAOPT_MUTATION_LINES"] = json.dumps(mine)
         # The shard with the start of a file looks for where the proof of
         # its unit proves anything (tests/mutant_prove.py).
         environment["ADAOPT_MUTATION_UNITS"] = " ".join(sorted(
