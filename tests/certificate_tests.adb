@@ -557,6 +557,8 @@ package body Certificate_Tests is
                    "another enclosure more");
          end loop;
       end loop;
+      Check (not Surely_Nonnegative ((1.0, 2.0, Valid => False)),
+             "the sign of an unknown value that could be negative");
    end Test_Range;
 
    procedure Try (Number : Positive) is
