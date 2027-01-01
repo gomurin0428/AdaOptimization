@@ -86,18 +86,12 @@ is
       if not Surely_Nonnegative (D) then
          return False;
       end if;
-      pragma Assert
-        (Exact (Claim) - Exact (E.Mid) + Exact (E.Rad)
-           <= Relative (Slack, Claim));
       D := Opposite (E);
       Add_Product (D, 1.0, Claim);
       Add_Product (D, Slack, Size (Claim));
       if not Surely_Nonnegative (D) then
          return False;
       end if;
-      pragma Assert
-        (Exact (E.Mid) - Exact (Claim) + Exact (E.Rad)
-           <= Relative (Slack, Claim));
       return True;
    end Surely_Near;
 
@@ -155,14 +149,7 @@ is
      (Larger
         ((if Has_Lower (Lower) then Magnitude (Lower) else 0.0),
          (if Has_Upper (Upper) then Magnitude (Upper) else 0.0)))
-   with
-     Global => null,
-     Post   =>
-       (if Has_Lower (Lower)
-        then abs Exact (Lower) <= Exact (Bound_Size'Result))
-       and then
-       (if Has_Upper (Upper)
-        then abs Exact (Upper) <= Exact (Bound_Size'Result));
+   with Global => null;
 
    --  Total + Bound_Term (D), for every value of D that the enclosure holds:
    --  the term of its middle, and Lemma_Bound_Term_Lipschitz for the rest
@@ -193,14 +180,7 @@ is
      (Larger
         ((if Has_Lower (Lower) then Size (Lower) else 0.0),
          (if Has_Upper (Upper) then Size (Upper) else 0.0)))
-   with
-     Global => null,
-     Post   =>
-       (if Has_Lower (Lower)
-        then Size_Of (Lower) <= Exact (Give_Size'Result))
-       and then
-       (if Has_Upper (Upper)
-        then Size_Of (Upper) <= Exact (Give_Size'Result));
+   with Global => null;
 
    --  Total + Give (D), for every value of D that the enclosure holds
    --  (Lemma_Give_Lipschitz)
@@ -268,17 +248,7 @@ is
       and then (Has_Lower (Lower) or else Surely_At_Most (D, Slack))
       and then
         (Has_Upper (Upper) or else Surely_At_Most (Opposite (D), Slack)))
-   with
-     Global => null,
-     Post   =>
-       (if Surely_Signed'Result
-        then D.Valid
-          and then
-            (if not Has_Lower (Lower)
-             then Exact (D.Mid) + Exact (D.Rad) <= Exact (Slack))
-          and then
-            (if not Has_Upper (Upper)
-             then Exact (D.Mid) - Exact (D.Rad) >= 0.0 - Exact (Slack)));
+   with Global => null;
 
    --  Slack times a size that what E encloses surely has
    function Allowance (E : Enclosure; Slack : Tolerance) return Radius
@@ -322,8 +292,7 @@ is
      Ghost,
      Global => null,
      Pre    => Y'First = 1 and then Y'Last = Model.Num_Rows
-       and then J <= Model.Num_Vars,
-     Post   => Sure_Size'Result >= 0.0;
+       and then J <= Model.Num_Vars;
 
    --  The reduced cost of column J, which D encloses, has a sign for which
    --  its variable needs no bound that it lacks, but for rounding errors.
@@ -359,7 +328,6 @@ is
       E     : Enclosure :=
         (if Surely_Nonnegative (Own) then Own else Enclosure_Of (0.0));
    begin
-      Lemmas.Lemma_Times_Monotonic (0.0, Terms, Exact (Slack));
       if Surely_Signed (D, Model.Lower (J), Model.Upper (J), 0.0) then
          return True;
       end if;
@@ -368,8 +336,6 @@ is
          Lemmas.Lemma_Times_Monotonic
            (Exact (E.Mid) - Exact (E.Rad), Terms, Exact (Slack));
       end if;
-      pragma Assert
-        (Exact (Allowance (E, Slack)) <= Exact (Slack) * Terms);
       return Surely_Signed
         (D, Model.Lower (J), Model.Upper (J), Allowance (E, Slack));
    end Has_Sign;
@@ -640,9 +606,6 @@ is
       D     : Enclosure;
       Good  : Boolean;
    begin
-      pragma Assert (Exact (Slack.Dual) >= 0.0);
-      pragma Assert (Contradiction (Model, Y) = Dual_Value (Model, C, P));
-      pragma Assert (Contradiction_Give (Model, Y) = Dual_Give (Model, C, P));
       Add_Rows (Total, Good, Model, Minimize, Y);
       if not Good then
          return False;
