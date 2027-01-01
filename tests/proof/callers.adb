@@ -307,6 +307,13 @@ is
          MIP.Continue
            (Model, Work, Result, Max_Solves, Max_Iterations, Tolerance);
       end loop;
+      --  However many parts it took
+      pragma Assert_And_Cut
+        (Result.Nodes <= Max_Solves
+         and then Result.Iterations <= Max_Iterations
+         and then MIP.Is_Proved (Model, Result, Tolerance)
+         and then (if Has_All_Bounds (Model.Linear)
+                   then Mixed.Holds_For_All (Model, Result)));
       pragma Assert
         (if Has_All_Bounds (Model.Linear)
            and then Mixed.Is_Solution (Model, Other)
