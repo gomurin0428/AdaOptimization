@@ -1041,18 +1041,6 @@ is
       Answer.Ray := [others => 0.0];
    end Clear;
 
-   function Within_Bounds
-     (Model : Dense_Problem; V : Index; X : Finite_Float) return Finite_Float
-   is
-     (if Has_Lower (Model.Lower (V)) and then X < Model.Lower (V)
-      then Model.Lower (V)
-      elsif Has_Upper (Model.Upper (V)) and then X > Model.Upper (V)
-      then Model.Upper (V)
-      else X)
-   with
-     Global => null,
-     Pre    => V <= Model.Num_Vars;
-
    procedure Show_Point
      (Model : Dense_Problem; D : Dictionary; X : in out Vector)
    is

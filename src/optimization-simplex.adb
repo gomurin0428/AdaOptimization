@@ -1492,12 +1492,6 @@ is
    -- Answers --
    -------------
 
-   function Within_Bounds
-     (Model : Dense_Problem; V : Index; X : Finite_Float) return Finite_Float
-   is
-     (Long_Float'Max (Model.Lower (V), Long_Float'Min (Model.Upper (V), X)))
-   with Global => null, Pre => V <= Model.Num_Vars;
-
    --  Row I of A times X
    function Row_Times
      (Model : Dense_Problem; F : Factors; I : Index; X : Vector)

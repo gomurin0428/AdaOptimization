@@ -558,6 +558,20 @@ is
      Global => null,
      Post   => Answer.Status = Status and then Answer.Iterations = Iterations;
 
+   --  X, the value of a variable, or its bound if X is beyond that by a
+   --  rounding error. Without a bound, X can be larger than Infinity_Bound.
+   function Within_Bounds
+     (Model : Dense_Problem; V : Index; X : Finite_Float) return Finite_Float
+   is
+     (if Has_Lower (Model.Lower (V)) and then X < Model.Lower (V)
+      then Model.Lower (V)
+      elsif Has_Upper (Model.Upper (V)) and then X > Model.Upper (V)
+      then Model.Upper (V)
+      else X)
+   with
+     Global => null,
+     Pre    => V <= Model.Num_Vars;
+
    --  X from the values of the dictionary. The variables outside the basis
    --  are exactly at their bounds.
    procedure Show_Point
