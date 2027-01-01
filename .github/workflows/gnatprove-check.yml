@@ -32,8 +32,8 @@ jobs:
       - name: A new crate
         run: |
           cd "$RUNNER_TEMP"
-          alr -n init --lib q
-          cd q
+          alr -n init --lib trial
+          cd trial
           cp "$GITHUB_WORKSPACE/check/src/q.ads" src/
           alr -n with gnatprove=${{ matrix.version }}
           alr -n build
