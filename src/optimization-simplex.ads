@@ -4,8 +4,9 @@ with Optimization.Basis;
 with Optimization.Tableau;
 with Optimization.Types;
 
---  The revised simplex method for linear programs: the dual method from any
---  basis whose prices have the right signs, and the primal one from others.
+--  The revised simplex method for linear programs: the dual method first, with
+--  some costs shifted if the prices do not have the right signs for it, and
+--  then the primal method for what is left.
 --
 --  Nothing here is proved to find an optimum; the answers are for
 --  Optimization.Certificates to check. Unlike the rest of the library, this
@@ -42,6 +43,11 @@ is
       --  The multipliers of the rows, and what they leave of the costs
       Row_Price : Number_Vector (1 .. Num_Rows) := [others => 0.0];
       Col_Price : Number_Vector (1 .. Num_Vars) := [others => 0.0];
+
+      --  For the primal method: about how far all variables move, squared,
+      --  when the one of this row or column moves by one (Devex)
+      Row_Weight : Number_Vector (1 .. Num_Rows) := [others => 1.0];
+      Col_Weight : Number_Vector (1 .. Num_Vars) := [others => 1.0];
 
       --  The column and the row of a pivot, and room for more
       Column : Number_Vector (1 .. Num_Rows) := [others => 0.0];

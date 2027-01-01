@@ -35,11 +35,19 @@ is
      (Clamp (A / (Pivot * Pivot)))
    with Global => null, Pre => abs Pivot >= Pivot_Floor;
 
-   --  How much a row with this weight is worth in the dual method
+   --  How much is to be gained from a row whose value misses its bound by
+   --  Miss, or from a column with the price Miss, if it has this weight
    function Worth (Miss, Weight : Number) return Number is
      (Clamp
         (Long_Float'Min (1.0E40, abs Miss) * Long_Float'Min (1.0E40, abs Miss)
          / Long_Float'Max (Least_Weight, Weight)))
+   with Global => null;
+
+   --  Weight * (Rate / Pivot) ** 2
+   function Weight_At (Rate, Pivot, Weight : Number) return Number is
+     (Plus_Product
+        (0.0, Plus_Product (0.0, Ratio (Rate, Pivot), Ratio (Rate, Pivot)),
+         Weight))
    with Global => null;
 
    ---------------
@@ -430,16 +438,33 @@ is
    -- The dual method --
    ---------------------
 
-   --  Puts each variable with two bounds where its price has the right sign.
-   --  Is_Dual: then all have it.
-   procedure Turn (S : in out State; Is_Dual : out Boolean)
+   --  Gives V another cost, for which its price is zero. Only for a variable
+   --  X outside the basis: then no other price changes.
+   procedure Shift_Cost (S : in out State; V : Variable; Done : out Boolean)
+   with Global => null, Pre => V <= Num_All (S)
+   is
+   begin
+      Done := V <= S.Num_Vars;
+      if Done then
+         S.Cost (V) := Clamp (S.Cost (V) - S.Col_Price (V));
+         S.Col_Price (V) := 0.0;
+      end if;
+   end Shift_Cost;
+
+   --  Gives the prices the right signs for the dual method: a variable goes
+   --  to its other bound, or gets another cost if it has none. Is_Shifted:
+   --  some costs are not those of the problem any more. Is_Dual: all prices
+   --  have the right signs
+   procedure Turn (S : in out State; Is_Dual, Is_Shifted : out Boolean)
    with Global => null
    is
       Price     : Number;
       Low, High : Number;
       Where     : Place;
+      Done      : Boolean;
    begin
       Is_Dual := True;
+      Is_Shifted := False;
       for V in 1 .. Num_All (S) loop
          Where := Place_Of (S, V);
          Low := Low_Of (S, V);
@@ -450,13 +475,17 @@ is
                if Has_High (High) then
                   Put (S, V, At_Upper);
                else
-                  Is_Dual := False;
+                  Shift_Cost (S, V, Done);
+                  Is_Dual := Is_Dual and then Done;
+                  Is_Shifted := Is_Shifted or else Done;
                end if;
             elsif Price > Floor and then Where /= At_Lower then
                if Has_Low (Low) then
                   Put (S, V, At_Lower);
                else
-                  Is_Dual := False;
+                  Shift_Cost (S, V, Done);
+                  Is_Dual := Is_Dual and then Done;
+                  Is_Shifted := Is_Shifted or else Done;
                end if;
             end if;
          end if;
@@ -880,8 +909,58 @@ is
                    when Basic             => False))
    with Global => null;
 
-   --  The variable whose change improves the objective fastest per unit, or
-   --  with Bland's rule the first one that improves it at all; 0 if none does
+   --  The weights from the start, for the variables that are outside the basis
+   --  now
+   procedure Reset_Weights (S : in out State)
+   with Global => null
+   is
+   begin
+      S.Row_Weight := [others => 1.0];
+      S.Col_Weight := [others => 1.0];
+   end Reset_Weights;
+
+   --  The weights after the pivot that brings Q into position R of the basis.
+   --  They only grow; once one is large, all begin again.
+   procedure Change_Devex (S : in out State; R : Index; Q : Variable)
+   with
+     Global => null,
+     Pre    => R <= S.Num_Rows and then Q <= Num_All (S)
+   is
+      Most    : constant := 1.0E7;
+      Pivot   : constant Number := S.Column (R);
+      V       : constant Variable := Basic_At (S, R);
+      Own     : constant Number :=
+        (if Q > S.Num_Vars then S.Row_Weight (Q - S.Num_Vars)
+         else S.Col_Weight (Q));
+      Largest : Number := 0.0;
+   begin
+      for J in 1 .. S.Num_Vars loop
+         if S.Line (J) /= 0.0 then
+            S.Col_Weight (J) := Larger
+              (S.Col_Weight (J), Weight_At (S.Line (J), Pivot, Own));
+            Largest := Larger (Largest, S.Col_Weight (J));
+         end if;
+      end loop;
+      for I in 1 .. S.Num_Rows loop
+         if S.Row (I) /= 0.0 then
+            S.Row_Weight (I) := Larger
+              (S.Row_Weight (I), Weight_At (S.Row (I), Pivot, Own));
+            Largest := Larger (Largest, S.Row_Weight (I));
+         end if;
+      end loop;
+      if V > S.Num_Vars then
+         S.Row_Weight (V - S.Num_Vars) :=
+           Larger (1.0, Weight_At (1.0, Pivot, Own));
+      else
+         S.Col_Weight (V) := Larger (1.0, Weight_At (1.0, Pivot, Own));
+      end if;
+      if Largest > Most then
+         Reset_Weights (S);
+      end if;
+   end Change_Devex;
+
+   --  The variable that improves the objective most for its weight, or with
+   --  Bland's rule the first one that improves it at all; 0 if none does
    procedure Choose_Column
      (S     : State;
       Bland : Boolean;
@@ -892,29 +971,36 @@ is
      Global => null,
      Post   => Q <= Num_All (S)
    is
-      Best : Number := Slack;
+      Best : Number := 0.0;
+      Gain : Number;
    begin
       Q := 0;
       Rises := True;
       for J in 1 .. S.Num_Vars loop
          if Helps (S.Col_Place (J), S.Col_Low (J), S.Col_High (J),
                    S.Col_Price (J), Slack)
-           and then (if Bland then Q = 0 else abs S.Col_Price (J) > Best)
+           and then (Q = 0 or else not Bland)
          then
-            Q := J;
-            Rises := S.Col_Price (J) < 0.0;
-            Best := abs S.Col_Price (J);
+            Gain := Worth (S.Col_Price (J), S.Col_Weight (J));
+            if Q = 0 or else Gain > Best then
+               Q := J;
+               Rises := S.Col_Price (J) < 0.0;
+               Best := Gain;
+            end if;
          end if;
          pragma Loop_Invariant (Q <= J);
       end loop;
       for I in 1 .. S.Num_Rows loop
          if Helps (S.Row_Place (I), S.Row_Low (I), S.Row_High (I),
                    -S.Row_Price (I), Slack)
-           and then (if Bland then Q = 0 else abs S.Row_Price (I) > Best)
+           and then (Q = 0 or else not Bland)
          then
-            Q := S.Num_Vars + I;
-            Rises := -S.Row_Price (I) < 0.0;
-            Best := abs S.Row_Price (I);
+            Gain := Worth (S.Row_Price (I), S.Row_Weight (I));
+            if Q = 0 or else Gain > Best then
+               Q := S.Num_Vars + I;
+               Rises := -S.Row_Price (I) < 0.0;
+               Best := Gain;
+            end if;
          end if;
          pragma Loop_Invariant (Q <= S.Num_Vars + I);
       end loop;
@@ -1024,6 +1110,7 @@ is
       Chances    : Natural := Num_All (S);
       Returns    : Natural := 10;
    begin
+      Reset_Weights (S);
       loop
          pragma Loop_Invariant (Count <= Max_Iterations);
          pragma Loop_Variant (Increases => Count, Increases => Is_Fresh);
@@ -1110,6 +1197,7 @@ is
                Set_Row (Model, S, R);
                Is_Sure := Agree (S.Column (R), Rate_Of (S, Q));
                Change_Prices (S, Q, Ratio (Price_Of (S, Q), S.Column (R)));
+               Change_Devex (S, R, Q);
                Swap
                  (S, R, Q, Clamp (Value + (if Rises then Step else -Step)),
                   (if Stop = S.B_Low (R) then At_Lower else At_Upper));
@@ -1137,22 +1225,29 @@ is
       Count          : in out Natural;
       Ending         : out Outcome)
    is
-      Before   : constant Natural := Count;
-      Is_Dual  : Boolean := False;
-      Is_Fresh : Boolean;
+      Before     : constant Natural := Count;
+      Is_Dual    : Boolean := False;
+      Is_Shifted : Boolean := False;
+      Is_Fresh   : Boolean;
    begin
       Set_Bounds (Model, S);
       if Use_Dual then
          Set_Basic_Costs (S);
          Set_Prices (Model, S, Phase_One => False);
-         Turn (S, Is_Dual);
+         Turn (S, Is_Dual, Is_Shifted);
       end if;
       Set_Values (Model, S);
+      Ending := Failed;
       if Is_Dual then
          Run_Dual (Model, S, Slack, Max_Iterations, Count, Ending);
-         if Ending in Infeasible | Stopped then
-            return;
-         end if;
+      end if;
+      if Is_Shifted then
+         --  The values are within their bounds now, whatever the costs are.
+         --  The primal method goes on from there with those of the problem.
+         Set_Costs (Model, S);
+      end if;
+      if Ending in Infeasible | Stopped then
+         return;
       end if;
       Is_Fresh := Count = Before;
       Run_Primal (Model, S, Slack, Max_Iterations, Count, Is_Fresh, Ending);
