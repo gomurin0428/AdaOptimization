@@ -363,7 +363,54 @@ is
       end if;
    end Join;
 
-   --  The factor stays right for the columns before Q.
+   --  L and Pivot of N free variables without the one in place K. What it was
+   --  of H, Pivot (K) times two elements of column K of L, goes to those after
+   --  it, one by one. N becomes the number of variables for which L and Pivot
+   --  are right: only those before the next one without curvature. Uses Part
+   --  and the elements of row K of L above the diagonal.
+   procedure Take_Out
+     (L     : in out Number_Matrix;
+      Pivot : in out Number_Vector;
+      K     : Index;
+      N     : in out Dimension;
+      Part  : in out Number_Vector)
+   with
+     Global => null,
+     Pre    => L'First (1) = 1 and then L'First (2) = 1
+       and then Pivot'First = 1 and then Part'First = 1
+       and then K <= N
+       and then N <= L'Last (1) and then N <= L'Last (2)
+       and then N <= Pivot'Last and then N <= Part'Last,
+     Post   => N < N'Old
+   is
+      Share          : Number := Pivot (K);
+      Sum, Rest, Own : Number;
+   begin
+      for I in K + 1 .. N loop
+         pragma Loop_Invariant (N = N'Loop_Entry);
+         if Pivot (I) < Pivot_Limit then
+            N := I - 2;
+            return;
+         end if;
+         for J in 1 .. K - 1 loop
+            L (I - 1, J) := L (I, J);
+         end loop;
+         Sum := L (I, K);
+         for J in K + 1 .. I - 1 loop
+            Sum := Plus_Product (Sum, -Part (J), L (I, J));
+            L (I - 1, J - 1) := Plus_Product (L (I, J), L (K, J), Sum);
+         end loop;
+         Rest := Clamp (Share * Sum);
+         Own := Long_Float'Max
+           (Pivot (I), Plus_Product (Pivot (I), Rest, Sum));
+         Share := Clamp (Share * Clamp (Pivot (I) / Own));
+         Pivot (I - 1) := Own;
+         Part (I) := Sum;
+         L (K, I) := Clamp (Rest / Own);
+      end loop;
+      N := N - 1;
+   end Take_Out;
+
    procedure Drop (Work : in out Workspace; Q : Index)
    with
      Global => null,
@@ -380,7 +427,9 @@ is
                     Work.Free (J) <= Work.Num_Vars);
             end loop;
             Work.Num_Free := Work.Num_Free - 1;
-            Work.Num_Factored := Natural'Min (Work.Num_Factored, K - 1);
+            if K <= Work.Num_Factored then
+               Take_Out (Work.L, Work.Pivot, K, Work.Num_Factored, Work.Part);
+            end if;
             return;
          end if;
       end loop;

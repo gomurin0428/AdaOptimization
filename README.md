@@ -200,7 +200,7 @@ Averages over random problems, with the check of the certificates, on one core o
 | | 30 items, 5 limits | 13 ms | |
 | | 40 items, 5 limits | 41 ms | |
 
-Linear programs use sparse factors of the basis, so that a step takes much less time if most of the matrix is zero, as it is in most large problems. In these examples, 30 % of a linear program and all of a knapsack problem are not zero. For a quadratic program, the time of a step goes up with the product of variables and rows.
+Linear programs use sparse factors of the basis, so that a step takes much less time if most of the matrix is zero, as it is in most large problems. In these examples, 30 % of a linear program and all of a knapsack problem are not zero. For a quadratic program, the time of a step goes up with the product of variables and rows, and with the square of the number of variables.
 
 ## How it is checked
 
