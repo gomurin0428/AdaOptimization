@@ -36,4 +36,10 @@ new = """      if (!globaldom.isFixed(static_cast<HighsInt>(cliqueentries[i].col
         fixCol(globaldom, cliqueentries[i].complement(), false);
 """
 assert text.count(old) == 1
-path.write_text(text.replace(old, new))
+text = text.replace(old, new)
+old = """                 cliqueentries[i].val) {
+        globaldom.markInfeasible();
+"""
+assert text.count(old) == 1
+path.write_text(text.replace(old, old.replace("        globaldom", '''        printf("TRACE fixLastActiveAndRemove: the last literal is 0, infeasible\\n");
+        globaldom''')))
