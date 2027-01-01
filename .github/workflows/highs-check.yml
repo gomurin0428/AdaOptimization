@@ -1,5 +1,5 @@
-# A temporary experiment: in which release of HiGHS did each of the wrong
-# answers of the one in SciPy 1.18 end?
+# A temporary experiment: which changes between HiGHS 1.15.1 and 1.16.0 repair
+# the wrong answers that have another reason than issue 3274?
 name: HiGHS check
 
 on:
@@ -10,16 +10,29 @@ permissions:
   contents: read
 
 jobs:
-  releases:
-    name: Releases of HiGHS
+  find:
+    name: The repair of ${{ matrix.case }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [infeasible, unbounded, value]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: The problems with each release
+      - name: Source
         run: |
+          git clone -q --filter=blob:none https://github.com/ERGO-Code/HiGHS highs
           python3 -m venv venv
-          for version in 1.12.0 1.13.0 1.13.1 1.14.0 1.15.0 1.15.1 1.16.0 1.16.1; do
-            venv/bin/python -m pip install -q --disable-pip-version-check "highspy==$version" || { echo "no $version"; continue; }
-            venv/bin/python versions.py 2>&1 | grep -v tmpSolver
-          done
+          venv/bin/python -m pip install -q --disable-pip-version-check numpy
+          venv/bin/python write_cases.py cases
+      - name: Search
+        run: |
+          cd highs
+          git checkout -q v1.15.1; bash ../step.sh ${{ matrix.case }}; echo "1.15.1: exit $?"
+          git checkout -q v1.16.0; bash ../step.sh ${{ matrix.case }}; echo "1.16.0: exit $?"
+          git bisect start --first-parent --term-old=wrong --term-new=right
+          git bisect wrong v1.15.1
+          git bisect right v1.16.0
+          git bisect run bash ../step.sh ${{ matrix.case }}
+          git bisect log | tail -3
