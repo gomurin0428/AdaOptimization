@@ -19,8 +19,10 @@ package body LP_Tests is
 
    --  Of all random problems: the pivots, and how many were left without an
    --  answer (Numerical_Difficulties), which only hard and large ones may be
-   Pivots   : Natural := 0;
-   Unsolved : Natural := 0;
+   Pivots         : Natural := 0;
+   Unsolved       : Natural := 0;
+   Unsolved_Again : Natural := 0;
+   Unsolved_Near  : Natural := 0;
 
    --  How often a limit ended a part, and how often there was a feasible point
    --  then
@@ -242,7 +244,19 @@ package body LP_Tests is
       Loops : Dense_Problem (2, 5);
       Parts : Dense_Problem (3, 4);
       Level : Dense_Problem (5, 2);
+      Large : Dense_Problem (1, 1);
    begin
+      Expect ("a single bound far away", One_Far_Bound, Optimal_Verified,
+              0.0);
+      Expect ("no end, and a bound far away", No_End, Unbounded_Verified);
+
+      --  The best value is larger than any bound can be.
+      Large.Cost := [1.0];
+      Large.Lower := [-No_Bound];
+      Large.A := [[1.0E-5]];
+      Large.Row_Min := [1.0E16];
+      Expect ("a value beyond all bounds", Large, Optimal_Verified, 1.0E21);
+
       --  Costs that are worth 20000 and 0.8
       Small.Sense := Maximize;
       Small.Cost := [200.0, 8.0E-8];
@@ -480,26 +494,14 @@ package body LP_Tests is
          if not Runs_Away (Model) then
             Set_Far_Bounds (Model);
             Expect (Name, Model, Optimal_Verified, Answer.Objective);
+            Expect (Name & ", exactly", Model, Optimal_Verified,
+                    Answer.Objective, Is_Hard => True, Tolerance => Fine);
          end if;
          Set_Infeasible (Model, Answer);
          Turn_Around (Model);
 
-         --  What has no part in the proof makes no difference.
          Part := Model;
-         for I in 1 .. M loop
-            if Answer.Farkas (I) = 0.0 then
-               Part.Row_Max (I) := No_Bound;
-               for J in 1 .. N loop
-                  Part.A (I, J) := 0.0;
-               end loop;
-            end if;
-         end loop;
-         for J in 1 .. N loop
-            if (for all I in 1 .. M => Part.A (I, J) = 0.0) then
-               Part.Lower (J) := 0.0;
-               Part.Upper (J) := 0.0;
-            end if;
-         end loop;
+         Keep_Needed (Part, Answer.Farkas);
          if not Runs_Away (Part, Is_Empty => True) then
             Set_Far_Bounds (Model);
             Expect (Name & ", infeasible", Model, Infeasible_Verified);
@@ -673,6 +675,69 @@ package body LP_Tests is
                   Rounds => 3);
    end Try_Again;
 
+   --  The same with changes of other kinds, and in units of their own. What
+   --  Solve_Again cannot answer then, Solve could not either, but for a few.
+   procedure Try_Changes (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, Most (9, Number));
+         M      : constant Dimension := Int (0, Most (8, Number));
+         Model  : Dense_Problem (N, M);
+         Work   : LP.Workspace (N, M);
+         Result : LP.Solve_Result (N, M);
+      begin
+         Set_Random (Model);
+         Change_Units (Model);
+         LP.Solve (Model, Work, Result);
+         for Round in 1 .. 4 loop
+            Change (Model);
+            LP.Solve_Again (Model, Work, Result);
+            Pivots := Pivots + Result.Iterations;
+            if Result.Status = Numerical_Difficulties then
+               Unsolved_Again := Unsolved_Again + 1;
+            end if;
+         end loop;
+      end;
+   end Try_Changes;
+
+   --  Hardly a point, or none by a little. What is missing then can be too
+   --  much for the tolerances, and too little for the proof that there is no
+   --  point.
+   procedure Try_Near (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, 9);
+         M      : constant Index := Int (2, 8);
+         Name   : constant String := "LP" & Number'Image & ", hardly a point";
+         Sign   : constant Integer := Int (-1, 1);
+         Slack  : constant Long_Float :=
+           Long_Float (Sign) * 10.0 ** Int (-9, -5);
+         Model  : Dense_Problem (N, M);
+         Work   : LP.Workspace (N, M);
+         Result : LP.Solve_Result (N, M);
+
+         procedure Solve (Name : String) is
+         begin
+            LP.Solve (Model, Work, Result);
+            Pivots := Pivots + Result.Iterations;
+            if Result.Status = Numerical_Difficulties then
+               Unsolved_Near := Unsolved_Near + 1;
+               Check (Slack < 0.0, Name & ": no answer");
+            end if;
+         end Solve;
+      begin
+         Set_Nearly_Infeasible (Model, Slack);
+         Solve (Name);
+         if Result.Status = Optimal_Verified and then not Runs_Away (Model)
+         then
+            Set_Far_Bounds (Model);
+            Solve (Name & ", far bounds");
+         end if;
+      end;
+   end Try_Near;
+
    --  Too hard for most answers: this is about the numbers on the way, none
    --  of which may overflow. The status passes the check that it has passed
    --  in the solver.
@@ -709,6 +774,8 @@ package body LP_Tests is
       Try_Parts (Number);
       Try_Fine (Number);
       Try_Again (Number);
+      Try_Changes (Number);
+      Try_Near (Number);
       Try_Extreme (Number);
    end Try;
 
@@ -735,11 +802,13 @@ package body LP_Tests is
          Check (Stops >= 49_000 and then Points >= 15_000,
                 "parts with a limit:" & Stops'Image & ", with a point:"
                 & Points'Image);
-         Check (Pivots <= 838_000,
+         Check (Pivots <= 1_125_000,
                 "a slower method:" & Pivots'Image & " pivots");
-         Check (Unsolved <= 5 and then Unsolved_Fine <= 22,
+         Check (Unsolved <= 5 and then Unsolved_Fine <= 220
+                and then Unsolved_Again <= 240 and then Unsolved_Near <= 530,
                 "problems without an answer:" & Unsolved'Image
-                & Unsolved_Fine'Image);
+                & Unsolved_Fine'Image & Unsolved_Again'Image
+                & Unsolved_Near'Image);
       end if;
       Report ("lp");
    end Run;

@@ -61,6 +61,11 @@ package Sample_Problems is
    --  far away. This changes nothing unless the problem is unbounded.
    procedure Set_Far_Bounds (Model : in out Dense_Problem);
 
+   --  Another number in one place: a cost, the bounds of a variable or one
+   --  side of a row. The upper bound of a variable can also go away, or far
+   --  away.
+   procedure Change (Model : in out Dense_Problem);
+
    --  Whether there is a direction towards such a bound in which the value
    --  of a best point stays what it is, however far one goes. Then the last
    --  digits of the coefficients decide what the value at the bound is, and
@@ -81,9 +86,48 @@ package Sample_Problems is
      (Model : out Dense_Problem; Number : Circle; Best : out Long_Float)
    with Pre => Model.Num_Vars >= 5 and then Model.Num_Rows = 4;
 
+   --  The best point is (0, 0). X (2) has one bound, and that is far away: an
+   --  optimum is proved only if its price surely has the other sign.
+   One_Far_Bound : constant Dense_Problem :=
+     (Num_Vars => 2,
+      Num_Rows => 2,
+      Sense    => Optimization.Minimize,
+      Cost     => [3.0, -1.0],
+      Lower    => [-Infinity_Bound, -Infinity_Bound],
+      Upper    => [Infinity_Bound, 1.0E7],
+      A        => [[-2.0, 3.0], [-1.0, 2.0]],
+      Row_Min  => [-Infinity_Bound, 0.0],
+      Row_Max  => [0.0, Infinity_Bound]);
+
+   --  The objective falls with X (2) without end. It falls faster with X (1),
+   --  but only up to a point so far away that rounding errors hide whether it
+   --  is feasible.
+   No_End : constant Dense_Problem :=
+     (Num_Vars => 3,
+      Num_Rows => 1,
+      Sense    => Optimization.Minimize,
+      Cost     => [-2.0, -1.0, 0.0],
+      Lower    => [0.0, 0.0, 0.0],
+      Upper    => [1.0E8, Infinity_Bound, Infinity_Bound],
+      A        => [[3.0, 0.0, -7.0]],
+      Row_Min  => [0.0],
+      Row_Max  => [1.0]);
+
    --  No point meets the rows, which Answer.Farkas proves.
    procedure Set_Infeasible (Model : out Dense_Problem; Answer : out Solution)
    with Pre => Same_Shape (Model, Answer) and then Model.Num_Rows >= 1;
+
+   --  Takes out of such a problem what makes no difference to the proof: the
+   --  rows with a zero in Farkas, and the variables that are in no other row.
+   procedure Keep_Needed (Model : in out Dense_Problem; Farkas : Vector)
+   with Pre => Farkas'First = 1 and then Farkas'Last = Model.Num_Rows;
+
+   --  The last row leaves only the points at which the other rows are at their
+   --  upper bounds, all of them but for a sum of Slack. If that is negative,
+   --  there is no such point.
+   procedure Set_Nearly_Infeasible
+     (Model : out Dense_Problem; Slack : Long_Float)
+   with Pre => Model.Num_Rows >= 2;
 
    --  From Answer.X, the objective improves without end along Answer.Ray.
    procedure Set_Unbounded (Model : out Dense_Problem; Answer : out Solution)
