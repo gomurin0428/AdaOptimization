@@ -193,6 +193,23 @@ def solve(p, presolve=True):
     return str(highs.getModelStatus()), None, highs
 
 
+def solve_again(p):
+    """The objective value of a mixed-integer program, without presolve and
+    with whole numbers that are whole: HiGHS also takes one that is off by
+    1.0E-6, and its value is then a little too good."""
+    status, _, highs = solve(p, presolve=False)
+    if status != "optimal":
+        return None
+    x, _ = duals(highs)
+
+    def fixed(bounds):
+        return [round(v) if whole else bound
+                for v, whole, bound in zip(x, p["integer"], bounds)]
+
+    return solve(p | {"lower": fixed(p["lower"]), "upper": fixed(p["upper"]),
+                      "integer": []})[1]
+
+
 def duals(highs):
     """x and the multipliers of the rows of the last solution"""
     solution = highs.getSolution()

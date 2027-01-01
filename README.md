@@ -72,7 +72,7 @@ It prints a minimum of −22 at x = (6, 2, 0). Dual values are in `Result.Row_Du
 
 There are complete programs in [examples](examples):
 
-- [vision_head_assignment.adb](examples/vision_head_assignment.adb): which of 64 nozzles picks which of 64 parts, for the least total travel. Exact, in about half a millisecond.
+- [vision_head_assignment.adb](examples/vision_head_assignment.adb): which of 64 nozzles picks which of 64 parts, for the least total travel. Exact, in less than half a millisecond.
 - [cutting_stock_1d.adb](examples/cutting_stock_1d.adb): cutting aluminium profiles with the least waste, saw kerf included.
 - [actuator_mpc_step.adb](examples/actuator_mpc_step.adb): model predictive control of a linear axis with limits on force and speed, one quadratic program for each sampling instant.
 - [benchmark.adb](examples/benchmark.adb): how long the solvers take, see [below](#how-fast).
@@ -134,17 +134,17 @@ Averages over random problems, with the check of the certificates, on one core o
 |---|---|---:|---:|
 | Assignment | 16 × 16 | 0.008 ms | |
 | | 64 × 64 | 0.16 ms | |
-| | 256 × 256 | 3.8 ms | |
-| Linear program | 10 variables, 10 rows | 0.011 ms | |
-| | 50 variables, 30 rows | 0.16 ms | |
-| | 100 variables, 100 rows | 1.4 ms | |
+| | 256 × 256 | 3.6 ms | |
+| Linear program | 10 variables, 10 rows | 0.010 ms | |
+| | 50 variables, 30 rows | 0.15 ms | |
+| | 100 variables, 100 rows | 1.3 ms | |
 | | 300 variables, 200 rows | 22 ms | |
-| Quadratic program | 10 variables, 10 rows | 0.033 ms | 0.015 ms |
-| | 30 variables, 30 rows | 0.47 ms | 0.16 ms |
-| | 100 variables, 50 rows | 7.5 ms | 2.4 ms |
-| 0-1 knapsack | 20 items, 2 limits | 0.8 ms | |
-| | 30 items, 5 limits | 7 ms | |
-| | 40 items, 5 limits | 27 ms | |
+| Quadratic program | 10 variables, 10 rows | 0.035 ms | 0.014 ms |
+| | 30 variables, 30 rows | 0.55 ms | 0.17 ms |
+| | 100 variables, 50 rows | 7.5 ms | 2.5 ms |
+| 0-1 knapsack | 20 items, 2 limits | 0.66 ms | |
+| | 30 items, 5 limits | 5.7 ms | |
+| | 40 items, 5 limits | 20 ms | |
 
 The time goes up with the product of variables and rows for each step, and there is no sparse factorization: the library trades speed on large problems for simplicity and proof.
 

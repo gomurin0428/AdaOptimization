@@ -110,7 +110,7 @@ def check_mip(library, p, counts):
     if not close(answer["objective"], objective):
         #  The presolve of HiGHS 1.12 loses the best points of a few problems.
         counts["HiGHS solved it again"] += 1
-        _, objective, _ = oracle.solve(p, presolve=False)
+        objective = oracle.solve_again(p)
         if objective is None or not close(answer["objective"], objective):
             return f"{answer['objective']}, but HiGHS has {objective}"
     if not is_feasible(p, x):
