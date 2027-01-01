@@ -160,7 +160,7 @@ Linear programs use sparse factors of the basis, so that a step takes much less 
 
 ## Limits
 
-- Dense matrices: memory is about 8 bytes for each pair of a row and a variable, a few times over, and 1 KB for each row of a linear program. `Optimization.Sparse` reads compressed columns, but makes them dense.
+- Dense matrices: memory is about 8 bytes for each pair of a row and a variable, a few times over, and 2 KB for each row of a linear program. `Optimization.Sparse` reads compressed columns, but makes them dense.
 - The certificates of the floating-point solvers have tolerances. A point may violate a constraint by one part in 10⁷. If a variable has no bound, an answer is exact for your problem or for one that differs from it by at most one part in 10¹¹ in the coefficients. Badly scaled problems, with coefficients from 1.0E-6 to 1.0E+6 for example, can end with `Numerical_Difficulties`.
 - `Optimization.QP` relies on you for a positive semidefinite `Q`. It notices most others, but not all.
 - The search tree of `Optimization.MIP` can become large, as in any such solver. Set `Max_Solves`, and use the best point and the bound that you get.

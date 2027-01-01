@@ -381,11 +381,35 @@ is
       else
          Add_Column (Model, S.F, V, 1.0, S.Column);
       end if;
-      Solve (S.F, S.Column);
+      Solve_Entering (S.F, S.Column);
    end Set_Column;
 
+   --  Row and Line: row R of the inverse of the basis, and its product with A
+   procedure Set_Row (Model : Dense_Problem; S : in out State; R : Index)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, S) and then R <= S.Num_Rows
+   is
+   begin
+      Solve_Row (S.F, R, S.Row);
+      S.Line := [others => 0.0];
+      Add_Rows (Model, S.F, 1.0, S.Row, S.Line);
+   end Set_Row;
+
+   --  How fast V changes the value at that position of the basis
+   function Rate_Of (S : State; V : Variable) return Number is
+     (if V > S.Num_Vars then S.Row (V - S.Num_Vars) else S.Line (V))
+   with Global => null, Pre => V <= Num_All (S);
+
+   --  The same number in the column of V and in the row: the factors have
+   --  become too inexact if the two differ.
+   function Agree (Pivot, Rate : Number) return Boolean is
+     (abs (Pivot - Rate) <= 1.0E-7 * (1.0 + abs Rate)
+      and then abs Pivot >= Pivot_Floor and then abs Rate >= Pivot_Floor)
+   with Global => null;
+
    --  V takes position R of the basis with this value; the variable there
-   --  leaves for Where.
+   --  leaves for Where. Set_Column was for V, Set_Row for R.
    procedure Swap
      (S : in out State; R : Index; V : Variable; Value : Number; Where : Place)
    with
@@ -399,7 +423,7 @@ is
       S.B_Value (R) := Value;
       S.B_Low (R) := Low_Of (S, V);
       S.B_High (R) := High_Of (S, V);
-      Update (S.F, R, S.Column);
+      Update (S.F, R, S.Column (R));
    end Swap;
 
    ---------------------
@@ -476,12 +500,6 @@ is
          pragma Loop_Invariant (R <= I);
       end loop;
    end Choose_Row;
-
-   --  How fast the price of V falls while that of the variable that leaves
-   --  the basis grows
-   function Rate_Of (S : State; V : Variable) return Number is
-     (if V > S.Num_Vars then S.Row (V - S.Num_Vars) else S.Line (V))
-   with Global => null, Pre => V <= Num_All (S);
 
    --  At this rate, the price comes to have the wrong sign.
    function Falls (S : State; V : Variable; Rate : Number) return Boolean is
@@ -746,11 +764,7 @@ is
             Ending := Stopped;
             return;
          end if;
-         S.Row := [others => 0.0];
-         S.Row (R) := 1.0;
-         Solve_Transposed (S.F, S.Row);
-         S.Line := [others => 0.0];
-         Add_Rows (Model, S.F, 1.0, S.Row, S.Line);
+         Set_Row (Model, S, R);
          Stop := (if Is_Low then S.B_Low (R) else S.B_High (R));
          Choose_Entering
            (S, Is_Low, abs Clamp (S.B_Value (R) - Stop), Q, Turned);
@@ -765,10 +779,7 @@ is
          Set_Column (Model, S, Q);
          Rate := Rate_Of (S, Q);
          Pivot := S.Column (R);
-         if abs (Pivot - Rate) > 1.0E-7 * (1.0 + abs Rate)
-           or else abs Pivot < Pivot_Floor or else abs Rate < Pivot_Floor
-         then
-            --  The factors have become too inexact.
+         if not Agree (Pivot, Rate) then
             if Is_Sure then
                Ending := Failed;
                return;
@@ -809,12 +820,13 @@ is
 
    --  The costs of the basic variables: how fast they get further from their
    --  bounds as long as one of them is beyond one (phase one), and then those
-   --  of the problem
+   --  of the problem. Other: how much each of them changes here
    procedure Set_Phase
      (S : in out State; Slack : Slack_Size; Phase_One : out Boolean)
    with Global => null
    is
    begin
+      S.Other := S.B_Cost;
       Phase_One := False;
       for I in 1 .. S.Num_Rows loop
          if Has_Low (S.B_Low (I))
@@ -836,7 +848,24 @@ is
       if not Phase_One then
          Set_Basic_Costs (S);
       end if;
+      for I in 1 .. S.Num_Rows loop
+         S.Other (I) := Clamp (S.B_Cost (I) - S.Other (I));
+      end loop;
    end Set_Phase;
+
+   --  The prices after the changes of the costs in Other
+   procedure Add_Costs (Model : Dense_Problem; S : in out State)
+   with Global => null, Pre => Same_Size (Model, S)
+   is
+   begin
+      if (for some Change of S.Other => Change /= 0.0) then
+         Solve_Transposed (S.F, S.Other);
+         for I in 1 .. S.Num_Rows loop
+            S.Row_Price (I) := Clamp (S.Row_Price (I) + S.Other (I));
+         end loop;
+         Add_Rows (Model, S.F, -1.0, S.Other, S.Col_Price);
+      end if;
+   end Add_Costs;
 
    --  A change of this variable improves the objective.
    function Helps
@@ -973,12 +1002,19 @@ is
    is
       Phase_One  : Boolean;
       Was_One    : Boolean := True;
+
+      --  The prices belong to this basis, and they come from the factors
+      --  alone, and not from the prices before the last pivot.
+      Is_Priced  : Boolean := False;
+      Is_Exact   : Boolean := False;
+
       Rises      : Boolean;
       Turns      : Boolean;
       Q          : Natural;
       R          : Dimension;
       Stop, Step : Number;
       Value      : Number;
+      Is_Sure    : Boolean;
       Idle       : Natural := 0;
 
       --  How often the prices from A itself may still lead to another step,
@@ -1000,9 +1036,20 @@ is
             end if;
             Returns := Returns - 1;
          end if;
+         if Is_Priced and then Phase_One = Was_One then
+            Add_Costs (Model, S);
+         else
+            Set_Prices (Model, S, Phase_One);
+            Is_Exact := True;
+         end if;
+         Is_Priced := True;
          Was_One := Phase_One;
-         Set_Prices (Model, S, Phase_One);
          Choose_Column (S, Idle > Patience, Floor, Q, Rises);
+         if Q = 0 and then not Is_Exact then
+            Set_Prices (Model, S, Phase_One);
+            Is_Exact := True;
+            Choose_Column (S, Idle > Patience, Floor, Q, Rises);
+         end if;
          if Q = 0 and then Is_Fresh then
             Set_True_Prices (Model, S, Phase_One);
             if Chances > 0 then
@@ -1056,17 +1103,25 @@ is
                     Plus_Product (S.B_Value (I), S.B_Way (I), Step);
                end if;
             end loop;
+            Is_Exact := False;
             if R = 0 then
                Put (S, Q, (if Rises then At_Upper else At_Lower));
             else
+               Set_Row (Model, S, R);
+               Is_Sure := Agree (S.Column (R), Rate_Of (S, Q));
+               Change_Prices (S, Q, Ratio (Price_Of (S, Q), S.Column (R)));
                Swap
                  (S, R, Q, Clamp (Value + (if Rises then Step else -Step)),
                   (if Stop = S.B_Low (R) then At_Lower else At_Upper));
-               if Is_Full (S.F) then
+               S.B_Cost (R) :=
+                 (if Phase_One or else Q > S.Num_Vars then 0.0
+                  else S.Cost (Q));
+               if Is_Full (S.F) or else not Is_Sure then
                   Refactor (Model, S);
                   Set_Bounds (Model, S);
                   Set_Values (Model, S);
                   Is_Fresh := True;
+                  Is_Priced := False;
                end if;
             end if;
          end if;

@@ -75,6 +75,13 @@ is
      Pre    => K <= Max_Updates,
      Post   => Update_Length'Result <= F.Num_Rows;
 
+   function Eta_Length (F : Factors; K : Index) return Dimension is
+     (Dimension'Min (F.Eta_Size (K), F.Num_Rows))
+   with
+     Global => null,
+     Pre    => K <= Max_Updates,
+     Post   => Eta_Length'Result <= F.Num_Rows;
+
    --  The entries of column J of A, in Part, and their rows, in Listed (1 ..
    --  Size)
    procedure List_Column
@@ -435,6 +442,7 @@ is
       Row_Place : in out Place_Vector;
       B_Var     : in out Variable_Vector)
    is
+      R : Index;
    begin
       F.Num_Pivots := 0;
       F.Num_Updates := 0;
@@ -448,13 +456,38 @@ is
             Row_Place (I) := Basic;
          end if;
          B_Var (I) := F.Num_Vars + I;
+         F.Step_At (I) := 0;
       end loop;
       for K in 1 .. Steps (F) loop
-         B_Var (Row_Of (F, F.Pivot_Row (K))) := F.Order (K);
+         R := Row_Of (F, F.Pivot_Row (K));
+         B_Var (R) := F.Order (K);
+         F.Step_At (R) := K;
       end loop;
    end Factorize;
 
-   procedure Solve (F : Factors; Y : in out Number_Vector) is
+   ---------------
+   -- Solutions --
+   ---------------
+
+   --  The step of update K is the one that counts for its row.
+   function Counts (F : Factors; K : Index) return Boolean is
+     (F.Step_At (Row_Of (F, F.Update_At (K))) = F.Num_Rows + K)
+   with
+     Global => null,
+     Pre    => K <= Max_Updates and then F.Num_Rows > 0;
+
+   --  A row whose step became the last one may still have entries in the lists
+   --  of the columns that now come before it. They do not count any more: the
+   --  value of such a row waits here while the other steps use its place.
+   type Update_Values is array (1 .. Max_Updates) of Number;
+
+   --  Takes from Y what the lower factor and the updates take from a column.
+   procedure Solve_Lower (F : Factors; Y : in out Number_Vector)
+   with
+     Global => null,
+     Pre    => F.Num_Rows > 0
+       and then Y'First = 1 and then Y'Last = F.Num_Rows
+   is
       Factor  : Number;
       I, J, R : Index;
    begin
@@ -468,9 +501,42 @@ is
             end loop;
          end if;
       end loop;
+      for K in 1 .. Updates (F) loop
+         R := Row_Of (F, F.Update_At (K));
+         Factor := Y (R);
+         for E in 1 .. Eta_Length (F, K) loop
+            Factor := Plus_Product
+              (Factor, Y (Row_Of (F, F.Eta_Row (K, E))), F.Eta_Value (K, E));
+         end loop;
+         Y (R) := Factor;
+      end loop;
+   end Solve_Lower;
+
+   --  Solves the equations with the upper factor for Y.
+   procedure Solve_Upper (F : Factors; Y : in out Number_Vector)
+   with
+     Global => null,
+     Pre    => F.Num_Rows > 0
+       and then Y'First = 1 and then Y'Last = F.Num_Rows
+   is
+      Value   : Update_Values := [others => 0.0];
+      Factor  : Number;
+      I, J, R : Index;
+   begin
+      for K in reverse 1 .. Updates (F) loop
+         R := Row_Of (F, F.Update_At (K));
+         if Y (R) /= 0.0 and then Counts (F, K) then
+            Factor := Ratio (Y (R), F.Update_Pivot (K));
+            Value (K) := Factor;
+            for E in 1 .. Update_Length (F, K) loop
+               I := Row_Of (F, F.Update_Row (K, E));
+               Y (I) := Plus_Product (Y (I), -Factor, F.Update_Value (K, E));
+            end loop;
+         end if;
+      end loop;
       for K in reverse 1 .. Steps (F) loop
          R := Row_Of (F, F.Pivot_Row (K));
-         if Y (R) /= 0.0 then
+         if Y (R) /= 0.0 and then F.Step_At (R) = K then
             J := Col_Of (F, F.Order (K));
             Factor := Ratio (Y (R), F.Pivot (K));
             Y (R) := Factor;
@@ -480,48 +546,76 @@ is
             end loop;
          end if;
       end loop;
-      if F.Num_Rows = 0 then
-         return;
-      end if;
       for K in 1 .. Updates (F) loop
-         R := Row_Of (F, F.Update_At (K));
-         if Y (R) /= 0.0 then
-            Factor := Ratio (Y (R), F.Update_Pivot (K));
-            Y (R) := Factor;
-            for E in 1 .. Update_Length (F, K) loop
-               I := Row_Of (F, F.Update_Row (K, E));
-               Y (I) := Plus_Product (Y (I), -Factor, F.Update_Value (K, E));
-            end loop;
+         if Counts (F, K) then
+            Y (Row_Of (F, F.Update_At (K))) := Value (K);
          end if;
       end loop;
-   end Solve;
+   end Solve_Upper;
 
-   procedure Solve_Transposed (F : Factors; Y : in out Number_Vector) is
-      Sum  : Number;
-      J, R : Index;
+   --  The same for the transposed factor. Y is zero in the rows of the steps
+   --  before First.
+   procedure Solve_Upper_Transposed
+     (F : Factors; First : Positive; Y : in out Number_Vector)
+   with
+     Global => null,
+     Pre    => F.Num_Rows > 0
+       and then Y'First = 1 and then Y'Last = F.Num_Rows
+   is
+      Value : Update_Values := [others => 0.0];
+      Sum   : Number;
+      J, R  : Index;
    begin
-      if F.Num_Rows = 0 then
-         return;
-      end if;
-      for K in reverse 1 .. Updates (F) loop
-         R := Row_Of (F, F.Update_At (K));
-         Sum := Y (R);
-         for E in 1 .. Update_Length (F, K) loop
-            Sum := Plus_Product
-              (Sum, -Y (Row_Of (F, F.Update_Row (K, E))),
-               F.Update_Value (K, E));
-         end loop;
-         Y (R) := Ratio (Sum, F.Update_Pivot (K));
+      for K in 1 .. Updates (F) loop
+         if Counts (F, K) then
+            R := Row_Of (F, F.Update_At (K));
+            Value (K) := Y (R);
+            Y (R) := 0.0;
+         end if;
       end loop;
-      for K in 1 .. Steps (F) loop
-         J := Col_Of (F, F.Order (K));
+      for K in First .. Steps (F) loop
          R := Row_Of (F, F.Pivot_Row (K));
-         Sum := Y (R);
-         for E in Low_Length (F, K) + 1 .. Line_Length (F, K) loop
-            Sum := Plus_Product
-              (Sum, -Y (Row_Of (F, F.Line_Row (J, E))), F.Line_Value (J, E));
-         end loop;
-         Y (R) := Ratio (Sum, F.Pivot (K));
+         if F.Step_At (R) = K then
+            J := Col_Of (F, F.Order (K));
+            Sum := Y (R);
+            for E in Low_Length (F, K) + 1 .. Line_Length (F, K) loop
+               Sum := Plus_Product
+                 (Sum, -Y (Row_Of (F, F.Line_Row (J, E))),
+                  F.Line_Value (J, E));
+            end loop;
+            Y (R) := Ratio (Sum, F.Pivot (K));
+         end if;
+      end loop;
+      for K in 1 .. Updates (F) loop
+         if Counts (F, K) then
+            Sum := Value (K);
+            for E in 1 .. Update_Length (F, K) loop
+               Sum := Plus_Product
+                 (Sum, -Y (Row_Of (F, F.Update_Row (K, E))),
+                  F.Update_Value (K, E));
+            end loop;
+            Y (Row_Of (F, F.Update_At (K))) := Ratio (Sum, F.Update_Pivot (K));
+         end if;
+      end loop;
+   end Solve_Upper_Transposed;
+
+   procedure Solve_Lower_Transposed (F : Factors; Y : in out Number_Vector)
+   with
+     Global => null,
+     Pre    => F.Num_Rows > 0
+       and then Y'First = 1 and then Y'Last = F.Num_Rows
+   is
+      Factor, Sum : Number;
+      I, J, R     : Index;
+   begin
+      for K in reverse 1 .. Updates (F) loop
+         Factor := Y (Row_Of (F, F.Update_At (K)));
+         if Factor /= 0.0 then
+            for E in 1 .. Eta_Length (F, K) loop
+               I := Row_Of (F, F.Eta_Row (K, E));
+               Y (I) := Plus_Product (Y (I), Factor, F.Eta_Value (K, E));
+            end loop;
+         end if;
       end loop;
       for K in reverse F.First_Low .. Steps (F) loop
          if F.Low_End (K) > 0 then
@@ -536,28 +630,103 @@ is
             Y (R) := Sum;
          end if;
       end loop;
+   end Solve_Lower_Transposed;
+
+   procedure Solve (F : Factors; Y : in out Number_Vector) is
+   begin
+      if F.Num_Rows > 0 then
+         Solve_Lower (F, Y);
+         Solve_Upper (F, Y);
+      end if;
+   end Solve;
+
+   procedure Solve_Transposed (F : Factors; Y : in out Number_Vector) is
+   begin
+      if F.Num_Rows > 0 then
+         Solve_Upper_Transposed (F, 1, Y);
+         Solve_Lower_Transposed (F, Y);
+      end if;
    end Solve_Transposed;
 
-   procedure Update (F : in out Factors; R : Index; Column : Number_Vector) is
+   -------------
+   -- Updates --
+   -------------
+
+   procedure Solve_Entering (F : in out Factors; Y : in out Number_Vector) is
       K    : Index;
       Size : Dimension := 0;
+   begin
+      if F.Num_Rows = 0 then
+         return;
+      end if;
+      Solve_Lower (F, Y);
+      if not Is_Full (F) then
+         --  This is the column that Update puts into the upper factor.
+         K := F.Num_Updates + 1;
+         for I in Y'Range loop
+            if abs Y (I) > Tiny then
+               Size := Size + 1;
+               F.Update_Row (K, Size) := I;
+               F.Update_Value (K, Size) := Y (I);
+            end if;
+            pragma Loop_Invariant (Size <= I);
+         end loop;
+         F.Update_Size (K) := Size;
+      end if;
+      Solve_Upper (F, Y);
+   end Solve_Entering;
+
+   procedure Solve_Row
+     (F : in out Factors; R : Index; Y : in out Number_Vector)
+   is
+      K    : Index;
+      Size : Dimension := 0;
+   begin
+      Y := [others => 0.0];
+      Y (R) := 1.0;
+      Solve_Upper_Transposed (F, Integer'Max (1, F.Step_At (R)), Y);
+      if not Is_Full (F) then
+         --  But for a factor, these are the multiples of the other rows that
+         --  eliminate row R from the upper factor.
+         K := F.Num_Updates + 1;
+         for I in Y'Range loop
+            if abs Y (I) > Tiny and then I /= R then
+               Size := Size + 1;
+               F.Eta_Row (K, Size) := I;
+               F.Eta_Value (K, Size) := Y (I);
+            end if;
+            pragma Loop_Invariant (Size <= I);
+         end loop;
+         F.Eta_Size (K) := Size;
+      end if;
+      Solve_Lower_Transposed (F, Y);
+   end Solve_Row;
+
+   procedure Update (F : in out Factors; R : Index; Pivot : Number) is
+      Step : constant Natural := F.Step_At (R);
+      Old  : constant Number :=
+        (if Step = 0 then 1.0
+         elsif Step <= F.Num_Rows then F.Pivot (Step)
+         else F.Update_Pivot
+                (Integer'Min (Step - F.Num_Rows, Max_Updates)));
+      K    : Index;
    begin
       if Is_Full (F) then
          return;
       end if;
       K := F.Num_Updates + 1;
-      F.Num_Updates := K;
-      F.Update_At (K) := R;
-      F.Update_Pivot (K) := Column (R);
-      for I in Column'Range loop
-         if abs Column (I) > Tiny and then I /= R then
-            Size := Size + 1;
-            F.Update_Row (K, Size) := I;
-            F.Update_Value (K, Size) := Column (I);
-         end if;
-         pragma Loop_Invariant (Size <= I);
+      for E in 1 .. Eta_Length (F, K) loop
+         F.Eta_Value (K, E) := Plus_Product (0.0, F.Eta_Value (K, E), Old);
       end loop;
-      F.Update_Size (K) := Size;
+      for E in 1 .. Update_Length (F, K) loop
+         if F.Update_Row (K, E) = R then
+            F.Update_Value (K, E) := 0.0;
+         end if;
+      end loop;
+      F.Update_At (K) := R;
+      F.Update_Pivot (K) := Plus_Product (0.0, Pivot, Old);
+      F.Step_At (R) := F.Num_Rows + K;
+      F.Num_Updates := K;
    end Update;
 
    procedure Add_Column
