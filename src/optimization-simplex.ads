@@ -40,12 +40,11 @@ is
       Is_Sure    : Boolean := False;
 
       --  In the primal method: the prices are those of phase one; they belong
-      --  to this basis; they come from the factors alone, and not from the
-      --  prices before a pivot; and some of them contain a Shift.
+      --  to this basis; and they come from the factors alone, and not from the
+      --  prices before a pivot.
       Was_One    : Boolean := True;
       Is_Priced  : Boolean := False;
       Is_Exact   : Boolean := False;
-      Has_Shifts : Boolean := False;
 
       --  How often the prices from A itself may still lead to another step,
       --  and how often a step of phase two may still lead back to phase one.

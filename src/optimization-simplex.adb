@@ -1007,19 +1007,7 @@ is
       S.Other := S.B_Cost;
       Phase_One := False;
       for I in 1 .. S.Num_Rows loop
-         if Has_Low (S.B_Low (I))
-           and then S.B_Value (I)
-                      < S.B_Low (I) - Margin (S.B_Low (I), Tolerance)
-         then
-            Way := -1.0;
-         elsif Has_High (S.B_High (I))
-           and then S.B_Value (I)
-                      > S.B_High (I) + Margin (S.B_High (I), Tolerance)
-         then
-            Way := 1.0;
-         else
-            Way := 0.0;
-         end if;
+         Way := Way_Out (S.B_Value (I), S.B_Low (I), S.B_High (I), Tolerance);
          S.B_Cost (I) := Plus (Way, Cost_Of (S, Basic_At (S, I), True));
          Phase_One := Phase_One or else Way /= 0.0;
       end loop;
@@ -1251,11 +1239,9 @@ is
    begin
       P.Q := 0;
       Set_Phase (S, Tolerance, Phase_One);
-      if P.Has_Shifts and then Phase_One /= P.Was_One then
-         --  They were made for the costs of the other phase.
+      if Phase_One /= P.Was_One then
+         --  The shifts were made for the costs of the other phase.
          S.Shift := [others => 0.0];
-         P.Has_Shifts := False;
-         P.Is_Priced := False;
          Set_Phase (S, Tolerance, Phase_One);
       end if;
       if Phase_One and then not P.Was_One then
@@ -1292,7 +1278,6 @@ is
 
       if Is_Changed then
          --  Once more, with these costs
-         P.Has_Shifts := True;
          P.Is_Priced := False;
          Next := Look_Again;
       else

@@ -590,7 +590,7 @@ is
       Drop_Dust (Model, Work);
       Set_Costs (Model, Work.X, Work.Core, Size);
       Set_Basic_Costs (Work.Core);
-      Set_Prices (Work.Core, Phase_One => False);
+      Set_Prices (Work.Core);
       Noise := Long_Float'Min (1.0, Size * Part_Of_All);
    end Set_Slopes;
 
@@ -933,8 +933,8 @@ is
       Set_Values (Work.Core);
       Set_Slopes (Model, Work, Noise);
       Factor_Free (Work);
-      Set_Row_Prices (Model.Linear, Work.Core, Phase_One => False);
-      Set_True_Prices (Model.Linear, Work.Core, Phase_One => False);
+      Set_Row_Prices (Model.Linear, Work.Core);
+      Set_True_Prices (Model.Linear, Work.Core);
       Set_Own_Slopes (Work);
       Set_Direction (Work, 0.0, Is_Flat, Reach);
       Set_Basic_Way (Work.Core);
@@ -980,7 +980,8 @@ is
    --  are the multipliers. It is Look_Again after Set_Shifts has changed the
    --  costs, and Go if there is a way down after all. Corrections counts the
    --  ways that only the free variables need; what two of them have left is a
-   --  rounding error.
+   --  rounding error. Gap is how much the proof of an optimum may lose,
+   --  relative to the objective.
    procedure Look_Closely
      (Model       : Quadratic_Problem;
       Work        : in out Workspace;
@@ -994,19 +995,20 @@ is
      Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
      Post   => Is_Workspace (Work)
    is
+      Objective  : constant Number := Clamp
+        (Certificates.Objective_Of (Model, Work.X) * Work.Core.Cost_Scale);
       Is_Changed : Boolean;
       Is_Done    : Boolean;
    begin
-      Set_Row_Prices (Model.Linear, Work.Core, Phase_One => False);
-      Set_True_Prices (Model.Linear, Work.Core, Phase_One => False);
+      Set_Row_Prices (Model.Linear, Work.Core);
+      Set_True_Prices (Model.Linear, Work.Core);
       Set_Shifts
-        (Work.Core, False, Gap,
-         Clamp (Certificates.Objective_Of (Model, Work.X)
-                * Work.Core.Cost_Scale),
+        (Work.Core,
+         Gap * Long_Float'Max (Work.Core.Cost_Scale, abs Objective),
          Zero, Is_Changed);
       if Is_Changed then
          Set_Basic_Costs (Work.Core);
-         Set_Prices (Work.Core, Phase_One => False);
+         Set_Prices (Work.Core);
          Next := Look_Again;
          return;
       end if;
@@ -1103,7 +1105,7 @@ is
          Look_Closely (Model, Work, Gap, P.Here, Bland, P.Corrections, Next);
          P.Here := 0.0;
       elsif Next = Stop then
-         Set_Row_Prices (Model.Linear, Work.Core, Phase_One => False);
+         Set_Row_Prices (Model.Linear, Work.Core);
       end if;
       P.Is_Chosen := Next = Go;
    end Look_Around;
@@ -1208,7 +1210,7 @@ is
 
             when Polish_Values =>
                Polish (Model, Work, Tolerance, P.Noise);
-               Set_Phase (Work.Core, Tolerance, Is_Outside);
+               Set_Distance_Costs (Work.Core, Tolerance, Is_Outside);
                if Is_Outside then
                   Ending := Failed;
                   return;
@@ -1231,10 +1233,9 @@ is
    end Descend;
 
    --  Goes to a feasible point with the simplex method, and from there to the
-   --  best one, or goes on where the last Run stopped. Gap is the one of the
-   --  proof (Set_Shifts). If the end is Optimal, X is the point, and Row_Price
-   --  are the multipliers for it. If it is Unbounded, the way of the values is
-   --  the one that has no end.
+   --  best one, or goes on where the last Run stopped. If the end is Optimal,
+   --  X is the point, and Row_Price are the multipliers for it. If it is
+   --  Unbounded, the way of the values is the one that has no end.
    procedure Run
      (Model          : Quadratic_Problem;
       Work           : in out Workspace;
@@ -1255,20 +1256,17 @@ is
       if P.Stage = At_Start then
          P := (Stage => To_A_Point, others => <>);
          Work.Core.Now := (others => <>);
-         Work.Core.Cost := [others => 0.0];
-         Work.Core.Cost_Size := [others => 0.0];
-         Work.Core.Cost_Sums := [others => 0.0];
       end if;
       Ending := Optimal;
       if P.Stage = To_A_Point then
-         Tableau.Run
-           (Model.Linear, Work.Core, Tolerance, Gap, Max_Iterations, Count,
-            Ending);
+         Find_Point
+           (Model.Linear, Work.Core, Tolerance, Max_Iterations, Count, Ending);
          if Ending = Optimal then
             P :=
               (Stage   => To_The_Best,
                Chances => Work.Num_Vars + Work.Num_Rows,
                others  => <>);
+            Work.Core.Shift := [others => 0.0];
             Load (Model, Work, P.Noise);
          end if;
       end if;
