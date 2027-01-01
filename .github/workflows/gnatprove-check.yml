@@ -10,21 +10,27 @@ permissions:
 
 jobs:
   cache:
-    name: GNATprove ${{ matrix.version }}, ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    name: GNATprove ${{ matrix.version }} with GNAT ${{ matrix.gnat }}
+    runs-on: windows-2025
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        version: [16.1.0, 16.2.0]
-        os: [windows-2025, ubuntu-24.04]
+        include:
+          - { version: 16.2.0, gnat: 16.1.0 }
+          - { version: 16.2.0, gnat: 16.2.0-pre0 }
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install GNATprove
-        run: bash .github/scripts/install-ada.sh "$HOME/ada-prover" gnat_native=16.1.0 gprbuild=26.0.1 gnatprove=${{ matrix.version }}
+        run: bash .github/scripts/install-ada.sh "$HOME/ada-prover" gnat_native=${{ matrix.gnat }} gprbuild=26.0.1 gnatprove=${{ matrix.version }}
+      - name: Where the runtime is
+        run: |
+          gnatls -v | head -12 || true
+          find "$HOME/ada-prover" -name system.ads | head
+          ls "$HOME/ada-prover/libexec/spark/lib/gcc/x86_64-w64-mingw32" "$HOME/ada-prover/lib/gcc/x86_64-w64-mingw32" || true
       - name: Without and with the cache
         run: |
           gnatprove --version
