@@ -197,6 +197,11 @@ is
       end loop;
    end Add_Dot;
 
+   --  The products of a row and of a column leave out the zeros of A, which
+   --  add nothing: most elements of a larger matrix are zeros. Along a column
+   --  the zeros of Y come first, since every element of a column is in
+   --  another part of the memory.
+
    ---------------------
    -- Add_Row_Product --
    ---------------------
@@ -205,7 +210,9 @@ is
      (E : in out Enclosure; A : Matrix; I : Positive; X : Vector) is
    begin
       for J in X'Range loop
-         Add_Product (E, A (I, J), X (J));
+         if A (I, J) /= 0.0 then
+            Add_Product (E, A (I, J), X (J));
+         end if;
          pragma Loop_Invariant
            (Has_Added
               (E, E'Loop_Entry, Spec.Row_Product (A, I, Exact (X), J)));
@@ -221,15 +228,17 @@ is
       Sense : Objective_Sense; Y : Vector) is
    begin
       for I in Y'Range loop
-         declare
-            Factor : constant Coeff_Float :=
-              (if Sense = Minimize then -A (I, J) else A (I, J));
-         begin
-            pragma Assert
-              (Exact (Factor) * Exact (Y (I))
-                 = 0.0 - Exact (A (I, J)) * Oriented (Sense, Y) (I));
-            Add_Product (E, Factor, Y (I));
-         end;
+         if Y (I) /= 0.0 and then A (I, J) /= 0.0 then
+            declare
+               Factor : constant Coeff_Float :=
+                 (if Sense = Minimize then -A (I, J) else A (I, J));
+            begin
+               pragma Assert
+                 (Exact (Factor) * Exact (Y (I))
+                    = 0.0 - Exact (A (I, J)) * Oriented (Sense, Y) (I));
+               Add_Product (E, Factor, Y (I));
+            end;
+         end if;
          pragma Loop_Invariant
            (Has_Added
               (E, E'Loop_Entry,
@@ -271,7 +280,9 @@ is
       Sense : Objective_Sense; Y : Vector) is
    begin
       for I in Y'Range loop
-         Add_Product (E, Magnitude (A (I, J)), Magnitude (Y (I)));
+         if Y (I) /= 0.0 and then A (I, J) /= 0.0 then
+            Add_Product (E, Magnitude (A (I, J)), Magnitude (Y (I)));
+         end if;
          pragma Loop_Invariant
            (Has_Added
               (E, E'Loop_Entry,
