@@ -1,0 +1,229 @@
+diff --git a/optimization_c.gpr b/optimization_c.gpr
+index 542423b..1a3581b 100644
+--- a/optimization_c.gpr
++++ b/optimization_c.gpr
+@@ -10,8 +10,8 @@ library project Optimization_C is
+    for Library_Name use "adaoptimization";
+    for Library_Kind use "dynamic";
+    for Library_Standalone use "encapsulated";
+-   for Library_Interface use ("Optimization_C");
+-   for Library_Auto_Init use "true";
++   for Library_Interface use ("Optimization_C", "Optimization_C_Loading");
++   for Library_Auto_Init use "false";  --  Optimization_C_Loading does it.
+ 
+    package Compiler is
+       for Local_Configuration_Pragmas use "contracts.adc";
+diff --git a/src/c_api/ada_optimization.h b/src/c_api/ada_optimization.h
+index cea36e5..16c2b0b 100644
+--- a/src/c_api/ada_optimization.h
++++ b/src/c_api/ada_optimization.h
+@@ -16,8 +16,7 @@
+  * array of the length given here, which is aligned for its type, does not
+  * overlap the workspace, and is not changed by anyone else during a call.
+  *
+- * Loading the library installs no signal handler. (On macOS, it gives the
+- * thread that loads it another alternate signal stack, so do not unload it.)
++ * Loading the library starts no thread and changes nothing about signals.
+  *
+  * Matrices are dense and stored by rows. Indexes start at 0.
+  *
+diff --git a/src/c_api/optimization_c.adb b/src/c_api/optimization_c.adb
+index bb5a529..2ea800e 100644
+--- a/src/c_api/optimization_c.adb
++++ b/src/c_api/optimization_c.adb
+@@ -36,20 +36,9 @@ is
+    pragma Compile_Time_Error
+      (Standard'Address_Size /= 64, "the C API is for 64-bit systems");
+ 
+-   --  A library has to leave its host alone. When it is loaded, GNAT's
+-   --  runtime would take over the signals SIGILL (4), SIGABRT (6), SIGBUS (7
+-   --  on Linux, 10 on macOS), SIGFPE (8) and SIGSEGV (11) of the process, and
+-   --  with the last one the thread's alternate signal stack: .NET, for one,
+-   --  needs them. Nothing here does. The checks for null are explicit, and
+-   --  the solvers are proved to raise no exception.
+-   pragma Interrupt_State (4, System);
+-   pragma Interrupt_State (6, System);
+-   pragma Interrupt_State (7, System);
+-   pragma Interrupt_State (8, System);
+-   pragma Interrupt_State (10, System);
+-   pragma Interrupt_State (11, System);
+-
+-   --  On Windows, it would also expand the wildcards of the command line.
++   --  A library has to leave its host alone (see Optimization_C_Loading). On
++   --  Windows, GNAT's runtime would expand the wildcards of the command line
++   --  when it starts.
+    Do_Argv_Expansion : constant Interfaces.C.int := 0
+    with
+      Export, Convention => C, External_Name => "__gnat_do_argv_expansion";
+diff --git a/src/c_api/optimization_c_loading.adb b/src/c_api/optimization_c_loading.adb
+new file mode 100644
+index 0000000..16ad8ab
+--- /dev/null
++++ b/src/c_api/optimization_c_loading.adb
+@@ -0,0 +1,44 @@
++pragma Ada_2022;
++
++with Interfaces.C;
++
++--  GNAT can make a library that starts by itself, but its Ada runtime then
++--  takes over the signals SIGILL, SIGABRT, SIGBUS, SIGFPE and SIGSEGV of the
++--  whole process, and the alternate signal stack of the thread. .NET, for one,
++--  needs them. Nothing here does: the checks for null are explicit, and the
++--  solvers are proved to raise no exception. So this starts the runtime
++--  before the library does, and without the signals. The runtime counts how
++--  often it is started, and does nothing but the first time.
++--
++--  pragma Interrupt_State would be no way out. It brings in Ada's tasking,
++--  which starts a thread and blocks most signals, SIGTERM among them, in the
++--  thread that loads the library and in every program that it starts later.
++package body Optimization_C_Loading
++  with SPARK_Mode => Off
++is
++   procedure Start_Runtime (Install_Handlers : Interfaces.C.int)
++   with
++     Import, Convention => C, External_Name => "__gnat_runtime_initialize";
++
++   procedure Stop_Runtime
++   with Import, Convention => C, External_Name => "__gnat_runtime_finalize";
++
++   --  GNAT's binder makes these two for the library "adaoptimization".
++   procedure Start_Library
++   with Import, Convention => C, External_Name => "adaoptimizationinit";
++
++   procedure Stop_Library
++   with Import, Convention => C, External_Name => "adaoptimizationfinal";
++
++   procedure Start is
++   begin
++      Start_Runtime (Install_Handlers => 0);
++      Start_Library;
++   end Start;
++
++   procedure Stop is
++   begin
++      Stop_Library;
++      Stop_Runtime;
++   end Stop;
++end Optimization_C_Loading;
+diff --git a/src/c_api/optimization_c_loading.ads b/src/c_api/optimization_c_loading.ads
+new file mode 100644
+index 0000000..310907c
+--- /dev/null
++++ b/src/c_api/optimization_c_loading.ads
+@@ -0,0 +1,13 @@
++pragma Ada_2022;  --  A caller's project may be Ada 2012.
++
++--  What the system runs when it loads and unloads the shared library. Only
++--  optimization_c.gpr uses this.
++package Optimization_C_Loading
++  with SPARK_Mode => Off
++is
++   procedure Start;
++   pragma Linker_Constructor (Start);
++
++   procedure Stop;
++   pragma Linker_Destructor (Stop);
++end Optimization_C_Loading;
+diff --git a/tests/c/main.c b/tests/c/main.c
+index f56c179..23fe75e 100644
+--- a/tests/c/main.c
++++ b/tests/c/main.c
+@@ -6,40 +6,82 @@
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#if defined(__linux__)
++#  include <dirent.h>
++#elif defined(__APPLE__)
++#  include <mach/mach.h>
++#endif
+ 
+ #include "ada_optimization.h"
+ #include "test_c_api.h"
+ 
+ /* The library was loaded before main. It must have left the signals of this
+- * program as they were: the runtime of another language may need them. */
++ * program as they were: the runtime of another language may need them, and the
++ * programs that this one starts inherit what it blocks. */
+ static int check_signals(void)
+ {
+     int failures = 0;
+ #if !defined(_WIN32)
+-    static const int signals[5] = {SIGILL, SIGABRT, SIGBUS, SIGFPE, SIGSEGV};
++    static const int signals[7] =
++        {SIGILL, SIGABRT, SIGBUS, SIGFPE, SIGSEGV, SIGINT, SIGTERM};
+     struct sigaction action;
++    sigset_t blocked;
+     stack_t stack;
+     int i;
+ 
+-    for (i = 0; i < 5; ++i) {
++    if (sigprocmask(SIG_BLOCK, NULL, &blocked) != 0) {
++        printf("FAILED: sigprocmask\n");
++        return 1;
++    }
++    for (i = 0; i < 7; ++i) {
+         if (sigaction(signals[i], NULL, &action) != 0
+             || action.sa_handler != SIG_DFL) {
+             printf("FAILED: signal %d has a handler\n", signals[i]);
+             ++failures;
+         }
++        if (sigismember(&blocked, signals[i])) {
++            printf("FAILED: signal %d is blocked\n", signals[i]);
++            ++failures;
++        }
+     }
+     if (sigaltstack(NULL, &stack) != 0 || !(stack.ss_flags & SS_DISABLE)) {
+-#  if defined(__APPLE__)
+-        printf("an alternate signal stack, as the header says\n");
+-#  else
+         printf("FAILED: there is an alternate signal stack\n");
+         ++failures;
+-#  endif
+     }
+ #endif
+     return failures;
+ }
+ 
++/* Nor must it have started a thread. (Windows starts some of its own.) */
++static int check_threads(void)
++{
++    int threads = 1;
++#if defined(__linux__)
++    DIR *tasks = opendir("/proc/self/task");
++    const struct dirent *entry;
++
++    threads = 0;
++    while (tasks != NULL && (entry = readdir(tasks)) != NULL) {
++        threads += entry->d_name[0] != '.';
++    }
++    if (tasks != NULL) {
++        closedir(tasks);
++    }
++#elif defined(__APPLE__)
++    thread_act_array_t list;
++    mach_msg_type_number_t count = 0;
++
++    if (task_threads(mach_task_self(), &list, &count) == KERN_SUCCESS) {
++        threads = (int)count;
++    }
++#endif
++    if (threads != 1) {
++        printf("FAILED: %d threads\n", threads);
++        return 1;
++    }
++    return 0;
++}
++
+ /* On Windows, using a bad pointer is an exception. It must come back as a
+  * result code, and not make the program hang. */
+ static int check_bad_pointers(void)
+@@ -60,7 +102,7 @@ static int check_bad_pointers(void)
+ 
+ int main(void)
+ {
+-    int failures = check_signals() + check_bad_pointers();
++    int failures = check_signals() + check_threads() + check_bad_pointers();
+     failures += test_c_api(0, 0);
+     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+ }

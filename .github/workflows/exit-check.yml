@@ -1,5 +1,5 @@
-# A temporary experiment: on macOS the comparison with HiGHS sometimes does not
-# end after its last line (run 53051727890). Which process waits, and for what?
+# A temporary experiment: what does loading the library change in a process,
+# now (1df0bc5) and with repair.patch? And does the comparison with HiGHS end?
 name: Exit check
 
 on:
@@ -10,10 +10,14 @@ permissions:
   contents: read
 
 jobs:
-  comparison:
-    name: The comparison (macOS)
-    runs-on: macos-15
-    timeout-minutes: 25
+  signals:
+    name: Signals (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -21,40 +25,39 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: 1df0bc5cb0aef58f3af6731880c275e26bf3a294
-          path: new
+          path: now
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 3a9feff64c5f790b2b341c69e446c7b286722b26
-          path: old
+          ref: 1df0bc5cb0aef58f3af6731880c275e26bf3a294
+          path: repaired
       - name: Install Ada toolchain
-        working-directory: new
+        working-directory: now
         run: bash .github/scripts/install-ada.sh "$HOME/ada-toolchain" gnat_native=16.1.0 gprbuild=26.0.1
       - name: Install HiGHS
         run: |
           python3 -m venv .venv
           .venv/bin/python -m pip install --disable-pip-version-check highspy==1.16.1 numpy
+          .venv/bin/python --version
       - name: Build both versions of the library
         run: |
-          for version in new old; do (cd $version && make c-api > ../$version.log 2>&1 || tail -20 ../$version.log); done
-          ls -la new/build/c-lib old/build/c-lib
-          for version in new old; do nm -m $version/build/c-lib/libadaoptimization.dylib | grep -i "sigaltstack\|sigaction\|pthread\|atexit" | head; otool -l $version/build/c-lib/libadaoptimization.dylib | grep -A3 "mod_init\|mod_term\|init_offsets" | head; done
-      - name: Put a watch into the scripts
+          (cd repaired && git apply ../probe/repair.patch && git status --short)
+          for version in now repaired; do (cd $version && make c-api > ../$version.log 2>&1 || tail -20 ../$version.log); done
+          ls -la now/build/c-lib repaired/build/c-lib
+          for version in now repaired; do echo "$version: $(nm $version/build/c-lib/libadaoptimization.* | grep -c system__tasking) symbols of the tasking runtime"; done
+      - name: Loading
         run: |
-          for version in new old; do
-            file=$version/tests/differential/run_highs_oracle.py
-            { echo 'import faulthandler, sys'; echo 'faulthandler.dump_traceback_later(15, file=sys.__stderr__)'; cat $file; } > patched.py
-            mv patched.py $file
-          done
+          for version in now repaired; do echo "== $version"; .venv/bin/python probe/signals.py $(ls $PWD/$version/build/c-lib/libadaoptimization.*); done
+          echo "== repaired, loaded and unloaded"; .venv/bin/python probe/signals.py $(ls $PWD/repaired/build/c-lib/libadaoptimization.*) 200
+      - name: The C test, as repaired, on both versions
+        run: |
+          cp repaired/tests/c/main.c now/tests/c/main.c
+          for version in now repaired; do echo "== $version"; (cd $version && make c-test 2>&1 | tail -12 | sed 's/^/RESULT /') || true; done
       - name: Rounds
         run: |
           python=$PWD/.venv/bin/python
-          new=$PWD/new/build/c-lib/libadaoptimization.dylib
-          old=$PWD/old/build/c-lib/libadaoptimization.dylib
-          run() { $python probe/probe.py "$@"; }
-          run 60 25 1 "new scripts, new library" $python new/tests/differential/run_highs_oracle.py --count 5 --seed 1 --jobs 3 --library $new
-          run 60 25 1 "new scripts, old library" $python new/tests/differential/run_highs_oracle.py --count 5 --seed 1 --jobs 3 --library $old
-          run 40 25 1 "old scripts, old library" $python old/tests/differential/run_highs_oracle.py --count 5 --seed 1 --jobs 3 --library $old
-          for what in one pool both; do
-            run 30 25 1 "$what new" $python probe/load.py $what $new
-            run 30 25 1 "$what old" $python probe/load.py $what $old
+          [ "$RUNNER_OS" = Linux ] && sudo apt-get install -y -q gdb > /dev/null 2>&1 || true
+          for version in now repaired; do
+            seconds=30; [ $version = repaired ] && seconds=150
+            $python probe/probe.py $seconds 25 1 "$version" $python $version/tests/differential/run_highs_oracle.py --count 5 --seed 1 --jobs 3 --library $(ls $PWD/$version/build/c-lib/libadaoptimization.*) > rounds.log 2>&1 || true
+            grep "RESULT\|====" rounds.log
           done
