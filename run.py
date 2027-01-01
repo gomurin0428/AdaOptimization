@@ -37,7 +37,7 @@ def solve(model, **options):
 print("==", subprocess.run([HIGHS, "--version"], stdout=subprocess.PIPE,
                            text=True).stdout.splitlines()[0])
 print("\n== mixed-integer programs")
-for model in sorted((HERE / "mip").glob("*.lp")):
+for model in sorted((HERE / "mip").glob("*.*")):
     normal = solve(model)
     print(model.name, "| default:", *normal, "| presolve off:",
           *solve(model, presolve="off"))
@@ -47,28 +47,9 @@ for model in sorted((HERE / "mip").glob("*.lp")):
             print(f"    without presolve rule {rule}:", *other)
     print("    mip_feasibility_tolerance 1e-9:",
           *solve(model, mip_feasibility_tolerance=1e-9))
+    with tempfile.NamedTemporaryFile("w", suffix=".txt") as file:
+        file.write("log_dev_level = 1\n")
+        file.flush()
+        print(subprocess.run([HIGHS, "--options_file", file.name, str(model)],
+                             stdout=subprocess.PIPE, text=True).stdout)
 
-print("\n== the two small quadratic programs")
-for model in sorted((HERE / "qp").glob("*.lp")):
-    print(model.name, "| default:", *solve(model),
-          "| qp_regularization_value 0:", *solve(model, qp_regularization_value=0))
-
-print("\n== the 123 quadratic programs")
-with open(HERE / "qp/cases.csv", newline="") as file:
-    cases = list(csv.DictReader(file))
-with ThreadPoolExecutor(4) as pool:
-    answers = list(pool.map(lambda c: solve(HERE / "qp" / c["file"]), cases))
-count = Counter()
-for case, (status, value, steps) in zip(cases, answers):
-    right = (status == case["right_status"]
-             and (status != "Optimal"
-                  or abs(float(value) - float(case["right_objective"]))
-                  <= 1e-5 * max(1, abs(float(case["right_objective"])))))
-    count["right" if right else
-          f"{status} instead of {case['right_status']}"] += 1
-    if right or status != case["highs_1_16_1_status"]:
-        print(f"    {case['file']}: now {status} {value} {steps}; 1.16.1: "
-              f"{case['highs_1_16_1_status']} {case['highs_objective']}; "
-              f"right: {case['right_status']} {case['right_objective']}")
-for what, number in count.most_common():
-    print(f"  {number:4} {what}")
