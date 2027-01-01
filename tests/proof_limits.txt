@@ -272,7 +272,7 @@ optimization-simplex Change_Devex 50000
 optimization-simplex Change_Prices 10000
 optimization-simplex Change_Weights 10000
 optimization-simplex Choose_Column 10000
-optimization-simplex Choose_Entering 10000
+optimization-simplex Choose_Entering 50000
 optimization-simplex Choose_Row 10000
 optimization-simplex Choose_Stop 10000
 optimization-simplex Dot 10000
@@ -305,7 +305,7 @@ optimization-simplex Scaled_Size 10000
 optimization-simplex Set_Basic_Costs 10000
 optimization-simplex Set_Bounds 10000
 optimization-simplex Set_Column 10000
-optimization-simplex Set_Column_Prices 10000
+optimization-simplex Set_Column_Prices 50000
 optimization-simplex Set_Costs 50000
 optimization-simplex Set_Misses 10000
 optimization-simplex Set_Phase 10000
