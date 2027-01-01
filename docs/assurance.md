@@ -61,7 +61,7 @@ With `-XADAOPT_CONTRACT_CHECKS=all`, the others run too, in exact arithmetic whe
 
 `tests/check_footprint.py` checks a build of the solvers under the restrictions in `tests/embedded.adc`, which the compiler enforces: no heap, no secondary stack, no recursion, no exception handlers, no tasking, no dispatching, no finalization, no elaboration code. It then reads the call graph and the object files:
 
-- Every stack frame has a fixed size, and there is no recursion, so the stack that a call needs is known. The limit for every public operation is 4 KiB; the deepest one needs about 2 KiB with GNAT 16.1 on x86-64. This does not depend on the size of the problem.
+- Every stack frame has a fixed size, and there is no recursion, so the stack that a call needs is known. The limit for every public operation is 4 KiB; with GNAT 16.1 on x86-64, those of `MIP` need 3.2 KiB at most, and the others 2.3 KiB. This does not depend on the size of the problem.
 - The code needs `memcpy` and `memset`, the functions behind `'Floor`, `'Ceiling` and `'Rounding`, and the routine that reports a failed check. Nothing else of the runtime is used.
 
 This is measured, not proved, and for one compiler and target; run the script for yours.

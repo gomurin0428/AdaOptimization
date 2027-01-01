@@ -10,7 +10,7 @@ Optimization solvers in pure Ada 2022, for programs that have to trust the answe
 - **No wrong "optimal".** Every verified answer comes with a certificate, such as dual prices or a Farkas proof, that a separate checker has accepted. GNATprove proves that the checker is right in exact real arithmetic, rounding errors included. If a variable lacks a bound, what it proves is true of your problem, or of one whose coefficients differ from yours by at most [one part in 10¹¹](docs/formulations.md#an-optimal-answer).
 - **Proved free of run-time errors.** The solvers are SPARK, and GNATprove proves the code that runs: no overflow, no index out of range, no NaN, and an end after a number of steps that you set. There is no `pragma Assume` and no justified message.
 - **Made to be stopped.** A solver can go on where the last call ended, so that your program can look at [a clock or a flag](#time-limits) in between. At the deadline, you have a point that satisfies the constraints, or know that there is none yet.
-- **Made for devices.** No heap, no recursion, about 2 KiB of stack for any problem size. You declare all memory, and an unlucky problem ends with a status, not with an exception.
+- **Made for devices.** No heap, no recursion, less than 4 KiB of stack for any problem size. You declare all memory, and an unlucky problem ends with a status, not with an exception.
 - **No dependencies** but the GNAT runtime. A C API comes as a shared library.
 
 AdaOptimization is meant for small and medium problems with dense matrices, up to some hundreds of variables, that a controller, an inspection machine or a scheduler solves again and again. For large sparse problems, use a solver such as [HiGHS](https://highs.dev), and let `Optimization.Certificates` check its answers if you like.
@@ -93,7 +93,7 @@ Without it, add `with "path/to/AdaOptimization/optimization.gpr";` to your proje
 
 GNAT 14.2 or later is needed, with a runtime that has `Ada.Numerics.Big_Numbers`, because the contracts are written with it. Your program only contains it if you compile with `-gnata`.
 
-Every solver takes a problem, a workspace and a place for the answer, all declared by you with the size of the problem. On a small target, put them into static memory: nothing else is used but about 2 KiB of stack.
+Every solver takes a problem, a workspace and a place for the answer, all declared by you with the size of the problem. On a small target, put them into static memory: nothing else is used but less than 4 KiB of stack.
 
 If your own code is in SPARK, you can prove more with the answers: [tests/proof/callers.ads](tests/proof/callers.ads) shows what follows from each status, such as that no other point is better.
 
