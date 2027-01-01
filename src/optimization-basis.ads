@@ -22,6 +22,7 @@ is
    type Index_Matrix is array (Positive range <>, Positive range <>) of Index;
    type Size_Vector is array (Positive range <>) of Dimension;
    type Index_Vector is array (Positive range <>) of Index;
+   type Step_Vector is array (Positive range <>) of Natural;
 
    --  How often a column of B may be exchanged before its factors are
    --  computed again
@@ -47,7 +48,7 @@ is
       --  that the step takes from others, then the entries in the rows that
       --  were used before, or whose slacks are in the basis.
       Num_Pivots : Dimension := 0;
-      First_Low  : Index := 1;
+      First_Low  : Positive := 1;
       Order      : Index_Vector (1 .. Num_Rows) := [others => 1];
       Pivot_Row  : Index_Vector (1 .. Num_Rows) := [others => 1];
       Pivot      : Number_Vector (1 .. Num_Rows) := [others => 1.0];
@@ -58,8 +59,12 @@ is
       Line_Value : Number_Matrix (1 .. Num_Vars, 1 .. Num_Rows) :=
         [others => [others => 0.0]];
 
-      --  The exchanges since then: the column at position Update_At (K) gave
-      --  way to one that is this sum over the columns of the basis before.
+      --  The updates since then, as Forrest and Tomlin make them: update K
+      --  puts a new column of the upper factor in the place of that of row
+      --  Update_At (K), and makes it the last one. Update_Pivot, _Row and
+      --  _Value have its entries. The row still has entries in columns that
+      --  now come before its own; the multiples of other rows in Eta_Row and
+      --  Eta_Value take them away.
       Num_Updates  : Dimension := 0;
       Update_At    : Index_Vector (1 .. Max_Updates) := [others => 1];
       Update_Pivot : Number_Vector (1 .. Max_Updates) := [others => 1.0];
@@ -68,6 +73,16 @@ is
         [others => [others => 1]];
       Update_Value : Number_Matrix (1 .. Max_Updates, 1 .. Num_Rows) :=
         [others => [others => 0.0]];
+      Eta_Size     : Size_Vector (1 .. Max_Updates) := [others => 0];
+      Eta_Row      : Index_Matrix (1 .. Max_Updates, 1 .. Num_Rows) :=
+        [others => [others => 1]];
+      Eta_Value    : Number_Matrix (1 .. Max_Updates, 1 .. Num_Rows) :=
+        [others => [others => 0.0]];
+
+      --  Where the column of each row in the upper factor is now: step K
+      --  above, update K (Num_Rows + K), or nowhere (0) for a slack that is
+      --  in the basis since the factors were computed
+      Step_At      : Step_Vector (1 .. Num_Rows) := [others => 0];
 
       --  Memory for the computation of the factors
       Is_Open   : Flag_Vector (1 .. Num_Rows) := [others => False];
@@ -84,6 +99,42 @@ is
      (F.Num_Vars = Model.Num_Vars and then F.Num_Rows = Model.Num_Rows)
    with Global => null;
 
+   --  A row or a column from a list, and the size of a list, held to the size
+   --  of the problem. For a list that was made here, this changes nothing.
+
+   function Row_Of (F : Factors; I : Index) return Index is
+     (Index'Min (I, F.Num_Rows))
+   with
+     Global => null,
+     Pre    => F.Num_Rows > 0,
+     Post   => Row_Of'Result <= F.Num_Rows;
+
+   function Col_Of (F : Factors; J : Index) return Index is
+     (Index'Min (J, F.Num_Vars))
+   with
+     Global => null,
+     Post   => Col_Of'Result <= F.Num_Vars;
+
+   function Row_Length (F : Factors; I : Index) return Dimension is
+     (Dimension'Min (F.Row_Size (I), F.Num_Vars))
+   with
+     Global => null,
+     Pre    => I <= F.Num_Rows,
+     Post   => Row_Length'Result <= F.Num_Vars;
+
+   function Col_Length (F : Factors; J : Index) return Dimension is
+     (Dimension'Min (F.Col_Size (J), F.Num_Rows))
+   with
+     Global => null,
+     Pre    => J <= F.Num_Vars,
+     Post   => Col_Length'Result <= F.Num_Rows;
+
+   --  A divided by a pivot, unless that is too small to divide by. None that
+   --  was chosen here is.
+   function Ratio (A, Pivot : Number) return Number is
+     (Clamp (A / (if abs Pivot >= Pivot_Floor then Pivot else 1.0)))
+   with Global => null;
+
    --  The entry of A in scaled numbers
    function Scaled
      (Model : Dense_Problem; F : Factors; I, J : Index) return Number
@@ -96,7 +147,9 @@ is
 
    --  Notes where A has entries.
    procedure Load (Model : Dense_Problem; F : in out Factors)
-   with Global => null, Pre => Same_Size (Model, F);
+   with
+     Global => null,
+     Pre    => Same_Size (Model, F);
 
    --  Computes the factors for the basis of the variables that are Basic.
    --  Those that depend on the others leave it, and slacks take their place.
@@ -126,14 +179,33 @@ is
      Global => null,
      Pre    => Y'First = 1 and then Y'Last = F.Num_Rows;
 
-   --  The column at position R gives way to one that is the sum Column over
-   --  the columns of the basis.
-   procedure Update (F : in out Factors; R : Index; Column : Number_Vector)
+   --  The same as Solve, for the column Y of a variable that may enter the
+   --  basis. Update needs what this keeps.
+   procedure Solve_Entering (F : in out Factors; Y : in out Number_Vector)
    with
      Global => null,
-     Pre    => Column'First = 1 and then Column'Last = F.Num_Rows
-       and then R <= F.Num_Rows and then F.Num_Updates < Max_Updates
-       and then Column (R) /= 0.0;
+     Pre    => Y'First = 1 and then Y'Last = F.Num_Rows;
+
+   --  Y: row R of the inverse of B. Update needs what this keeps.
+   procedure Solve_Row
+     (F : in out Factors; R : Index; Y : in out Number_Vector)
+   with
+     Global => null,
+     Pre    => Y'First = 1 and then Y'Last = F.Num_Rows
+       and then R <= F.Num_Rows;
+
+   --  There is no room for another update: Factorize has to come first.
+   function Is_Full (F : Factors) return Boolean is
+     (F.Num_Updates >= Max_Updates)
+   with Global => null;
+
+   --  The column at position R gives way to the last one that Solve_Entering
+   --  got. The last call of Solve_Row was for R. Pivot: entry R of what
+   --  Solve_Entering made of the column. Nothing happens if F is full.
+   procedure Update (F : in out Factors; R : Index; Pivot : Number)
+   with
+     Global => null,
+     Pre    => R <= F.Num_Rows;
 
    --  Y + Factor * column J of A
    procedure Add_Column
