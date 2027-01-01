@@ -188,6 +188,12 @@ is
       (if Has_Upper (Upper) then Value <= Upper_Limit (Upper, Slack)))
    with Global => null;
 
+   --  Every variable has a lower and an upper bound.
+   function Has_All_Bounds (Model : Dense_Problem) return Boolean is
+     (for all J in 1 .. Model.Num_Vars =>
+        Has_Lower (Model.Lower (J)) and then Has_Upper (Model.Upper (J)))
+   with Global => null;
+
    function Is_Point (Model : Dense_Problem; X : Real_Vector) return Boolean is
      (X'First = 1 and then X'Last = Model.Num_Vars)
    with Global => null;

@@ -22,7 +22,7 @@ Every call ends: each package has the aspect `Always_Terminates`, so GNATprove p
 | `Flow`, networks | No run-time errors. `Optimal_Verified` and `Infeasible_Verified` are right, exactly. The network for a transportation problem has the arcs, costs, supplies and demands that it should have | That the search always gets to one of these two (tested; the other possibility would be `Numerical_Difficulties`, never a wrong answer) |
 | `LP` | No run-time errors, and an end after `Max_Iterations` pivots at the latest. Each verified status comes with a certificate that was accepted | That the method gets to an answer: `Iteration_Limit` and `Numerical_Difficulties` are possible |
 | `QP` | The same | The same; and that `Q` is positive semidefinite, which is for the caller to ensure. Without it, `Optimal_Verified` only says that the KKT conditions hold |
-| `MIP` | No run-time errors, an end after `Max_Solves` nodes at the latest, no access outside the node pool. The point in an answer has whole numbers where it must, exactly, satisfies the constraints within the primal tolerance, and has the objective value that the answer says; the gap between that and `Dual_Bound` is what the status says. The builders make the problems that their descriptions say | The bookkeeping of the search tree: that `Dual_Bound` is a bound, and an `Infeasible_Verified` problem infeasible. Every bound and every proof that a node is empty is a certificate that was accepted; that the nodes together are the whole problem is tested, against HiGHS and brute force. So is that `Make_Patterns` finds every pattern |
+| `MIP` | No run-time errors, an end after `Max_Solves` nodes at the latest, no access outside the node pool. The point in an answer has whole numbers where it must, exactly, satisfies the constraints within the primal tolerance, and has the objective value that the answer says; the gap between that and `Dual_Bound` is what the status says. If every variable has two bounds, as integer variables always have, nothing is lost in the search: no solution is better than `Dual_Bound`, also when the search was cut short, and an `Infeasible_Verified` problem has none. The builders make the problems that their descriptions say | That the search comes to an end before one of its limits. With a continuous variable that lacks a bound, that nothing is lost: every bound and every proof that a node is empty is a certificate that was accepted, and that the nodes together are the whole problem is tested, against HiGHS and brute force. So is that `Make_Patterns` finds every pattern |
 | `Sparse` | No run-time errors. The dense matrix has the entries of the sparse one, and zeros everywhere else | |
 | `Optimization_C` | Nothing: it is not SPARK. It checks and copies all input before the solvers see it (tested from C, C# and Python) | That pointers are valid and arrays as long as the caller says, which no library can check |
 
@@ -35,6 +35,7 @@ A contract can be proved and still promise too little. So [tests/proof/callers.a
 - **No `pragma Assume`, no justified messages, no body outside SPARK in `src`** (the C API in `src/c_api` is apart). `tests/check_sources.py` fails if there is one.
 - The tools are right: GNATprove with its provers (CVC5, Z3 and Alt-Ergo), and the GNAT compiler.
 - The contracts of the few units of the GNAT runtime that the proofs use: `Ada.Numerics.Big_Numbers`, which only the proofs need, and the attributes `'Floor`, `'Ceiling` and `'Rounding`.
+- GNATprove takes a `for all` over a type with GNAT's aspect `Iterable` as a statement about every value of its cursor type, as its user's guide says. The contract of `MIP.Solve` speaks of all points in this way ([optimization-spec-mixed.ads](../src/optimization-spec-mixed.ads)).
 - Floating-point operations round as IEEE 754 says for 64-bit numbers, to nearest. This holds on x86-64 (SSE2) and 64-bit ARM. The project files switch the contraction of a product and a sum into one operation off (`-ffp-contract=off`); do not build the sources with `-ffast-math`, or for the x87 unit of a 32-bit x86.
 - A caller outside SPARK passes valid values: a NaN that came into a variable by an unchecked conversion is not one. The C API checks this for its callers.
 
@@ -46,13 +47,13 @@ The solvers work in 64-bit floating point, and nothing is claimed about their in
 - `Optimization.Certificates` compares using these bounds, on the safe side. So `True` is a statement about real numbers, without "up to rounding".
 - The tolerances are not there for the check, but for the solver: a point in floating point usually misses a bound by a rounding error, and a reduced cost that should be zero is not. [formulations.md](formulations.md) says what each of them means for an answer.
 
-A solver bug, or a rounding error that grows, can therefore make the status `Numerical_Difficulties`. It cannot make a wrong answer look verified. In `MIP`, this holds for the point and for each node, but a bug in the bookkeeping of the search tree could.
+A solver bug, or a rounding error that grows, can therefore make the status `Numerical_Difficulties`. It cannot make a wrong answer look verified. The only exception is `MIP` with a continuous variable that lacks a bound: there, a bug in the bookkeeping of the search tree could make `Dual_Bound` or `Infeasible_Verified` wrong.
 
 ## What runs in a normal build
 
 The contracts are for the proofs. In a normal build, most of them are switched off (`contracts.adc`), so that they cost nothing. The preconditions of the public operations stay on in every build: they compare a few sizes, and raise `Assertion_Error` for a caller that is not proved itself and gets them wrong.
 
-With `-XADAOPT_CONTRACT_CHECKS=all`, the others run too, in exact arithmetic where they need it. One of the two test programs is built this way. Only what helps the provers stays off: the lemmas, the steps that lead to them, and the postconditions of `Linalg` about each rounding error.
+With `-XADAOPT_CONTRACT_CHECKS=all`, the others run too, in exact arithmetic where they need it. One of the two test programs is built this way. Two kinds stay off. One is what only helps the provers: the lemmas, the steps that lead to them, and the postconditions of `Linalg` about each rounding error. The other is the statement of `MIP.Solve` about all points, which no program could try out.
 
 ## Memory and time
 

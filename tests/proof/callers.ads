@@ -10,6 +10,7 @@ with Optimization.QP;
 with Optimization.Sparse;
 with Optimization.Spec.Flow;
 with Optimization.Spec.Lemmas;
+with Optimization.Spec.Mixed;
 with Optimization.Types;
 
 --  Whether the contracts of the library promise enough: a test that GNATprove
@@ -358,6 +359,32 @@ is
      Global => null,
      Pre    => Result.Num_Vars = Model.Num_Vars;
 
+   --  What Result says about Other, a point that satisfies the constraints
+   --  and has whole numbers where it must: it is not better than Dual_Bound,
+   --  and so than an optimal X but for the gap, and there is none if the
+   --  program is infeasible.
+   function Has_None_Better
+     (Model  : Mixed_Problem;
+      Result : Mixed_Solution;
+      Slack  : Tolerances;
+      Other  : Mixed.Point) return Boolean
+   is
+     (if Mixed.Is_Solution (Model, Other)
+      then
+        (case Result.Status is
+           when Optimal_Verified    =>
+             Value_Of (Model.Linear, Exact (Result.X))
+               <= Value_Of (Model.Linear, Other.X)
+                    + 2.0 * Relative (Slack.Gap, Result.Objective),
+           when Feasible_Suboptimal =>
+             Oriented (Model.Linear.Sense, Result.Dual_Bound)
+               <= Value_Of (Model.Linear, Other.X),
+           when Infeasible_Verified => False,
+           when others              => True))
+   with
+     Global => null,
+     Pre    => Result.Num_Vars = Model.Num_Vars;
+
    procedure Solve_MIP
      (Model          : Mixed_Problem;
       Work           : in out MIP.Workspace;
@@ -365,6 +392,7 @@ is
       Max_Solves     : Natural;
       Max_Iterations : Natural;
       Slack          : Tolerances;
+      Other          : Mixed.Point;
       Goal           : Real;
       Step           : out Real)
    with
@@ -373,6 +401,9 @@ is
        and then Work.Num_Rows = Model.Num_Rows
        and then Result.Num_Vars = Model.Num_Vars,
      Post   => Result.Nodes <= Max_Solves
+       and then
+       (if Has_All_Bounds (Model.Linear)
+        then Has_None_Better (Model, Result, Slack, Other))
        and then
        (case Result.Status is
           when Optimal_Verified    =>

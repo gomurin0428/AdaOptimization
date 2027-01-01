@@ -3,6 +3,7 @@ pragma Ada_2022;  --  A caller's project may be Ada 2012.
 with Optimization.Certificates;
 with Optimization.LP;
 with Optimization.Spec.Flow;
+with Optimization.Spec.Mixed;
 with Optimization.Types;
 
 --  Linear programs in which some variables take whole numbers only: branch
@@ -13,12 +14,15 @@ with Optimization.Types;
 --  the problem or of the search. Each node's linear program is solved from the
 --  basis of the one before, and is only ever left out on the word of a
 --  certificate: a proved bound that is not better than the best point found,
---  or a proof that the node is empty. That the nodes together are the whole
---  problem is tested, not proved.
+--  or a proof that the node is empty. If every variable has two bounds, it is
+--  also proved that the nodes together are the whole problem, so that the
+--  answer holds for all points (Holds_For_All). For other problems, that is
+--  tested.
 package Optimization.MIP
   with SPARK_Mode, Always_Terminates
 is
    pragma Assertion_Policy (Pre => Check);  --  in every build
+   pragma Assertion_Policy (Contract_Cases => Ignore);  --  in every build
 
    use Optimization.Types;
    use Optimization.Spec.Flow;
@@ -57,7 +61,11 @@ is
        and then Work.Num_Rows = Model.Num_Rows
        and then Result.Num_Vars = Model.Num_Vars,
      Post   => Result.Nodes <= Max_Solves
-       and then Is_Proved (Model, Result, Slack);
+       and then Is_Proved (Model, Result, Slack),
+     Contract_Cases =>
+       (Spec.Has_All_Bounds (Model.Linear) =>
+          Spec.Mixed.Holds_For_All (Model, Result),
+        others => True);
 
    --  X has whole numbers where it must, satisfies the constraints within
    --  Slack.Primal, and has this objective value.
@@ -144,8 +152,7 @@ is
      ((Lot - 1) * Num_Lines + Line)
    with
      Global => null,
-     Pre    => Line <= Num_Lines and then Lot <= Max_Dimension / Num_Lines,
-     Post   => Choice'Result <= Lot * Num_Lines;
+     Pre    => Line <= Num_Lines and then Lot <= Max_Dimension / Num_Lines;
 
    --  Column J of A, and its cost in C, are those of sending Lot to Line: it
    --  counts once in the row of the lot, which are the first ones, and with
@@ -325,6 +332,14 @@ private
    type Bound_Table is
      array (Positive range <>, Positive range <>) of Bound_Float;
 
+   --  The open nodes: their boxes, and what is known to bound their objective
+   --  values from below (as a minimization)
+   type Node_Pool (Num_Vars, Max_Nodes : Index) is record
+      Low, High : Bound_Table (1 .. Max_Nodes, 1 .. Num_Vars) :=
+        [others => [others => 0.0]];
+      Floor     : Vector (1 .. Max_Nodes) := [others => 0.0];
+   end record;
+
    type Workspace
      (Num_Vars : Index; Num_Rows : Dimension; Max_Nodes : Index) is
    record
@@ -333,16 +348,12 @@ private
       Simplex : LP.Workspace (Num_Vars, Num_Rows);
       Answer  : Solution (Num_Vars, Num_Rows);
 
-      --  The open nodes: their boxes, and what is known to bound their
-      --  objective values from below (as a minimization)
-      Low, High : Bound_Table (1 .. Max_Nodes, 1 .. Num_Vars) :=
-        [others => [others => 0.0]];
-      Floor     : Vector (1 .. Max_Nodes) := [others => 0.0];
+      Pool    : Node_Pool (Num_Vars, Max_Nodes);
 
       --  A point to try, and the variables that can be larger without a row
       --  that minds
-      Point     : Vector (1 .. Num_Vars) := [others => 0.0];
-      Can_Rise  : Flag_Vector (1 .. Num_Vars) := [others => False];
+      Point    : Vector (1 .. Num_Vars) := [others => 0.0];
+      Can_Rise : Flag_Vector (1 .. Num_Vars) := [others => False];
    end record;
 
 end Optimization.MIP;

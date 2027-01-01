@@ -20,7 +20,7 @@ AdaOptimization is meant for small and medium problems with dense matrices, up t
 |---|---|---|---|
 | `Optimization.Flow` | Assignment, minimum-cost flow, transportation, in 64-bit integers | Successive shortest paths | No other solution is cheaper. Exact, without tolerances |
 | `Optimization.LP` | Linear programs with bounds on variables and rows | Two-phase simplex | No feasible point is better by more than the gap (1.0E-7 by default); or there is none; or the objective improves without limit |
-| `Optimization.MIP` | Linear programs with whole-number variables; builders for knapsack, lot assignment and cutting stock | Branch and bound over a node pool of fixed size | The same, with variables that are whole numbers exactly. Each node has a certificate; that the search leaves none out is tested, not proved |
+| `Optimization.MIP` | Linear programs with whole-number variables; builders for knapsack, lot assignment and cutting stock | Branch and bound over a node pool of fixed size | The same, with variables that are whole numbers exactly. That the search leaves nothing out is proved if every variable has two bounds, and tested for other problems |
 | `Optimization.QP` | Convex quadratic programs, with warm starts for model predictive control | Primal active set | The KKT conditions hold, so that no feasible point is better by more than the gap |
 | `Optimization.Certificates` | Answers of these or any other solvers | Arithmetic with proved error bounds | What the checker accepts is true |
 

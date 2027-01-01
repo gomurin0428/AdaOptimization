@@ -1,6 +1,6 @@
 # Problems, signs and certificates
 
-This document defines what the solvers solve, what the numbers in an answer mean, and what each verified status proves. The same definitions, in exact arithmetic and readable by GNATprove, are in [optimization-spec.ads](../src/optimization-spec.ads) and [optimization-spec-flow.ads](../src/optimization-spec-flow.ads); the theorems at the end of each section are proved in [optimization-spec-lemmas.ads](../src/optimization-spec-lemmas.ads) and [optimization-spec-flow-lemmas.ads](../src/optimization-spec-flow-lemmas.ads). [assurance.md](assurance.md) says what the proofs cover.
+This document defines what the solvers solve, what the numbers in an answer mean, and what each verified status proves. The same definitions, in exact arithmetic and readable by GNATprove, are in [optimization-spec.ads](../src/optimization-spec.ads), [optimization-spec-mixed.ads](../src/optimization-spec-mixed.ads) and [optimization-spec-flow.ads](../src/optimization-spec-flow.ads); the theorems at the end of each section are proved in [optimization-spec-lemmas.ads](../src/optimization-spec-lemmas.ads) and [optimization-spec-flow-lemmas.ads](../src/optimization-spec-flow-lemmas.ads). [assurance.md](assurance.md) says what the proofs cover.
 
 ## Linear programs (`Optimization.LP`)
 
@@ -114,7 +114,10 @@ A linear program in which the variables that `Is_Integer` marks take whole numbe
 - `Unbounded_Verified`: `X` is feasible, and `Ray` leaves the whole numbers as they are.
 - `Iteration_Limit`: `Max_Solves` nodes were used up, or `Max_Iterations` in one of them, before there was a feasible point.
 
-What an answer says about its point is proved. That the parts of the tree together are the whole problem, on which `Dual_Bound` and `Infeasible_Verified` rest, is tested; see [assurance.md](assurance.md).
+**What `Dual_Bound` and `Infeasible_Verified` prove** (`Holds_For_All`). Call a point a solution if it satisfies the constraints exactly and has whole numbers where it must.
+
+- **If every variable has two bounds**, no solution is better than `Dual_Bound`, also when the search was cut short, and an `Infeasible_Verified` problem has no solution. Problems with integer variables only are always of this kind, and so are those of the builders below.
+- **If a continuous variable lacks a bound**, the certificate of each node says what it says for a linear program, see [above](#an-optimal-answer). That the nodes together are the whole problem is then tested, not proved; see [assurance.md](assurance.md).
 
 The pool holds the *open* nodes. The search goes to the bottom first, so that for variables that are 0 or 1, one more than their number is enough. Variables with a larger range can need more; if the pool is full, the search leaves the node aside and says so in the status.
 

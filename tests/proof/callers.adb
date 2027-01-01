@@ -248,11 +248,18 @@ is
       Max_Solves     : Natural;
       Max_Iterations : Natural;
       Slack          : Tolerances;
+      Other          : Mixed.Point;
       Goal           : Real;
       Step           : out Real)
    is
    begin
       MIP.Solve (Model, Work, Result, Max_Solves, Max_Iterations, Slack);
+      pragma Assert
+        (if Has_All_Bounds (Model.Linear)
+           and then Mixed.Is_Solution (Model, Other)
+           and then Result.Status in Optimal_Verified | Feasible_Suboptimal
+         then Mixed.Value_Of (Model, Other)
+                >= Oriented (Model.Linear.Sense, Result.Dual_Bound));
       Step := 0.0;
       if Result.Status = Unbounded_Verified then
          Find_Step (Model.Linear, Result.X, Result.Ray, Slack, Goal, Step);

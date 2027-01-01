@@ -35,13 +35,8 @@ is
             - Primal * Dual_Give (Model, C, Y)
             - Dual * Loose_Size (Model, S, Y, X, Model.Num_Vars);
 
-   --  Every variable has a lower and an upper bound. Then Loose_Size is zero,
-   --  and the theorems below hold without it.
-   function Has_All_Bounds (Model : Dense_Problem) return Boolean is
-     (for all J in 1 .. Model.Num_Vars =>
-        Has_Lower (Model.Lower (J)) and then Has_Upper (Model.Upper (J)))
-   with Global => null;
-
+   --  If every variable has two bounds, Loose_Size is zero, and the theorems
+   --  below hold without it.
    procedure Lemma_Nothing_Loose (Model : Dense_Problem; S, Y, X : Real_Vector)
    with
      Global => null,
