@@ -9,126 +9,10 @@ on:
 
 permissions:
   contents: read
+  actions: read  # for the packages of run 53138186534, which built all but SPARK
 
 jobs:
-  gprbuild_windows-2022:
-    name: GPRbuild (windows-2022)
-    runs-on: windows-2022
-    env:
-      CONFIG_SHELL: /bin/bash
-    defaults:
-      run:
-        shell: msys2 {0}
-    steps:
-    - name: Checkout Project
-      uses: actions/checkout@v6
-      with:
-        repository: gomurin0428/GNAT-FSF-builds
-        ref: windows-runtime
-    - name: Install msys2
-      uses: msys2/setup-msys2@v2
-      with:
-        msystem: UCRT64
-        install: |-
-          base-devel
-          git
-          rsync
-          texinfo
-          m4
-          mingw-w64-ucrt-x86_64-gcc-ada
-          mingw-w64-ucrt-x86_64-github-cli
-          mingw-w64-ucrt-x86_64-toolchain
-          mingw-w64-ucrt-x86_64-python
-          mingw-w64-ucrt-x86_64-python-pip
-          mingw-w64-ucrt-x86_64-python-psutil
-    - name: Install Python dependencies
-      run: |-
-        python3 -m pip install --upgrade pip
-        pip install --break-system-packages stevedore e3-core==22.10.0
-    - name: Prepare msys2 build setup
-      run: |-
-        df -h
-        mkdir C:/aaa
-        mount C:/aaa /aaa
-        cp -r . /aaa/GNAT-FSF-builds
-    - name: Build GPRbuild
-      run: mount C:/aaa /aaa && cd /aaa/GNAT-FSF-builds && python3 ./anod build gprbuild -v --loglevel DEBUG --enable-cleanup
-    - name: Package GPRbuild
-      run: mount C:/aaa /aaa && cd /aaa/GNAT-FSF-builds && python3 ./anod build release_package --qualifier=package=gprbuild -v --loglevel DEBUG
-    - name: Upload artifact 'gprbuild-artifacts'
-      uses: actions/upload-artifact@v7
-      with:
-        name: gprbuild-artifacts_windows-2022
-        path: C:/aaa/GNAT-FSF-builds/out_artifacts/*
-        retention-days: 1
-    - name: Upload artifact 'gprbuild-release-packages'
-      uses: actions/upload-artifact@v7
-      with:
-        name: gprbuild-release-packages_windows-2022
-        path: C:/aaa/GNAT-FSF-builds/sbx/*/release_package*/install/*
-        retention-days: 5
-  alt-ergo_windows-2022:
-    name: Alt-Ergo (windows-2022)
-    runs-on: windows-2022
-    steps:
-    - name: Checkout Project
-      uses: actions/checkout@v6
-      with:
-        repository: OCamlPro/alt-ergo
-        ref: v2.6.5
-    - name: Setup OCaml 4.14.2
-      uses: ocaml/setup-ocaml@v3
-      with:
-        ocaml-compiler: 4.14.2
-        cache: true
-    - name: Install OCaml dependencies
-      run: opam exec -- make deps
-    - name: Build with opam
-      run: |-
-        git -c user.name=github-actions -c user.email=noreply@github.com tag -fa v2.6.5 -m v2.6.5
-        opam exec -- dune subst
-        opam exec -- make packages
-        opam exec -- dune install -p alt-ergo --prefix=staging
-        tar -cvaf alt-ergo.tar.gz staging
-    - name: Upload artifact 'alt-ergo'
-      uses: actions/upload-artifact@v7
-      with:
-        name: alt-ergo_windows-2022
-        path: alt-ergo.tar.gz
-        retention-days: 1
-  why3_windows-2022:
-    name: Why3 (windows-2022)
-    runs-on: windows-2022
-    steps:
-    - name: Checkout Project
-      uses: actions/checkout@v6
-      with:
-        repository: AdaCore/why3
-        ref: fsf-16
-    - name: Setup OCaml 4.14.2
-      uses: ocaml/setup-ocaml@v3
-      with:
-        ocaml-compiler: 4.14.2
-        cache: true
-    - name: Set up Python 3.12
-      uses: actions/setup-python@v6
-      with:
-        python-version: '3.12'
-    - name: Call build script
-      run: |-
-        opam exec -- bash ./fsf_build.sh staging
-        tar -cvaf why3.tar.gz staging
-    - name: Upload artifact 'why3'
-      uses: actions/upload-artifact@v7
-      with:
-        name: why3_windows-2022
-        path: why3.tar.gz
-        retention-days: 1
   spark_windows-2022:
-    needs:
-    - gprbuild_windows-2022
-    - alt-ergo_windows-2022
-    - why3_windows-2022
     name: SPARK (windows-2022)
     runs-on: windows-2022
     env:
@@ -168,10 +52,10 @@ jobs:
         mkdir C:/aaa
         mount C:/aaa /aaa
         python3 - <<'PY'
-        p = "specs/spark2014.anod"; s = open(p, newline="").read()
+        p = "specs/spark2014.anod"; s = open(p).read()
         a = 'url="https://github.com/adacore/spark2014/tarball/%s"\n                % self.spark_branch'
         assert s.count(a) == 1
-        open(p, "w", newline="").write(s.replace(a, 'url="https://github.com/adacore/spark2014/tarball/42554fc241fcd1fdf08d3a2feccb3f86912acbc0"'))
+        open(p, "w", newline="\n").write(s.replace(a, 'url="https://github.com/adacore/spark2014/tarball/42554fc241fcd1fdf08d3a2feccb3f86912acbc0"'))
         PY
         git diff
         cp -r . /aaa/GNAT-FSF-builds
@@ -180,16 +64,22 @@ jobs:
       with:
         name: gprbuild-artifacts_windows-2022
         path: C:/aaa/GNAT-FSF-builds/in_artifacts/
+        run-id: 53138186534
+        github-token: ${{ github.token }}
     - name: Download artifact 'alt-ergo'
       uses: actions/download-artifact@v8
       with:
         name: alt-ergo_windows-2022
         path: C:/aaa/GNAT-FSF-builds/in_artifacts/
+        run-id: 53138186534
+        github-token: ${{ github.token }}
     - name: Download artifact 'why3'
       uses: actions/download-artifact@v8
       with:
         name: why3_windows-2022
         path: C:/aaa/GNAT-FSF-builds/in_artifacts/
+        run-id: 53138186534
+        github-token: ${{ github.token }}
     - name: Build SPARK
       run: mount C:/aaa /aaa && cd /aaa/GNAT-FSF-builds && python3 ./anod build spark2014 -v --loglevel DEBUG --enable-cleanup
     - name: Package GNATprove
