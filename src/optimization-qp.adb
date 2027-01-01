@@ -1158,7 +1158,17 @@ is
       end if;
       P.Idle :=
         (if Step > 1.0E-12 then 0 else Natural'Min (P.Idle, Patience) + 1);
-      Take_Step (Work, Step);
+      if not Is_Flat then
+         Take_Step (Work, Step);
+      else
+         --  What H says of the curvature along this way is a rounding error,
+         --  which a long step would turn into a slope. If Q has no curvature
+         --  there either (Set_Reach), the slopes stay the same.
+         Advance (Work.Core, Step);
+         if Reach < Limit then
+            Set_Slopes (Model, Work, P.Noise);
+         end if;
+      end if;
       End_Step (Model, Work, R, K, Bound, P.Noise, Is_Stuck);
       if Is_Stuck then
          Ending := Failed;
