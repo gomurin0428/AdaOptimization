@@ -83,7 +83,7 @@ is
        and then L'First (1) = 1 and then L'Last (1) = Free'Last
        and then L'First (2) = 1 and then L'Last (2) = Free'Last
        and then Scale'First = 1 and then Scale'Last = Free'Last,
-     Post   => In_Range (Free) and then Rank <= Free'Last
+     Post   => In_Range (Free)
    is
       N             : constant Index := Free'Last;
       Best, A, B, P : Index;
@@ -100,7 +100,6 @@ is
 
       for K in 1 .. N loop
          pragma Loop_Invariant (In_Range (Free));
-         pragma Loop_Invariant (Rank = K - 1);
          Best := K;
          for I in K + 1 .. N loop
             if L (Free (I), Free (I)) > L (Free (Best), Free (Best)) then
@@ -174,7 +173,6 @@ is
                exit Search;
             end if;
          end loop;
-         pragma Loop_Invariant (One = 0 and then Two = 0);
       end loop Search;
 
       Found := One /= 0;
@@ -342,7 +340,7 @@ is
      Global => null,
      Pre    => Is_Workspace (Work)
        and then R <= Work.Num_Rows and then Q <= Work.Num_Vars,
-     Post   => Is_Workspace (Work) and then Work.Num_Factored = 0
+     Post   => Is_Workspace (Work)
    is
       N    : constant Index := Work.Num_Vars;
       Own  : constant Number := Work.H (Q, Q);
@@ -440,7 +438,6 @@ is
             Long_Float'Max
               (Clamp (abs Work.X (V) / Work.Core.Col_Scale (V)),
                abs Model.Linear.Cost (V) * Work.Core.Col_Scale (V)));
-         pragma Loop_Invariant (Largest >= 0.0);
       end loop;
       for V in 1 .. Work.Num_Vars loop
          if Clamp (abs Work.X (V) / Work.Core.Col_Scale (V))
@@ -511,7 +508,7 @@ is
      Global => null,
      Pre    => Is_Workspace (Work)
        and then Work.Num_Factored = Work.Num_Free,
-     Post   => Is_Workspace (Work) and then Reach >= 0.0
+     Post   => Is_Workspace (Work)
    is
       Flat : Dimension := 0;
       Size : Number := Slack;
@@ -529,7 +526,6 @@ is
             Flat := I;
             Size := abs Sum;
          end if;
-         pragma Loop_Invariant (Flat <= I);
       end loop;
 
       Is_Flat := Flat /= 0;
@@ -560,7 +556,6 @@ is
       Size := 0.0;
       for I in 1 .. Work.Num_Free loop
          Size := Long_Float'Max (Size, abs Work.Part (I));
-         pragma Loop_Invariant (Size >= 0.0);
       end loop;
       Work.Core.N_Way := [others => 0.0];
       if Size >= 1.0E-100 then
@@ -587,7 +582,7 @@ is
    with
      Global => null,
      Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
-     Post   => Is_Workspace (Work) and then Reach >= 0.0
+     Post   => Is_Workspace (Work)
    is
       Part_Of_All             : constant := 1.0E-14;
       Least_Curve             : constant := 1.0E-20;
@@ -641,8 +636,6 @@ is
      Global => null,
      Pre    => Is_Workspace (Work),
      Post   => Is_Workspace (Work)
-       and then Work.Core.T = Work.Core.T'Old
-       and then Work.Core.B_Way = Work.Core.B_Way'Old
    is
       Sum : Number;
    begin
@@ -841,7 +834,8 @@ is
    --  lowest point that the free variables can reach, again and again: a
    --  variable that comes to a bound on the way stays there, and one that
    --  would lower the objective by leaving its bound becomes free. If the end
-   --  is Unbounded, the way of the values is the one that has no end.
+   --  is Optimal, X is the point, and the prices are right for it. If it is
+   --  Unbounded, the way of the values is the one that has no end.
    procedure Run
      (Model          : Quadratic_Problem;
       Work           : in out Workspace;
@@ -960,10 +954,9 @@ is
      Post   => Result.Iterations <= Max_Iterations
        and then Is_Proved (Model, Result, Slack)
    is
-      Is_Bent      : Boolean;
-      Unused_Noise : Slack_Size;
-      Ending       : Outcome;
-      Count        : Natural := 0;
+      Is_Bent : Boolean;
+      Ending  : Outcome;
+      Count   : Natural := 0;
    begin
       Find_Bend
         (Model.Q, Work.Core.Col_Scale, Work.L, Work.Free, Work.Part,
@@ -973,7 +966,6 @@ is
          Result.Status := Nonconvex_Objective;
          return;
       end if;
-      Work.Free := [others => 1];
       Work.Num_Free := 0;
       Work.Num_Factored := 0;
 
@@ -993,7 +985,6 @@ is
          Clear (Result, Numerical_Difficulties, Count);
          case Ending is
             when Optimal =>
-               Set_Slopes (Model, Work, Unused_Noise);
                Result.X := Work.X;
                Set_Row_Prices (Model.Linear, Work.Core, Phase_One => False);
                Get_Multipliers

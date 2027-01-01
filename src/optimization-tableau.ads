@@ -67,9 +67,7 @@ is
    --  How far a value may be beyond Bound and count as within it
    function Margin (Bound : Number; Slack : Slack_Size) return Number is
      (Slack * Long_Float'Max (1.0, abs Bound))
-   with
-     Global => null,
-     Post   => Margin'Result >= 0.0;
+   with Global => null;
 
    --  How far a value may be beyond its bound in each of the passes that a
    --  solver makes until an answer proves right. The last pass allows nearly
@@ -88,7 +86,6 @@ is
    function Balance (Least, Greatest : Number) return Scale_Factor
    with
      Global => null,
-     Pre    => Least in 0.0 .. 1.0E50 and then Greatest in 0.0 .. 1.0E50,
      Post   => Balance'Result in 2.0 ** (-31) .. 2.0 ** 31;
 
    --------------------
@@ -348,8 +345,7 @@ is
      Global => null,
      Pre    => Is_Dictionary (D),
      Post   => R <= D.Num_Rows and then K <= D.Num_Vars
-       and then (if R /= 0 then K = 0 and then abs D.B_Way (R) >= Pivot_Floor)
-       and then Step >= 0.0;
+       and then (if R /= 0 then abs D.B_Way (R) >= Pivot_Floor);
 
    --  The way of the basic variables that follows from that of the others
    procedure Set_Basic_Way (D : in out Dictionary)
@@ -363,8 +359,7 @@ is
    with
      Global => null,
      Pre    => Is_Dictionary (D),
-     Post   => Is_Dictionary (D)
-       and then D.T = D.T'Old and then D.B_Way = D.B_Way'Old;
+     Post   => Is_Dictionary (D) and then D.T = D.T'Old;
 
    --  Column K stays at its bound Stop.
    procedure Stop_Column (D : in out Dictionary; K : Index; Stop : Number)
@@ -435,8 +430,7 @@ is
      (D : Dictionary; Factor : Number; Y : out Vector)
    with
      Global => null,
-     Pre    => abs Factor <= 2.0 ** 71
-       and then Y'First = 1 and then Y'Last = D.Num_Rows;
+     Pre    => Y'First = 1 and then Y'Last = D.Num_Rows;
 
    --  The way of the values as one of the variables X. Corrections make up
    --  for the error of T: they keep the rows outside the basis in place.

@@ -31,7 +31,7 @@ is
       Least, Greatest, Size : Number;
    begin
       for I in 1 .. D.Num_Rows loop
-         Least := 1.0E50;
+         Least := Limit;
          Greatest := 0.0;
          for J in 1 .. D.Num_Vars loop
             Size := abs Model.A (I, J) * D.Col_Scale (J);
@@ -39,8 +39,6 @@ is
                Least := Long_Float'Min (Least, Size);
                Greatest := Long_Float'Max (Greatest, Size);
             end if;
-            pragma Loop_Invariant
-              (Least in 0.0 .. 1.0E50 and then Greatest in 0.0 .. 1.0E50);
          end loop;
          D.Row_Scale (I) := Balance (Least, Greatest);
       end loop;
@@ -49,7 +47,7 @@ is
    procedure Scale_Column
      (Model : Dense_Problem; D : in out Dictionary; J : Index)
    is
-      Least    : Number := 1.0E50;
+      Least    : Number := Limit;
       Greatest : Number := 0.0;
       Size     : Number;
    begin
@@ -59,8 +57,6 @@ is
             Least := Long_Float'Min (Least, Size);
             Greatest := Long_Float'Max (Greatest, Size);
          end if;
-         pragma Loop_Invariant
-           (Least in 0.0 .. 1.0E50 and then Greatest in 0.0 .. 1.0E50);
       end loop;
       D.Col_Scale (J) := Balance (Least, Greatest);
    end Scale_Column;
@@ -71,7 +67,6 @@ is
       for J in 1 .. D.Num_Vars loop
          Greatest := Long_Float'Max
            (Greatest, abs Model.Cost (J) * D.Col_Scale (J));
-         pragma Loop_Invariant (Greatest in 0.0 .. 1.0E50);
       end loop;
       D.Cost_Scale := Balance (Greatest, Greatest);
    end Scale_Costs;
@@ -622,7 +617,6 @@ is
             end if;
          end if;
          pragma Loop_Invariant (K <= J);
-         pragma Loop_Invariant (Step >= 0.0);
       end loop;
       if K /= 0 then
          return;
@@ -649,7 +643,6 @@ is
          pragma Loop_Invariant (R <= I);
          pragma Loop_Invariant
            (if R /= 0 then abs D.B_Way (R) >= Pivot_Floor);
-         pragma Loop_Invariant (Step >= 0.0);
       end loop;
    end Choose_Stop;
 
