@@ -922,7 +922,7 @@ package body MIP_Tests is
          for Number in 1 .. 10_000 loop
             Try (Number);
          end loop;
-         Check (Nodes <= 138_300 and then Pivots <= 268_900,
+         Check (Nodes <= 138_400 and then Pivots <= 153_500,
                 "a slower search:" & Nodes'Image & " nodes," & Pivots'Image
                 & " pivots");
          Check (Unsolved <= 2,
