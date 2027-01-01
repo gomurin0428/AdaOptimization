@@ -1,0 +1,122 @@
+# A temporary experiment, see README.md: why the package of run 53141382476
+# finds its runtime, but gets nothing from gnatwhy3. That run put together
+# SPARK 42554fc241 (January 2026) and Why3 of fsf-16 (May 2026).
+name: GNATprove try
+
+on:
+  push:
+    branches: [claude/gnatprove-cache-check]
+    paths: [.github/workflows/gnatprove-try.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  look:
+    name: What gnatwhy3 says
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: The package that was built
+        uses: actions/download-artifact@v8
+        with:
+          name: gnatprove-release-packages_windows-2022
+          path: new
+          run-id: 53141382476
+          github-token: ${{ github.token }}
+      - name: The released package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir old; cd old; gh release download gnatprove-16.2.0-1 -R alire-project/GNAT-FSF-builds -p 'gnatprove-x86_64-windows64-16.2.0-1.tar.gz'
+      - name: The files of both
+        run: |
+          for d in old new; do
+            (cd $d; f=$(find . -name 'gnatprove-*.tar.gz'); echo "$f"; tar -xzf "$f"; cd gnatprove-*/; find . -type f | sort > ../../$d.txt)
+          done
+          wc -l old.txt new.txt; diff old.txt new.txt | grep -v 16.2.0/ad | head -80
+          ls -la new/gnatprove-*/libexec/spark/bin old/gnatprove-*/libexec/spark/bin
+      - name: Run gnatwhy3 itself
+        run: |
+          mkdir -p t/src; cd t
+          printf 'package Small with SPARK_Mode is\n   function Next (X : Integer) return Integer is (X + 1)\n   with Pre => X < 10;\nend Small;\n' > src/small.ads
+          printf 'project P is\n   for Source_Dirs use ("src");\n   for Object_Dir use "obj";\nend P;\n' > p.gpr
+          for d in new old; do
+            echo "== $d"
+            (root=$(cd ../$d/gnatprove-*/; pwd); export PATH="$root/bin:$root/libexec/spark/bin:$PATH"
+             gnatwhy3.exe --help | head -5; echo "gnatwhy3 --help: exit ${PIPESTATUS[0]}"
+             gnatprove -P p.gpr -f -d --output=oneline > ../$d-out.txt 2>&1; echo "gnatprove: exit $?"; cat ../$d-out.txt
+             line=$(grep -m 1 -- '--entity' ../$d-out.txt | tr -d '\r'); echo "LINE $line"
+             cd obj/gnatprove; ls; find . -name '*.gnat-json'
+             if [ -n "$line" ]; then
+               python - "$line" <<'PY'
+          import subprocess, sys
+          args = sys.argv[1].split()
+          print(args)
+          p = subprocess.run(args, capture_output=True)
+          print("exit", p.returncode, hex(p.returncode & 0xFFFFFFFF)); print(p.stdout.decode(errors="replace")[:3000]); print(p.stderr.decode(errors="replace")[:3000])
+          PY
+             fi)
+          done
+
+  why3:
+    name: Why3 of January 2026
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: AdaCore/why3
+          ref: 9390baf120ef260547dfa14f08e11c890b203d9c  # the submodule of SPARK 42554fc241
+          fetch-depth: 0
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: 4.14.2
+          cache: true
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: |-
+          git log --oneline -1
+          opam exec -- bash ./fsf_build.sh staging
+          tar -cvaf why3.tar.gz staging
+      - uses: actions/upload-artifact@v7
+        with:
+          name: why3_january
+          path: why3.tar.gz
+          retention-days: 5
+
+  try:
+    name: The package with the Why3 that belongs to it
+    needs: why3
+    runs-on: windows-2022
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: gnatprove-release-packages_windows-2022
+          path: new
+          run-id: 53141382476
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: why3_january
+          path: why3
+      - run: |
+          (cd new; tar -xzf "$(find . -name 'gnatprove-*.tar.gz')"); (cd why3; tar -xzf why3.tar.gz; find staging -type f | grep -v '/share/' | head -40)
+          root=$(cd new/gnatprove-*/; pwd); ls -d "$root"/libexec/spark/lib/gcc/*/*
+          cp -rf why3/staging/* "$root/libexec/spark/"
+          mkdir -p t/src; cd t
+          printf 'package Small with SPARK_Mode is\n   function Next (X : Integer) return Integer is (X + 1)\n   with Pre => X < 10;\nend Small;\n' > src/small.ads
+          printf 'project P is\n   for Source_Dirs use ("src");\n   for Object_Dir use "obj";\nend P;\n' > p.gpr
+          export PATH="$root/bin:$PATH"; gnatprove --version
+          code=0; gnatprove -P p.gpr --report=statistics --output=oneline || code=$?; echo "RESULT of the new package, small project: exit status $code"
+          cd ..; git clone -q --depth 1 https://github.com/gomurin0428/AdaOptimization.git ada; cd ada
+          code=0; gnatprove -P proof.gpr -u optimization-sparse.adb optimization-linalg.adb --level=1 -j4 --report=fail --output=oneline > ../ada.txt 2>&1 || code=$?; tail -15 ../ada.txt; echo "RESULT of the new package, larger project: exit status $code"

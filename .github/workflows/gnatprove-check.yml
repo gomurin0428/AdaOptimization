@@ -4,6 +4,7 @@ name: GNATprove check
 on:
   push:
     branches: [claude/gnatprove-cache-check]
+    paths: [.github/workflows/gnatprove-check.yml]
 
 permissions:
   contents: read
