@@ -46,6 +46,7 @@ example:
 	./build/bin/vision_head_assignment
 	./build/bin/cutting_stock_1d
 	./build/bin/actuator_mpc_step
+	./build/bin/orders_by_deadline
 	./build/bin/benchmark
 
 # With every contract checked at run time, and then with the switches of the

@@ -56,7 +56,8 @@ is
    --  supply to one that needs it. Status:
    --    Optimal_Verified: Flow is a flow, and Potential proves it the cheapest
    --    Infeasible_Verified: Cut shows that there is no flow
-   --    Iteration_Limit: more than Max_Augmentations would be needed
+   --    Iteration_Limit: more than Max_Augmentations are needed, and Continue
+   --      goes on from there
    --    Invalid_Model: not Is_Valid (Net), or the cost of the flow, added up
    --      arc by arc, gets beyond 4 * 10 ** 18 in size. A larger unit for the
    --      costs helps then.
@@ -75,17 +76,58 @@ is
        and then Answer.Num_Nodes = Net.Num_Nodes
        and then Answer.Num_Arcs = Net.Num_Arcs,
      Post   => Answer.Iterations <= Max_Augmentations
-       and then
-       (case Answer.Status is
-          when Optimal_Verified    =>
-            Is_Valid (Net) and then Spec.Flow.Proves_Least_Flow (Net, Answer),
-          when Infeasible_Verified =>
-            Is_Valid (Net)
-            and then Spec.Flow.Proves_No_Flow (Net, Answer.Cut),
-          when Iteration_Limit | Invalid_Model | Numerical_Difficulties =>
-            True,
-          when Feasible_Suboptimal | Unbounded_Verified
-             | Nonconvex_Objective => False);
+       and then Is_Proved (Net, Answer)
+       and then Is_Stopped (Work) = (Answer.Status = Iteration_Limit);
+
+   --  The last call with Work ended at its limit, and Continue goes on from
+   --  there.
+   function Is_Stopped (Work : Flow_Workspace) return Boolean
+   with Global => null;
+
+   --  Goes on where the last call with Work stopped, and finds the answer that
+   --  a single call would have found. So the caller can look at a clock
+   --  between two parts of the work, or at a flag that says to stop:
+   --
+   --    Solve (Net, Work, Answer, Max_Augmentations => 100);
+   --    while Is_Stopped (Work) and then Clock < Deadline loop
+   --       Continue (Net, Work, Answer, Max_Augmentations => 100);
+   --    end loop;
+   --
+   --  Answer.Iterations are those of this call alone. Net must be that of the
+   --  call that stopped; the answer is checked against it in any case. If no
+   --  call stopped, this is the same as Solve.
+   procedure Continue
+     (Net               : Network;
+      Work              : in out Flow_Workspace;
+      Answer            : out Flow_Solution;
+      Max_Augmentations : Natural := 1_000_000)
+   with
+     Global => null,
+     Pre    => Work.Num_Nodes = Net.Num_Nodes
+       and then Work.Num_Arcs = Net.Num_Arcs
+       and then Answer.Num_Nodes = Net.Num_Nodes
+       and then Answer.Num_Arcs = Net.Num_Arcs,
+     Post   => Answer.Iterations <= Max_Augmentations
+       and then Is_Proved (Net, Answer)
+       and then Is_Stopped (Work) = (Answer.Status = Iteration_Limit);
+
+   --  Answer is what its status says.
+   function Is_Proved (Net : Network; Answer : Flow_Solution) return Boolean
+   is
+     (case Answer.Status is
+         when Optimal_Verified    =>
+           Is_Valid (Net) and then Spec.Flow.Proves_Least_Flow (Net, Answer),
+         when Infeasible_Verified =>
+           Is_Valid (Net)
+           and then Spec.Flow.Proves_No_Flow (Net, Answer.Cut),
+         when Iteration_Limit | Invalid_Model | Numerical_Difficulties =>
+           True,
+         when Feasible_Suboptimal | Unbounded_Verified
+            | Nonconvex_Objective => False)
+   with
+     Ghost,
+     Global => null,
+     Pre    => Same_Shape (Net, Answer);
 
    --  Checks in exact arithmetic that Answer, from any solver, is what its
    --  status (Optimal_Verified or Infeasible_Verified) says.
@@ -255,19 +297,27 @@ private
       --  The arcs out of each node and those into it, as lists that start at
       --  First and go on from A at Next (A), which is less than A; 0 ends
       --  them.
-      First_Out, First_In : Match_Vector (1 .. Num_Nodes);
-      Next_Out, Next_In   : Match_Vector (1 .. Num_Arcs);
+      First_Out, First_In : Match_Vector (1 .. Num_Nodes) := [others => 0];
+      Next_Out, Next_In   : Match_Vector (1 .. Num_Arcs) := [others => 0];
 
       --  What a node still has to send away, or needs if negative
-      Excess    : Potential_Vector (1 .. Num_Nodes);
+      Excess     : Potential_Vector (1 .. Num_Nodes) := [others => 0];
 
       --  The search for the cheapest path: the cost of getting to a node
       --  above the prices, the arc that leads there (0 at the start), whether
       --  that takes back flow from the arc, and whether the cost is final
-      Distance  : Potential_Vector (1 .. Num_Nodes);
-      Arc       : Match_Vector (1 .. Num_Nodes);
-      Backward  : Node_Set (1 .. Num_Nodes);
-      Settled   : Node_Set (1 .. Num_Nodes);
+      Distance   : Potential_Vector (1 .. Num_Nodes) := [others => 0];
+      Arc        : Match_Vector (1 .. Num_Nodes) := [others => 0];
+      Backward   : Node_Set (1 .. Num_Nodes) := [others => False];
+      Settled    : Node_Set (1 .. Num_Nodes) := [others => False];
+
+      --  The flow and the prices so far if the limit ended the last call
+      Is_Stopped : Boolean := False;
+      Flow       : Flow_Vector (1 .. Num_Arcs) := [others => 0];
+      Potential  : Potential_Vector (1 .. Num_Nodes) := [others => 0];
    end record;
+
+   function Is_Stopped (Work : Flow_Workspace) return Boolean is
+     (Work.Is_Stopped);
 
 end Optimization.Flow;

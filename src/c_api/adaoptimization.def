@@ -6,18 +6,23 @@ EXPORTS
     adaopt_version
     adaopt_lp_workspace_size
     adaopt_lp_solve
+    adaopt_lp_continue
     adaopt_lp_certify
     adaopt_lp_verify
     adaopt_qp_workspace_size
     adaopt_qp_solve
+    adaopt_qp_continue
     adaopt_qp_certify
     adaopt_qp_verify
     adaopt_mip_workspace_size
     adaopt_mip_solve
+    adaopt_mip_continue
     adaopt_assignment_workspace_size
     adaopt_assignment_solve
     adaopt_flow_workspace_size
     adaopt_flow_solve
+    adaopt_flow_continue
     adaopt_flow_verify
     adaopt_transportation_workspace_size
     adaopt_transportation_solve
+    adaopt_transportation_continue

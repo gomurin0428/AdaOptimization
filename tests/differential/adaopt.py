@@ -42,6 +42,7 @@ class Problem(ctypes.Structure):
 class Solution(ctypes.Structure):
     _fields_ = [
         ("status", ctypes.c_int32), ("iterations", ctypes.c_int32),
+        ("can_continue", ctypes.c_int32), ("reserved", ctypes.c_int32),
         ("objective", ctypes.c_double), ("dual_bound", ctypes.c_double),
         ("x", _double_p), ("row_dual", _double_p),
         ("farkas", _double_p), ("ray", _double_p),
@@ -51,7 +52,7 @@ class Solution(ctypes.Structure):
 class MixedSolution(ctypes.Structure):
     _fields_ = [
         ("status", ctypes.c_int32), ("nodes", ctypes.c_int32),
-        ("iterations", ctypes.c_int32), ("reserved", ctypes.c_int32),
+        ("iterations", ctypes.c_int32), ("can_continue", ctypes.c_int32),
         ("objective", ctypes.c_double), ("dual_bound", ctypes.c_double),
         ("x", _double_p), ("ray", _double_p),
     ]
@@ -77,6 +78,7 @@ class Network(ctypes.Structure):
 class FlowSolution(ctypes.Structure):
     _fields_ = [
         ("status", ctypes.c_int32), ("iterations", ctypes.c_int32),
+        ("can_continue", ctypes.c_int32), ("reserved", ctypes.c_int32),
         ("total", ctypes.c_int64), ("flow", _int64_p),
         ("potential", _int64_p), ("cut", _int32_p),
     ]
@@ -87,6 +89,7 @@ class Transportation(ctypes.Structure):
         ("num_sources", ctypes.c_int32), ("num_destinations", ctypes.c_int32),
         ("cost", _int64_p), ("supply", _int64_p), ("demand", _int64_p),
         ("status", ctypes.c_int32), ("iterations", ctypes.c_int32),
+        ("can_continue", ctypes.c_int32), ("reserved", ctypes.c_int32),
         ("total", ctypes.c_int64), ("shipped", _int64_p),
         ("source_price", _int64_p), ("destination_price", _int64_p),
     ]
@@ -175,7 +178,7 @@ class Library:
                   (("x", num_vars), ("row_dual", num_rows),
                    ("farkas", num_rows), ("ray", num_vars))]
         solution = Solution(
-            STATUS.index(values.get("status", "optimal")), 0,
+            STATUS.index(values.get("status", "optimal")), 0, 0, 0,
             values.get("objective", 0.0), values.get("dual_bound", 0.0),
             *[ctypes.cast(a, _double_p) for a in arrays])
         return solution, arrays
@@ -295,7 +298,7 @@ class Library:
     #  Mixed-integer programs: p["integer"] marks the integer variables.
 
     def solve_mip(self, p, max_nodes=200, max_solves=100_000,
-                  max_iterations=10_000):
+                  max_iterations=10_000_000):
         problem, keep = self.problem(p)
         n, m = problem.num_vars, problem.num_rows
         memory, size = self.workspace(
@@ -332,7 +335,7 @@ class Library:
         nodes, arcs = network.num_nodes, network.num_arcs
         flow, potential = longs([0] * arcs), longs([0] * nodes)
         cut = integers([0] * nodes)
-        solution = FlowSolution(0, 0, 0, flow, potential, cut)
+        solution = FlowSolution(0, 0, 0, 0, 0, flow, potential, cut)
         memory, size = self.workspace(
             self.dll.adaopt_flow_workspace_size(nodes, arcs))
         self.check(self.dll.adaopt_flow_solve(
@@ -348,7 +351,7 @@ class Library:
     def verify_flow(self, net, answer):
         network, keep = self.network(net)
         solution = FlowSolution(
-            STATUS.index(answer["status"]), 0, answer["total"],
+            STATUS.index(answer["status"]), 0, 0, 0, answer["total"],
             longs(answer["flow"]), longs(answer["potential"]),
             integers(answer["cut"]))
         memory, size = self.workspace(self.dll.adaopt_flow_workspace_size(
@@ -368,7 +371,7 @@ class Library:
         destination_price = longs([0] * destinations)
         problem = Transportation(
             sources, destinations, flat, longs(supply), longs(demand),
-            0, 0, 0, shipped, source_price, destination_price)
+            0, 0, 0, 0, 0, shipped, source_price, destination_price)
         memory, size = self.workspace(
             self.dll.adaopt_transportation_workspace_size(
                 sources, destinations))

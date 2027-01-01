@@ -26,6 +26,13 @@ package body QP_Tests is
      (Primal => 1.0E-11, Rounding => 1.0E-13, Gap => 1.0E-11);
    Unsolved_Fine : Natural := 0;
 
+   --  How often a limit ended a part, how often there was a feasible point
+   --  then, and how often it was worse than the one before, since rounding
+   --  errors had made the method start again
+   Stops  : Natural := 0;
+   Points : Natural := 0;
+   Worse  : Natural := 0;
+
    procedure Expect
      (Name      : String;
       Model     : Quadratic_Problem;
@@ -438,13 +445,80 @@ package body QP_Tests is
          if Needed > 0 then
             Limit := Int (0, Needed - 1);
             QP.Solve (Model, Work, Result, Max_Iterations => Limit);
-            Check (Result.Status in Iteration_Limit | Optimal_Verified
-                   and then Result.Iterations <= Limit,
+            Check (QP.Is_Stopped (Work) and then Result.Iterations = Limit
+                   and then Is_Clear (Result),
                    Name & ": " & Result.Status'Image & " after"
                    & Result.Iterations'Image & " steps, not" & Limit'Image);
          end if;
       end;
    end Try_Limit;
+
+   --  Solved in parts of any size, a problem takes the same steps and has the
+   --  same answer, to the last bit.
+   procedure Try_Parts (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, Most (9, Number));
+         M      : constant Dimension := Int (0, Most (8, Number));
+         Name   : constant String := "QP" & Number'Image & " in parts";
+         Model  : Quadratic_Problem (N, M);
+         Answer : Solution (N, M);
+         Work   : QP.Workspace (N, M);
+         Whole  : QP.Solve_Result (N, M);
+         Memory : QP.Workspace (N, M);
+         Part   : QP.Solve_Result (N, M);
+         Size   : constant Positive := Int (1, 6);
+         Sum    : Natural := 0;
+         Best   : Long_Float := 1.0E200;
+      begin
+         if Chance (30) then
+            Set_Hard (Model, Answer);
+         elsif Chance (50) then
+            Set_Planted (Model, Answer, Rank => Int (0, N));
+         else
+            Set_Random (Model.Linear);
+            Model.Linear.Sense := Minimize;
+            Set_Convex (Model.Q, Int (0, N));
+         end if;
+         if Chance (50) then
+            Change_Units (Model);
+         end if;
+         if Chance (50) then
+            Turn_Around (Model);
+         end if;
+         QP.Solve (Model, Work, Whole);
+         Fill (Part);
+         QP.Solve (Model, Memory, Part, Max_Iterations => Int (0, Size));
+         while QP.Is_Stopped (Memory) loop
+            Stops := Stops + 1;
+            Sum := Sum + Part.Iterations;
+            Check (Is_Clear (Part),
+                   Name & ": something that means nothing is not zero");
+            if Part.Status = Feasible_Suboptimal then
+               Points := Points + 1;
+               if Part.Objective
+                    > Best + 1.0E-5 * Long_Float'Max (1.0, abs Best)
+               then
+                  Worse := Worse + 1;
+               end if;
+               Best := Part.Objective;
+            end if;
+            QP.Continue
+              (Model, Memory, Part, Max_Iterations => Int (0, Size));
+         end loop;
+         Part.Iterations := Part.Iterations + Sum;
+         Check (Part = Whole,
+                Name & ": " & Part.Status'Image & " after"
+                & Part.Iterations'Image & " steps, not "
+                & Whole.Status'Image & " after" & Whole.Iterations'Image);
+
+         --  Nothing to go on with: as if the problem came again
+         QP.Continue (Model, Memory, Part);
+         QP.Solve_Again (Model, Work, Whole);
+         Check (Part = Whole, Name & ": Continue after the end");
+      end;
+   end Try_Parts;
 
    procedure Try_Fine (Number : Positive) is
    begin
@@ -544,6 +618,7 @@ package body QP_Tests is
       Try_Small_Curve (Number);
       Try_Bent (Number);
       Try_Limit (Number);
+      Try_Parts (Number);
       Try_Fine (Number);
       Try_Again (Number);
       Try_Extreme (Number);
@@ -567,6 +642,10 @@ package body QP_Tests is
          --  Here a number would go below the range of the dictionary. In some
          --  of those before, one would go above it.
          Try_Extreme (33_302);
+         Check (Stops >= 100_000 and then Points >= 48_000
+                and then Worse <= 1,
+                "parts with a limit:" & Stops'Image & ", with a point:"
+                & Points'Image & ", with a worse one:" & Worse'Image);
          Check (Steps <= 1_051_000,
                 "a slower method:" & Steps'Image & " steps");
          Check (Unsolved <= 20 and then Unsolved_Fine <= 62

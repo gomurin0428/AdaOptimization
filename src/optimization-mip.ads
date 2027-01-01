@@ -39,23 +39,23 @@ is
    --    Optimal_Verified: X is feasible, its whole numbers are exact, and its
    --      value is within Tolerance.Gap of Dual_Bound
    --    Feasible_Suboptimal: the same, but with a larger gap, since nodes
-   --      were left undecided: after Max_Solves of them, because the pool was
+   --      were left undecided: at one of the limits, because the pool was
    --      full, or because of rounding errors
    --    Infeasible_Verified: every node was proved to be empty
    --    Unbounded_Verified: X is feasible, and Ray improves it without end
    --    Iteration_Limit: no feasible point yet, but nodes that were left
-   --      undecided: after Max_Solves of them, after Max_Iterations for one of
-   --      them, or because the pool was full
+   --      undecided at one of the limits or because the pool was full
    --    Numerical_Difficulties: no feasible point, but nodes that rounding
    --      errors left undecided
    --    Invalid_Model: not Is_Valid (Model)
-   --  Max_Iterations limits the pivots for each node.
+   --  The limits: a call solves the linear programs of at most Max_Solves
+   --  nodes, with at most Max_Iterations pivots for all of them together.
    procedure Solve
      (Model          : Mixed_Problem;
       Work           : in out Workspace;
       Result         : out Mixed_Solution;
       Max_Solves     : Natural := 100_000;
-      Max_Iterations : Natural := 10_000;
+      Max_Iterations : Natural := Natural'Last;
       Tolerance      : Tolerances := Default_Tolerances)
    with
      Global => null,
@@ -63,11 +63,71 @@ is
        and then Work.Num_Rows = Model.Num_Rows
        and then Result.Num_Vars = Model.Num_Vars,
      Post   => Result.Nodes <= Max_Solves
-       and then Is_Proved (Model, Result, Tolerance),
+       and then Result.Iterations <= Max_Iterations
+       and then Is_Proved (Model, Result, Tolerance)
+       and then
+         (if Is_Stopped (Work)
+          then Result.Status in Feasible_Suboptimal | Iteration_Limit),
      Contract_Cases =>
        (Spec.Has_All_Bounds (Model.Linear) =>
-          Spec.Mixed.Holds_For_All (Model, Result),
+          Spec.Mixed.Holds_For_All (Model, Result)
+          and then Is_Search_Of (Model, Work),
         others => True);
+
+   --  One of the limits ended the last call with Work before the search was
+   --  complete, and Continue goes on from there.
+   function Is_Stopped (Work : Workspace) return Boolean
+   with Global => null;
+
+   --  Goes on with the search where the last call with Work stopped, even if
+   --  that was in the middle of a node. So the caller can look at a clock
+   --  between two parts of it, or at a flag that says to stop:
+   --
+   --    Solve (Model, Work, Result, Max_Iterations => 1000);
+   --    while Is_Stopped (Work) and then Clock < Deadline loop
+   --       Continue (Model, Work, Result, Max_Iterations => 1000);
+   --    end loop;
+   --
+   --  After every part, Result has the best point so far and the bound that is
+   --  proved so far. Its Nodes and Iterations are those of this call alone.
+   --  Model and Tolerance must be those of the call that stopped. If they are
+   --  not, or if no call stopped, this is the same as Solve.
+   procedure Continue
+     (Model          : Mixed_Problem;
+      Work           : in out Workspace;
+      Result         : out Mixed_Solution;
+      Max_Solves     : Natural := 100_000;
+      Max_Iterations : Natural := Natural'Last;
+      Tolerance      : Tolerances := Default_Tolerances)
+   with
+     Global => null,
+     Pre    => Work.Num_Vars = Model.Num_Vars
+       and then Work.Num_Rows = Model.Num_Rows
+       and then Result.Num_Vars = Model.Num_Vars,
+     Post   => Result.Nodes <= Max_Solves
+       and then Result.Iterations <= Max_Iterations
+       and then Is_Proved (Model, Result, Tolerance)
+       and then
+         (if Is_Stopped (Work)
+          then Result.Status in Feasible_Suboptimal | Iteration_Limit),
+     Contract_Cases =>
+       (Spec.Has_All_Bounds (Model.Linear)
+          and then Is_Search_Of (Model, Work) =>
+          Spec.Mixed.Holds_For_All (Model, Result)
+          and then Is_Search_Of (Model, Work),
+        others => True);
+
+   --  What Work keeps of a search that stopped is right for Model: each
+   --  solution is in an open node, or a bound is known for it. This is what
+   --  Continue needs to speak for all points; Solve and Continue leave it
+   --  behind, and only the proof uses it.
+   function Is_Search_Of
+     (Model : Mixed_Problem; Work : Workspace) return Boolean
+   with
+     Ghost,
+     Global => null,
+     Pre    => Work.Num_Vars = Model.Num_Vars
+       and then Work.Num_Rows = Model.Num_Rows;
 
    --  X has whole numbers where it must, satisfies the constraints within
    --  Tolerance.Primal, and has this objective value. A row whose variables
@@ -352,6 +412,33 @@ private
       Floor     : Vector (1 .. Max_Nodes) := [others => 0.0];
    end record;
 
+   --  Where a search is. Inside of it, objective values have the signs of a
+   --  minimization.
+   type Search is record
+      --  Nodes 1 .. Open of the pool still have to be looked at.
+      Open : Dimension := 0;
+
+      --  Result.X is a feasible point, and Best its objective value.
+      Has_Point : Boolean := False;
+      Best      : Finite_Float := Finite_Float'Last;
+
+      --  No point of the nodes that were closed has a smaller value.
+      Least : Finite_Float := Finite_Float'Last;
+
+      --  Some nodes were closed without knowing what is in them: because the
+      --  pool was full, or because of rounding errors.
+      Was_Full     : Boolean := False;
+      Is_Undecided : Boolean := False;
+
+      --  The value of every point is a whole number.
+      Is_Whole : Boolean := False;
+
+      --  Result.Ray improves every point without end; the search is only for
+      --  a feasible one. Is_Unbounded: it was found.
+      Has_Ray      : Boolean := False;
+      Is_Unbounded : Boolean := False;
+   end record;
+
    type Workspace
      (Num_Vars : Index; Num_Rows : Dimension; Max_Nodes : Index) is
    record
@@ -360,12 +447,33 @@ private
       Simplex : LP.Workspace (Num_Vars, Num_Rows);
       Answer  : Solution (Num_Vars, Num_Rows);
 
+      --  Simplex has a basis of this problem. Is_Halfway: the linear program
+      --  of the last open node stopped at the limit, after Pivots of them, and
+      --  goes on from there.
+      Has_Basis  : Boolean := False;
+      Is_Halfway : Boolean := False;
+      Pivots     : Natural := 0;
+
       Pool    : Node_Pool (Num_Vars, Max_Nodes);
 
       --  A point to try, and the variables that can be larger without a row
       --  that minds
       Point    : Vector (1 .. Num_Vars) := [others => 0.0];
       Can_Rise : Flag_Vector (1 .. Num_Vars) := [others => False];
+
+      --  What Continue needs if a limit ended the last call: where the search
+      --  was, its best point and ray, and what it is about, as far as Node
+      --  does not say that
+      Is_Stopped   : Boolean := False;
+      State        : Search;
+      Best         : Mixed_Solution (Num_Vars);
+      Is_Integer   : Flag_Vector (1 .. Num_Vars) := [others => False];
+      Cost         : Coeff_Vector (1 .. Num_Vars) := [others => 0.0];
+      Lower, Upper : Bound_Vector (1 .. Num_Vars) := [others => 0.0];
+      Tolerance    : Tolerances := Default_Tolerances;
    end record;
+
+   function Is_Stopped (Work : Workspace) return Boolean is
+     (Work.Is_Stopped);
 
 end Optimization.MIP;

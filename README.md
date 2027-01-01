@@ -9,6 +9,7 @@ Optimization solvers in pure Ada 2022, for programs that have to trust the answe
 
 - **No wrong "optimal".** Every verified answer comes with a certificate, such as dual prices or a Farkas proof, that a separate checker has accepted. GNATprove proves that the checker is right in exact real arithmetic, rounding errors included. If a variable lacks a bound, what it proves is true of your problem, or of one whose coefficients differ from yours by at most [one part in 10¹¹](docs/formulations.md#an-optimal-answer).
 - **Proved free of run-time errors.** The solvers are SPARK, and GNATprove proves the code that runs: no overflow, no index out of range, no NaN, and an end after a number of steps that you set. There is no `pragma Assume` and no justified message.
+- **Made to be stopped.** A solver can go on where the last call ended, so that your program can look at [a clock or a flag](#time-limits) in between. At the deadline, you have a point that satisfies the constraints, or know that there is none yet.
 - **Made for devices.** No heap, no recursion, about 2 KiB of stack for any problem size. You declare all memory, and an unlucky problem ends with a status, not with an exception.
 - **No dependencies** but the GNAT runtime. A C API comes as a shared library.
 
@@ -75,6 +76,7 @@ There are complete programs in [examples](examples):
 - [vision_head_assignment.adb](examples/vision_head_assignment.adb): which of 64 nozzles picks which of 64 parts, for the least total travel. Exact, in less than half a millisecond.
 - [cutting_stock_1d.adb](examples/cutting_stock_1d.adb): cutting aluminium profiles with the least waste, saw kerf included.
 - [actuator_mpc_step.adb](examples/actuator_mpc_step.adb): model predictive control of a linear axis with limits on force and speed, one quadratic program for each sampling instant.
+- [orders_by_deadline.adb](examples/orders_by_deadline.adb): which orders to take, answered within 20 ms. Later, the same search goes on to the end.
 - [benchmark.adb](examples/benchmark.adb): how long the solvers take, see [below](#how-fast).
 
 `gprbuild -P optimization_examples.gpr` builds them into `build/bin`.
@@ -101,6 +103,31 @@ Preconditions, which compare the sizes, are checked in every build. `-XADAOPT_CO
 [gpr-set-externals]
 ADAOPT_CONTRACT_CHECKS = "all"
 ```
+
+## Time limits
+
+Every solver but the one for assignments ends its work after the number of steps that you give it, and goes on from there in the next call. Look at the clock in between, and you have a time limit:
+
+```ada
+LP.Solve (Model, Work, Result, Max_Iterations => 100);
+while LP.Is_Stopped (Work) and then Clock < Deadline loop
+   LP.Continue (Model, Work, Result, Max_Iterations => 100);
+end loop;
+```
+
+Instead of the clock, it can be a flag that another task sets. The library itself has no clock, no callback and no task. However the work is divided, the solver takes the same steps and finds the same answer, to the last bit.
+
+If the time is over before the solver is done, this is what you have:
+
+| Package | Status | What is in the answer |
+|---|---|---|
+| `Optimization.MIP` | `Feasible_Suboptimal` | The best point so far, and the proved bound: no other point is better than that |
+| `Optimization.LP`, `Optimization.QP` | `Feasible_Suboptimal` | A point that satisfies the constraints, and its value. How far it is from the best one is not known |
+| All of them | `Iteration_Limit` | There is no such point yet. A flow is only complete at the end |
+
+A linear program with 300 variables and 200 rows, which takes 20 ms in one call, took 13 ms at most for a part of 100 steps, and 2.5 ms for one of 10. Parts of this size hardly cost any time of their own. In `Optimization.MIP`, limit both the nodes (`Max_Solves`) and the steps (`Max_Iterations`) of a part.
+
+An assignment always runs to its end. Its time depends on the costs: for 256 × 256, it was 4 ms on average and 40 ms for the worst costs that we know of, and it grows with the third power of the size.
 
 ## Using it from C and other languages
 
@@ -134,6 +161,16 @@ int main(void)
 ```sh
 cc example.c -Isrc/c_api -Lbuild/c-lib -ladaoptimization -o example
 ```
+
+For a [time limit](#time-limits), go on as long as `can_continue` is 1:
+
+```c
+result = adaopt_lp_solve(&problem, 100, NULL, work, size, &solution);
+while (result == ADAOPT_OK && solution.can_continue && !is_late())
+    result = adaopt_lp_continue(&problem, 100, NULL, work, size, &solution);
+```
+
+Each call also reads the whole problem and the workspace, which takes as long as 2 to 10 steps. With parts of 100 steps, that hardly matters.
 
 The library is called `libadaoptimization.so` on Linux, `.dylib` on macOS and `.dll` on Windows. When the program starts, the system has to find it: put it beside the program on Windows, or its folder into `LD_LIBRARY_PATH` on Linux or `DYLD_LIBRARY_PATH` on macOS. Visual C++ also needs an import library, which this command makes:
 
@@ -181,7 +218,7 @@ Linear programs use sparse factors of the basis, so that a step takes much less 
 - The certificates of the floating-point solvers have tolerances. A point may violate a constraint by one part in 10⁷. If a variable has no bound, an answer is exact for your problem or for one that differs from it by at most one part in 10¹¹ in the coefficients. Badly scaled problems, with coefficients from 1.0E-6 to 1.0E+6 for example, can end with `Numerical_Difficulties`.
 - Give a variable the bounds that it really has, or none. A bound that only means "none" does no harm if the other bound is near and the solutions do not reach that far. Otherwise, from about 1.0E6, the rounding errors in the proof can become so large that an answer cannot be verified. 1.0E20 or more counts as no bound.
 - `Optimization.QP` relies on you for a positive semidefinite `Q`. It notices most others, but not all. If `Q` is almost flat in some direction and the variables lack bounds, the best point can lie very far out, with values of 1.0E7 and more. Such an answer often cannot be verified, and the status is `Numerical_Difficulties`.
-- The search tree of `Optimization.MIP` can become large, as in any such solver. Set `Max_Solves`, and use the best point and the bound that you get.
+- The search tree of `Optimization.MIP` can become large, as in any such solver. Set a [time limit](#time-limits), and use the best point and the bound that you get.
 - The API can change before version 1.0.
 
 ## Related projects

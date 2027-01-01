@@ -15,11 +15,39 @@ is
      (Work.Num_Vars = Model.Num_Vars and then Work.Num_Rows = Model.Num_Rows)
    with Global => null;
 
+   --  After a stop: the point that the method has got to, if it is feasible
+   procedure Show_Progress
+     (Model     : Dense_Problem;
+      Work      : Workspace;
+      Result    : in out Solve_Result;
+      Tolerance : Tolerances)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, Work) and then Same_Shape (Model, Result),
+     Post   => Result.Status in Feasible_Suboptimal | Iteration_Limit
+       and then Result.Iterations = Result.Iterations'Old
+       and then Is_Proved (Model, Result, Tolerance)
+   is
+      Count : constant Natural := Result.Iterations;
+   begin
+      Result.Status := Iteration_Limit;
+      if Has_Point (Work.Core) then
+         Show_Point (Model, Work.Core, Result.X);
+         Result.Objective := Certificates.Objective_Of (Model, Result.X);
+         Result.Dual_Bound := Unknown_Bound (Model.Sense);
+         Result.Status := Feasible_Suboptimal;
+         if not Is_Proved (Model, Result, Tolerance) then
+            Clear (Result, Iteration_Limit, Count);
+         end if;
+      end if;
+   end Show_Progress;
+
    --  Optimizes from the basis in Work and checks the answer. If that fails,
    --  or if rounding misled the method, the factors are computed again and the
    --  method goes on from there, in the end with another tolerance and without
-   --  the dual method.
-   procedure Continue
+   --  the dual method. If the last call stopped, the first pass is what was
+   --  left of its last one.
+   procedure Optimize
      (Model          : Dense_Problem;
       Work           : in out Workspace;
       Result         : in out Solve_Result;
@@ -30,18 +58,20 @@ is
      Pre    => Same_Size (Model, Work) and then Same_Shape (Model, Result),
      Post   => Result.Iterations <= Max_Iterations
        and then Is_Proved (Model, Result, Tolerance)
+       and then Is_Stopped (Work)
+                  = (Result.Status in Feasible_Suboptimal | Iteration_Limit)
    is
       Sign   : constant Number :=
         (if Model.Sense = Minimize then 1.0 else -1.0);
       Ending : Outcome;
       Count  : Natural := 0;
    begin
-      Set_Costs (Model, Work.Core);
-      for Tightness in Positive range 1 .. 4 loop
+      for Pass in Work.Pass .. Passes loop
          pragma Loop_Invariant (Count <= Max_Iterations);
+         Work.Pass := Pass;
          Run
-           (Model, Work.Core, Pass_Tolerance (Tightness, Tolerance),
-            Gap => Tolerance.Gap, Use_Dual => Tightness <= 2,
+           (Model, Work.Core, Pass_Tolerance (Pass, Tolerance),
+            Gap => Tolerance.Gap, Use_Dual => Pass <= 2,
             Max_Iterations => Max_Iterations, Count => Count,
             Ending => Ending);
          Clear (Result, Numerical_Difficulties, Count);
@@ -72,16 +102,48 @@ is
                end if;
 
             when Stopped =>
-               Result.Status := Iteration_Limit;
+               Show_Progress (Model, Work, Result, Tolerance);
                return;
 
             when Failed =>
                null;
          end case;
+         pragma Assert (not Is_Stopped (Work));
          Refactor (Model, Work.Core);
+         pragma Assert (not Is_Stopped (Work));
       end loop;
       Clear (Result, Numerical_Difficulties, Count);
-   end Continue;
+   end Optimize;
+
+   --  From the basis in Work, or from that of the rows
+   procedure Begin_Anew
+     (Model          : Dense_Problem;
+      Work           : in out Workspace;
+      Result         : out Solve_Result;
+      Max_Iterations : Natural;
+      Tolerance      : Tolerances;
+      Keep_Basis     : Boolean)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, Work)
+       and then Result.Num_Vars = Model.Num_Vars
+       and then Result.Num_Rows = Model.Num_Rows,
+     Post   => Result.Iterations <= Max_Iterations
+       and then Is_Proved (Model, Result, Tolerance)
+       and then Is_Stopped (Work)
+                  = (Result.Status in Feasible_Suboptimal | Iteration_Limit)
+   is
+   begin
+      Clear (Result, Invalid_Model, 0);
+      Work.Pass := 1;
+      Forget (Work.Core);
+      if Is_Valid (Model) then
+         if not Keep_Basis or else not Work.Core.Is_Loaded then
+            Start (Model, Work.Core);
+         end if;
+         Optimize (Model, Work, Result, Max_Iterations, Tolerance);
+      end if;
+   end Begin_Anew;
 
    procedure Solve
      (Model          : Dense_Problem;
@@ -91,11 +153,8 @@ is
       Tolerance      : Types.Tolerances := Types.Default_Tolerances)
    is
    begin
-      Clear (Result, Invalid_Model, 0);
-      if Is_Valid (Model) then
-         Start (Model, Work.Core);
-         Continue (Model, Work, Result, Max_Iterations, Tolerance);
-      end if;
+      Begin_Anew
+        (Model, Work, Result, Max_Iterations, Tolerance, Keep_Basis => False);
    end Solve;
 
    procedure Solve_Again
@@ -106,13 +165,24 @@ is
       Tolerance      : Types.Tolerances := Types.Default_Tolerances)
    is
    begin
-      Clear (Result, Invalid_Model, 0);
-      if Is_Valid (Model) then
-         if not Work.Core.Is_Loaded then
-            Start (Model, Work.Core);
-         end if;
-         Continue (Model, Work, Result, Max_Iterations, Tolerance);
-      end if;
+      Begin_Anew
+        (Model, Work, Result, Max_Iterations, Tolerance, Keep_Basis => True);
    end Solve_Again;
+
+   procedure Continue
+     (Model          : Dense_Problem;
+      Work           : in out Workspace;
+      Result         : out Solve_Result;
+      Max_Iterations : Natural := 10_000;
+      Tolerance      : Types.Tolerances := Types.Default_Tolerances)
+   is
+   begin
+      if Is_Stopped (Work) and then Is_Valid (Model) then
+         Clear (Result, Invalid_Model, 0);
+         Optimize (Model, Work, Result, Max_Iterations, Tolerance);
+      else
+         Solve_Again (Model, Work, Result, Max_Iterations, Tolerance);
+      end if;
+   end Continue;
 
 end Optimization.LP;

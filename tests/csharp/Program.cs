@@ -1,5 +1,6 @@
 // The C API from .NET: a linear program, a quadratic program and an
-// assignment, also from several threads at the same time.
+// assignment, also from several threads at the same time, and a linear program
+// that is cancelled and taken up again.
 
 using AdaOptimization;
 
@@ -55,6 +56,64 @@ unsafe void TestLinearProgram(double scale)
               "a wrong LP solution");
         Check(Native.LpSolve(&problem, 200, null, null, size, &solution)
               == Result.NullPointer, "a null pointer");
+    }
+}
+
+// Goes on, one step at a time, until the solver is done or somebody cancels
+// the token: here, this function itself does so after some calls. Returns the
+// steps that it took.
+unsafe int GoOn(Problem* problem, byte* memory, nuint size, Solution* solution,
+                CancellationTokenSource source, int calls)
+{
+    int steps = 0;
+    while (solution->CanContinue == 1 && !source.Token.IsCancellationRequested)
+    {
+        Check(Native.LpContinue(problem, 1, null, memory, size, solution)
+              == Result.Ok, "a call that goes on");
+        steps += solution->Iterations;
+        if (--calls == 0)
+            source.Cancel();
+    }
+    return steps;
+}
+
+// The same problem, cancelled and taken up again. With
+// new CancellationTokenSource(TimeSpan.FromMilliseconds(5)), there would be a
+// time limit.
+unsafe void TestCancellation()
+{
+    double[] cost = [-3, -2, -4], a = [1, 1, 2, 2, 0, 3], rowMax = [8, 12];
+    double[] x = new double[3];
+    byte[] workspace = new byte[Native.LpWorkspaceSize(3, 2)];
+
+    fixed (double* costs = cost, matrix = a, limits = rowMax, point = x)
+    fixed (byte* memory = workspace)
+    {
+        Problem problem = new()
+        {
+            NumVars = 3, NumRows = 2, Cost = costs, A = matrix,
+            RowMax = limits,
+        };
+        Solution solution = new() { X = point };
+        nuint size = (nuint)workspace.Length;
+        using CancellationTokenSource first = new(), second = new();
+
+        Check(Native.LpSolve(&problem, 200, null, memory, size, &solution)
+              == Result.Ok && solution.CanContinue == 0, "a call without end");
+        int steps = solution.Iterations;
+        Check(steps >= 2, "a problem of several steps");
+
+        Check(Native.LpSolve(&problem, 0, null, memory, size, &solution)
+              == Result.Ok, "a call without a step");
+        Check(GoOn(&problem, memory, size, &solution, first, 1) == 1
+              && solution.CanContinue == 1, "a cancelled solve");
+        Check(solution.Status == Status.FeasibleSuboptimal
+              && solution.Objective > -22 && x[0] + x[1] + 2 * x[2] < 8.001
+              && 2 * x[0] + 3 * x[2] < 12.001, "the point at that time");
+        Check(GoOn(&problem, memory, size, &solution, second, 1000)
+              == steps - 1, "the steps after that");
+        Check(solution.Status == Status.OptimalVerified
+              && IsNear(solution.Objective, -22), "the answer in the end");
     }
 }
 
@@ -125,6 +184,7 @@ void TestNullReference()
 Check(Native.Version() == 1, "the version");
 TestNullReference();
 TestLinearProgram(1);
+TestCancellation();
 TestQuadraticProgram();
 TestAssignment();
 

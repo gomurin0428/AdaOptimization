@@ -76,9 +76,18 @@ where the sum is over the variables that lack a bound.
 
 **What `Unbounded_Verified` proves** (`Theorem_Unbounded`). For every step `t ≥ 0`, the point `X + t · Ray` keeps the bounds of the variables as well as `X` does, and its objective value is better by `t` times a positive rate. No row moves towards one of its bounds, but for rounding errors: for each unit of `t`, at most `Rounding` times the sizes of the terms `A_ij · Ray_j`, added up. As above, this is exact for a problem that differs from yours by at most one part in 10¹¹ in the coefficients: there, no row moves towards a bound at all.
 
-### The other statuses
+### A call that ends early
 
-`Iteration_Limit` and `Numerical_Difficulties` claim nothing. The second one means that the solver came to an end, but its answer did not pass the check; scaling the problem so that typical values are between 0.001 and 1000 usually helps.
+If `Max_Iterations` ends a call before the method is done, the status is one of these two, and `Is_Stopped` is `True`:
+
+- `Feasible_Suboptimal`: `X` satisfies the constraints within the primal tolerance, and `Objective` is its value within the gap. No bound is known for the points that the method has not seen: `Dual_Bound` is the worst value that there is, −1.0E150 for a minimization and 1.0E150 for a maximization.
+- `Iteration_Limit`: there is no such point yet.
+
+`Continue` goes on with the step that would have come next. However a solve is divided into calls, it takes the same steps and ends with the same answer. Each `Iterations` is the number of steps of that call alone. The problem and the tolerances must be those of the call before. If they are not, the answer is still checked against the problem as it is now, as after a [warm start](#warm-starts).
+
+### Numerical difficulties
+
+`Numerical_Difficulties` claims nothing. It means that the solver came to an end, but its answer did not pass the check; scaling the problem so that typical values are between 0.001 and 1000 usually helps.
 
 ## Convex quadratic programs (`Optimization.QP`)
 
@@ -110,16 +119,18 @@ A linear program in which the variables that `Is_Integer` marks take whole numbe
 - **A row in which all variables are whole numbers** holds more closely, because a tolerance that is small for a bound of 2.0E7 would still be two whole units. It may miss a bound `b` by at most `Primal + Rounding · (Σ_j abs (A_ij · X_j) + abs b)`. So it holds exactly if its coefficients and bounds are whole numbers, too, and these sizes add up to less than `0.9 / Rounding`, which is 9·10¹⁰ by default (`Theorem_Whole_Row`).
 - `Dual_Bound` is the least of the bounds that certificates proved for the parts of the search tree.
 - `Optimal_Verified`: the objective value is within the gap of `Dual_Bound`.
-- `Feasible_Suboptimal`: the gap is larger, because a part of the tree was left undecided: `Max_Solves` nodes were used up, the node pool was full, or rounding errors got in the way. The point is feasible and `Dual_Bound` still says how much better another one could be.
+- `Feasible_Suboptimal`: the gap is larger, because a part of the tree was left undecided: one of the limits ended the call, the node pool was full, or rounding errors got in the way. The point is feasible and `Dual_Bound` still says how much better another one could be.
 - `Infeasible_Verified`: every part of the search tree was proved to be empty, by a Farkas certificate or by a row that the bounds of its variables keep out of its own bounds.
 - `Unbounded_Verified`: `X` is feasible, and `Ray` leaves the whole numbers as they are.
-- `Iteration_Limit`: there is no feasible point yet, but a part of the tree was left undecided at one of the limits: `Max_Solves` nodes, `Max_Iterations` pivots for one of them, or the size of the pool. With a higher limit, there may be an answer.
+- `Iteration_Limit`: there is no feasible point yet, but a part of the tree was left undecided at one of the limits or because the pool was full. With a higher limit or a larger pool, there may be an answer.
 - `Numerical_Difficulties`: there is no feasible point either, and rounding errors left a part of the tree undecided.
 
 **What `Dual_Bound` and `Infeasible_Verified` prove** (`Holds_For_All`). Call a point a solution if it satisfies the constraints exactly and has whole numbers where it must.
 
 - **If every variable has two bounds**, no solution is better than `Dual_Bound`, also when the search was cut short, and an `Infeasible_Verified` problem has no solution. Problems with integer variables only are always of this kind, and so are those of the builders below.
 - **If a continuous variable lacks a bound**, the certificate of each node says what it says for a linear program, see [above](#an-optimal-answer). That the nodes together are the whole problem is then tested, not proved; see [assurance.md](assurance.md).
+
+There are two limits for a call: `Max_Solves` nodes, and `Max_Iterations` pivots for all of them together. If one of them ends the call, `Is_Stopped` is `True`, and `Continue` goes on from there, even in the middle of a node. The workspace keeps the best point and the open nodes, so that `X`, `Dual_Bound` and the status are those of the whole search so far, and not of the last call alone. However the search is divided, it visits the same nodes and ends with the same answer. If the problem or the tolerances are not those of the call that stopped, `Continue` begins a new search.
 
 The pool holds the *open* nodes. The search goes to the bottom first, so that for variables that are 0 or 1, one more than their number is enough. Variables with a larger range can need more: one more than the sum of `Upper − Lower` over them is always enough. If the pool is full, the search leaves the node undecided, and the status is that of a limit.
 
@@ -162,6 +173,8 @@ reduced cost ≤ 0    for an arc that is not empty
 
 **What `Infeasible_Verified` proves** (`Theorem_No_Flow`). There is no flow: the nodes in `Cut` together supply more than the arcs out of them can carry, or need more than the arcs into them can.
 
+`Iteration_Limit` says that `Max_Augmentations` paths were not enough, and `Continue` goes on from there, if the network is still the same. Until the end, the flow that the workspace keeps does not take every unit of supply to its place, so the answer has none.
+
 If the cost of the flow gets beyond 4 · 10¹⁸ in size, while `Cost (a) · Flow (a)` is added up arc by arc in their order, the status is `Invalid_Model`. A larger unit for the costs helps then.
 
 ### Transportation
@@ -180,3 +193,4 @@ The solvers work on dense matrices. `Sparse_Matrix` holds compressed sparse colu
 - Infinities are allowed as bounds.
 - The workspace is a block of bytes, whose size a function returns.
 - Results of the calls (`adaopt_result`) are separate from what the solver found (`adaopt_status`).
+- `can_continue` in a solution is what `Is_Stopped` says. If the workspace has changed since, `adaopt_..._continue` notices it and begins anew.

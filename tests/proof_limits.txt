@@ -12,6 +12,7 @@ callers Count_Pieces 20000
 callers Cut_Stock 50000
 callers Find_Patterns 10000
 callers Find_Step 50000
+callers Follow 10000
 callers Has_None_Better 10000
 callers Is_Best 10000
 callers Is_Better 10000
@@ -183,7 +184,7 @@ optimization-mip Clear 10000
 optimization-mip Conclude 20000
 optimization-mip Examine 50000
 optimization-mip Fill 10000
-optimization-mip Go_On 10000
+optimization-mip Go_On 50000
 optimization-mip Has_Whole_Cost 10000
 optimization-mip Have_Columns 10000
 optimization-mip Is_Choice 10000
@@ -206,18 +207,19 @@ optimization-mip Lemma_Closed 100000
 optimization-mip Lemma_First_Choices 10000
 optimization-mip Lemma_First_Node 10000
 optimization-mip Lemma_New_Point 20000
+optimization-mip Lemma_No_Node 10000
 optimization-mip Lemma_Other_Bounds 10000
 optimization-mip Lemma_Same_Length 10000
 optimization-mip Lemma_Still_Cut 10000
 optimization-mip Lemma_Still_Regular 10000
 optimization-mip Lemma_Taken 50000
 optimization-mip Load 20000
-optimization-mip Look_At_Node 100000
+optimization-mip Look_At_Node 200000
 optimization-mip MIP 10000
 optimization-mip Make_Patterns 10000
 optimization-mip Most_Uses 10000
 optimization-mip Offer_Point 20000
-optimization-mip Open_First_Node 200000
+optimization-mip Open_First_Node 20000
 optimization-mip Put_Node 10000
 optimization-mip Round_Point 10000
 optimization-mip Same_Rows 10000
@@ -227,7 +229,7 @@ optimization-mip Set_Knapsack 20000
 optimization-mip Set_Lot_Assignment 20000
 optimization-mip Set_Plain 10000
 optimization-mip Size 10000
-optimization-mip Solve 10000
+optimization-mip Solve 20000
 optimization-mip Take_Node 10000
 optimization-mip Try_Points 10000
 optimization-mip Used_Length 10000
@@ -309,7 +311,6 @@ optimization-simplex Set_Column_Prices 50000
 optimization-simplex Set_Costs 50000
 optimization-simplex Set_Misses 10000
 optimization-simplex Set_Phase 10000
-optimization-simplex Set_Point 10000
 optimization-simplex Set_Prices 10000
 optimization-simplex Set_Ray 20000
 optimization-simplex Set_Ray_Misses 10000

@@ -194,7 +194,9 @@ is
       S.Is_Loaded := True;
    end Start;
 
-   procedure Set_Costs (Model : Dense_Problem; S : in out State) is
+   procedure Set_Costs (Model : Dense_Problem; S : in out State)
+   with Global => null, Pre => Same_Size (Model, S)
+   is
       Cost : Number;
    begin
       for J in 1 .. S.Num_Vars loop
@@ -904,6 +906,7 @@ is
    procedure Run_Dual
      (Model          : Dense_Problem;
       S              : in out State;
+      P              : in out Progress;
       Tolerance      : Small_Number;
       Max_Iterations : Natural;
       Count          : in out Natural;
@@ -911,7 +914,7 @@ is
    with
      Global => null,
      Pre    => Same_Size (Model, S) and then Count <= Max_Iterations,
-     Post   => Count <= Max_Iterations
+     Post   => Count <= Max_Iterations and then P.Stage = P.Stage'Old
    is
       Idle_Limit  : constant Natural := Num_All (S);
       R           : Dimension;
@@ -920,17 +923,14 @@ is
       Pivot, Rate : Number;
       Fall, Step  : Number;
       Stop, Value : Number;
-      Idle        : Natural := 0;
-
-      --  The factors are new, and there was no pivot since.
-      Is_Sure     : Boolean := False;
    begin
       loop
          pragma Loop_Invariant (Count <= Max_Iterations);
-         pragma Loop_Variant (Increases => Count, Increases => Is_Sure);
+         pragma Loop_Invariant (P.Stage = P.Stage'Loop_Entry);
+         pragma Loop_Variant (Increases => Count, Increases => P.Is_Sure);
 
          Choose_Row (S, Tolerance, R, Is_Low);
-         if Idle > Idle_Limit then
+         if P.Idle > Idle_Limit then
             Ending := Failed;
             return;
          elsif R = 0 then
@@ -956,19 +956,20 @@ is
          Rate := Rate_Of (S, Q);
          Pivot := S.Column (R);
          if not Agree (Pivot, Rate) then
-            if Is_Sure then
+            if P.Is_Sure then
                Ending := Failed;
                return;
             end if;
             Renew (Model, S);
-            Is_Sure := True;
+            P.Is_Sure := True;
          else
-            Is_Sure := False;
+            P.Is_Sure := False;
+            P.Is_Fresh := False;
             Count := Count + 1;
             Fall := (if Price_Left (S, Q) > 0.0
                      then Ratio (Price_Of (S, Q), Rate) else 0.0);
-            Idle := (if abs Fall > 1.0E-12 then 0
-                     else Natural'Min (Idle, Idle_Limit) + 1);
+            P.Idle := (if abs Fall > 1.0E-12 then 0
+                       else Natural'Min (P.Idle, Idle_Limit) + 1);
             if Turned > 0 then
                Turn_Listed (Model, S, Turned);
             end if;
@@ -1221,170 +1222,222 @@ is
       end loop;
    end Choose_Stop;
 
-   --  From any basis, in two phases. Starts_Fresh: the values come from the
-   --  factors, and not from the values before a pivot.
+   --  What the primal method does next: it ends, since nothing improves the
+   --  objective or because it gets no further, looks at the prices again, or
+   --  moves the variable P.Q.
+   type Action is (Stop, Give_Up, Look_Again, Move);
+
+   --  Chooses the variable that moves next by its price, in the phase that the
+   --  values belong to.
+   procedure Look_Around
+     (Model     : Dense_Problem;
+      S         : in out State;
+      P         : in out Progress;
+      Tolerance : Small_Number;
+      Gap       : Tolerance_Value;
+      Next      : out Action)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, S),
+     Post   => P.Q <= Num_All (S) and then P.Stage = P.Stage'Old
+       and then (Next = Move) = (P.Q > 0 and then Next /= Give_Up)
+       and then P.Is_Fresh = P.Is_Fresh'Old
+       and then P.Chances <= P.Chances'Old
+       and then (if Next = Look_Again then P.Chances < P.Chances'Old)
+   is
+      Bland      : constant Boolean := P.Idle > Patience;
+      Phase_One  : Boolean;
+      Is_Changed : Boolean := False;
+   begin
+      P.Q := 0;
+      Set_Phase (S, Tolerance, Phase_One);
+      if P.Has_Shifts and then Phase_One /= P.Was_One then
+         --  They were made for the costs of the other phase.
+         S.Shift := [others => 0.0];
+         P.Has_Shifts := False;
+         P.Is_Priced := False;
+         Set_Phase (S, Tolerance, Phase_One);
+      end if;
+      if Phase_One and then not P.Was_One then
+         if P.Returns = 0 then
+            Next := Give_Up;
+            return;
+         end if;
+         P.Returns := P.Returns - 1;
+      end if;
+      if P.Is_Priced and then Phase_One = P.Was_One then
+         Add_Costs (Model, S);
+      else
+         Set_Prices (Model, S, Phase_One);
+         P.Is_Exact := True;
+      end if;
+      P.Is_Priced := True;
+      P.Was_One := Phase_One;
+      Choose_Column (S, Bland, Floor, P.Q, P.Rises);
+      if P.Q = 0 and then not P.Is_Exact then
+         Set_Prices (Model, S, Phase_One);
+         P.Is_Exact := True;
+         Choose_Column (S, Bland, Floor, P.Q, P.Rises);
+      end if;
+      if P.Q = 0 and then P.Is_Fresh then
+         Set_True_Prices (Model, S, Phase_One);
+         if P.Chances > 0 then
+            P.Chances := P.Chances - 1;
+            Choose_Column (S, Bland, 0.0, P.Q, P.Rises);
+            if P.Q = 0 then
+               Set_Shifts (S, Phase_One, Gap, Is_Changed);
+            end if;
+         end if;
+      end if;
+
+      if Is_Changed then
+         --  Once more, with these costs
+         P.Has_Shifts := True;
+         P.Is_Priced := False;
+         Next := Look_Again;
+      else
+         Next := (if P.Q = 0 then Stop else Move);
+      end if;
+   end Look_Around;
+
+   --  Moves the variable P.Q until something stops it: another variable takes
+   --  its place outside the basis, or it gets to its other bound. Is_Endless
+   --  if nothing does; then Row, Line and B_Way are the direction for Get_Ray.
+   procedure Make_Move
+     (Model      : Dense_Problem;
+      S          : in out State;
+      P          : in out Progress;
+      Tolerance  : Small_Number;
+      Is_Endless : out Boolean)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, S) and then P.Q in 1 .. Num_All (S),
+     Post   => P.Q = 0 and then P.Stage = P.Stage'Old
+   is
+      Bland      : constant Boolean := P.Idle > Patience;
+      Q          : constant Variable := P.Q;
+      R          : Dimension;
+      Turns      : Boolean;
+      Stop, Step : Number;
+      Value      : Number;
+      Is_Sure    : Boolean;
+   begin
+      P.Q := 0;
+      P.Is_Fresh := False;
+      Set_Column (Model, S, Q);
+      for I in 1 .. S.Num_Rows loop
+         S.B_Way (I) := (if P.Rises then -S.Column (I) else S.Column (I));
+      end loop;
+      Choose_Stop
+        (S, Bland, Tolerance, Width_Of (S, Q), R, Turns, Stop, Step);
+      Is_Endless := R = 0 and then not Turns;
+      if Is_Endless then
+         S.Line := [others => 0.0];
+         S.Row := [others => 0.0];
+         if Q > S.Num_Vars then
+            S.Row (Q - S.Num_Vars) := (if P.Rises then 1.0 else -1.0);
+         else
+            S.Line (Q) := (if P.Rises then 1.0 else -1.0);
+         end if;
+         return;
+      end if;
+      P.Idle :=
+        (if Step > 1.0E-12 then 0 else Natural'Min (P.Idle, Patience) + 1);
+      Value := Held_Value (S, Q);
+      for I in 1 .. S.Num_Rows loop
+         if S.B_Way (I) /= 0.0 then
+            S.B_Value (I) := Plus_Product (S.B_Value (I), S.B_Way (I), Step);
+         end if;
+      end loop;
+      P.Is_Exact := False;
+      if R = 0 then
+         Put (S, Q, (if P.Rises then At_Upper else At_Lower));
+         return;
+      end if;
+      Set_Row (Model, S, R);
+      Is_Sure := Agree (S.Column (R), Rate_Of (S, Q));
+      Change_Prices (S, Q, Ratio (Price_Of (S, Q), S.Column (R)));
+      Change_Devex (S, R, Q);
+      Swap
+        (S, R, Q, Clamp (Value + (if P.Rises then Step else -Step)),
+         (if Stop = S.B_Low (R) then At_Lower else At_Upper));
+      S.B_Cost (R) := Cost_Of (S, Q, P.Was_One);
+      if Is_Full (S.F) or else not Is_Sure then
+         Refactor (Model, S);
+         Set_Bounds (Model, S);
+         Set_Values (Model, S);
+         P.Is_Fresh := True;
+         P.Is_Priced := False;
+      end if;
+   end Make_Move;
+
+   --  From any basis, in two phases
    procedure Run_Primal
      (Model          : Dense_Problem;
       S              : in out State;
+      P              : in out Progress;
       Tolerance      : Small_Number;
       Gap            : Tolerance_Value;
       Max_Iterations : Natural;
       Count          : in out Natural;
-      Starts_Fresh   : Boolean;
       Ending         : out Outcome)
    with
      Global => null,
-     Pre    => Same_Size (Model, S) and then Count <= Max_Iterations,
-     Post   => Count <= Max_Iterations
+     Pre    => Same_Size (Model, S) and then Count <= Max_Iterations
+       and then P.Q <= Num_All (S),
+     Post   => Count <= Max_Iterations and then P.Stage = P.Stage'Old
    is
-      Is_Fresh   : Boolean := Starts_Fresh;
-      Phase_One  : Boolean;
-      Was_One    : Boolean := True;
-
-      --  The prices belong to this basis, and they come from the factors
-      --  alone, and not from the prices before the last pivot.
-      Is_Priced  : Boolean := False;
-      Is_Exact   : Boolean := False;
-
-      Has_Shifts : Boolean := False;
-      Is_Changed : Boolean;
-
-      Rises      : Boolean;
-      Turns      : Boolean;
-      Q          : Natural;
-      R          : Dimension;
-      Stop, Step : Number;
-      Value      : Number;
-      Is_Sure    : Boolean;
-      Idle       : Natural := 0;
-
-      --  How often the prices from A itself may still lead to another step,
-      --  and how often a step of phase two may still lead back to phase one.
-      --  Without a limit, two bases that the tolerances judge differently
-      --  could follow each other for ever.
-      Chances    : Natural := Num_All (S);
-      Returns    : Natural := 10;
+      Next       : Action;
+      Is_Endless : Boolean;
    begin
-      Reset_Weights (S);
-      S.Shift := [others => 0.0];
       loop
          pragma Loop_Invariant (Count <= Max_Iterations);
+         pragma Loop_Invariant (P.Q <= Num_All (S));
+         pragma Loop_Invariant (P.Stage = P.Stage'Loop_Entry);
          pragma Loop_Variant
-           (Increases => Count, Decreases => Chances, Increases => Is_Fresh);
+           (Increases => Count, Decreases => P.Chances,
+            Increases => P.Is_Fresh);
 
-         Set_Phase (S, Tolerance, Phase_One);
-         if Has_Shifts and then Phase_One /= Was_One then
-            --  They were made for the costs of the other phase.
-            S.Shift := [others => 0.0];
-            Has_Shifts := False;
-            Is_Priced := False;
-            Set_Phase (S, Tolerance, Phase_One);
+         Next := Move;
+         if P.Q = 0 then
+            Look_Around (Model, S, P, Tolerance, Gap, Next);
          end if;
-         if Phase_One and then not Was_One then
-            if Returns = 0 then
+         case Next is
+            when Give_Up =>
                Ending := Failed;
                return;
-            end if;
-            Returns := Returns - 1;
-         end if;
-         if Is_Priced and then Phase_One = Was_One then
-            Add_Costs (Model, S);
-         else
-            Set_Prices (Model, S, Phase_One);
-            Is_Exact := True;
-         end if;
-         Is_Priced := True;
-         Was_One := Phase_One;
-         Choose_Column (S, Idle > Patience, Floor, Q, Rises);
-         if Q = 0 and then not Is_Exact then
-            Set_Prices (Model, S, Phase_One);
-            Is_Exact := True;
-            Choose_Column (S, Idle > Patience, Floor, Q, Rises);
-         end if;
-         Is_Changed := False;
-         if Q = 0 and then Is_Fresh then
-            Set_True_Prices (Model, S, Phase_One);
-            if Chances > 0 then
-               Chances := Chances - 1;
-               Choose_Column (S, Idle > Patience, 0.0, Q, Rises);
-               if Q = 0 then
-                  Set_Shifts (S, Phase_One, Gap, Is_Changed);
-               end if;
-            end if;
-         end if;
 
-         if Is_Changed then
-            --  Once more, with these costs
-            Has_Shifts := True;
-            Is_Priced := False;
-         elsif Q = 0 then
-            --  Nothing improves the objective; true only if the values are,
-            --  too.
-            if Is_Fresh then
-               Ending := (if Phase_One then Infeasible else Optimal);
-               return;
-            end if;
-            Set_Values (Model, S);
-            Is_Fresh := True;
-         elsif Count = Max_Iterations then
-            Ending := Stopped;
-            return;
-         else
-            Set_Column (Model, S, Q);
-            for I in 1 .. S.Num_Rows loop
-               S.B_Way (I) :=
-                 (if Rises then -S.Column (I) else S.Column (I));
-            end loop;
-            Choose_Stop
-              (S, Idle > Patience, Tolerance, Width_Of (S, Q), R, Turns, Stop,
-               Step);
-            Count := Count + 1;
-            Is_Fresh := False;
-            if R = 0 and then not Turns then
-               --  The way goes on without end, for Get_Ray.
-               S.Line := [others => 0.0];
-               S.Row := [others => 0.0];
-               if Q > S.Num_Vars then
-                  S.Row (Q - S.Num_Vars) := (if Rises then 1.0 else -1.0);
-               else
-                  S.Line (Q) := (if Rises then 1.0 else -1.0);
+            when Look_Again =>
+               null;
+
+            when Stop =>
+               --  True only if the values are, too
+               if P.Is_Fresh then
+                  Ending := (if P.Was_One then Infeasible else Optimal);
+                  return;
                end if;
-               Ending := (if Phase_One then Failed else Unbounded);
-               return;
-            end if;
-            Idle :=
-              (if Step > 1.0E-12 then 0
-               else Natural'Min (Idle, Patience) + 1);
-            Value := Held_Value (S, Q);
-            for I in 1 .. S.Num_Rows loop
-               if S.B_Way (I) /= 0.0 then
-                  S.B_Value (I) :=
-                    Plus_Product (S.B_Value (I), S.B_Way (I), Step);
+               Set_Values (Model, S);
+               P.Is_Fresh := True;
+
+            when Move =>
+               if Count = Max_Iterations then
+                  Ending := Stopped;
+                  return;
                end if;
-            end loop;
-            Is_Exact := False;
-            if R = 0 then
-               Put (S, Q, (if Rises then At_Upper else At_Lower));
-            else
-               Set_Row (Model, S, R);
-               Is_Sure := Agree (S.Column (R), Rate_Of (S, Q));
-               Change_Prices (S, Q, Ratio (Price_Of (S, Q), S.Column (R)));
-               Change_Devex (S, R, Q);
-               Swap
-                 (S, R, Q, Clamp (Value + (if Rises then Step else -Step)),
-                  (if Stop = S.B_Low (R) then At_Lower else At_Upper));
-               S.B_Cost (R) := Cost_Of (S, Q, Phase_One);
-               if Is_Full (S.F) or else not Is_Sure then
-                  Refactor (Model, S);
-                  Set_Bounds (Model, S);
-                  Set_Values (Model, S);
-                  Is_Fresh := True;
-                  Is_Priced := False;
+               Count := Count + 1;
+               Make_Move (Model, S, P, Tolerance, Is_Endless);
+               if Is_Endless then
+                  Ending := (if P.Was_One then Failed else Unbounded);
+                  return;
                end if;
-            end if;
-         end if;
+         end case;
       end loop;
    end Run_Primal;
+
+   procedure Forget (S : in out State) is
+   begin
+      S.Now := (others => <>);
+   end Forget;
 
    procedure Run
      (Model          : Dense_Problem;
@@ -1396,33 +1449,56 @@ is
       Count          : in out Natural;
       Ending         : out Outcome)
    is
-      Before     : constant Natural := Count;
-      Is_Dual    : Boolean := False;
-      Is_Shifted : Boolean := False;
+      P       : Progress := S.Now;
+      Is_Dual : Boolean := False;
    begin
-      S.Shift := [others => 0.0];
-      Set_Bounds (Model, S);
-      if Use_Dual then
-         Set_Basic_Costs (S);
-         Set_Prices (Model, S, Phase_One => False);
-         Turn (S, Is_Dual, Is_Shifted);
-      end if;
-      Set_Values (Model, S);
-      Ending := Failed;
-      if Is_Dual then
-         Run_Dual (Model, S, Tolerance, Max_Iterations, Count, Ending);
-      end if;
-      if Is_Shifted then
-         --  The values are within their bounds now, whatever the costs are.
-         --  The primal method goes on from there with those of the problem.
+      if P.Stage = At_Start then
+         P := (others => <>);
+         S.Shift := [others => 0.0];
          Set_Costs (Model, S);
+         Set_Bounds (Model, S);
+         if Use_Dual then
+            Set_Basic_Costs (S);
+            Set_Prices (Model, S, Phase_One => False);
+            Turn (S, Is_Dual, P.Is_Shifted);
+         end if;
+         Set_Values (Model, S);
+         if Is_Dual then
+            P.Stage := In_Dual;
+         end if;
       end if;
-      if Ending in Infeasible | Stopped then
-         return;
+
+      Ending := Failed;
+      if P.Stage = In_Dual then
+         Run_Dual (Model, S, P, Tolerance, Max_Iterations, Count, Ending);
       end if;
-      Run_Primal
-        (Model, S, Tolerance, Gap, Max_Iterations, Count,
-         Starts_Fresh => Count = Before, Ending => Ending);
+      if Ending /= Stopped then
+         if P.Is_Shifted then
+            --  The values are within their bounds now, whatever the costs
+            --  are. The primal method goes on from there with those of the
+            --  problem.
+            Set_Costs (Model, S);
+            P.Is_Shifted := False;
+         end if;
+         if Ending /= Infeasible then
+            if P.Stage /= In_Primal then
+               Reset_Weights (S);
+               P :=
+                 (Stage    => In_Primal,
+                  Is_Fresh => P.Is_Fresh,
+                  Chances  => Num_All (S),
+                  others   => <>);
+            elsif P.Q > Num_All (S) then
+               P.Q := 0;
+            end if;
+            Run_Primal
+              (Model, S, P, Tolerance, Gap, Max_Iterations, Count, Ending);
+         end if;
+      end if;
+      if Ending /= Stopped then
+         P.Stage := At_Start;
+      end if;
+      S.Now := P;
    end Run;
 
    -------------
@@ -1454,12 +1530,7 @@ is
       return Sum;
    end Row_Times;
 
-   --  The point that the values of the basic variables belong to
-   procedure Set_Point (Model : Dense_Problem; S : State; X : in out Vector)
-   with
-     Global => null,
-     Pre    => Same_Size (Model, S)
-       and then X'First = 1 and then X'Last = S.Num_Vars
+   procedure Show_Point (Model : Dense_Problem; S : State; X : in out Vector)
    is
       V : Variable;
    begin
@@ -1476,7 +1547,7 @@ is
               (Model, V, S.B_Value (I) * S.F.Col_Scale (V));
          end if;
       end loop;
-   end Set_Point;
+   end Show_Point;
 
    --  Other: how far X is from the bounds at which the slacks outside the
    --  basis are. Largest: the largest size in it
@@ -1488,7 +1559,8 @@ is
    with
      Global => null,
      Pre    => Same_Size (Model, S)
-       and then X'First = 1 and then X'Last = S.Num_Vars
+       and then X'First = 1 and then X'Last = S.Num_Vars,
+     Post   => Is_Stopped (S) = Is_Stopped (S)'Old
    is
    begin
       Largest := 0.0;
@@ -1511,7 +1583,7 @@ is
       Largest : Number;
    begin
       for Pass in 1 .. Passes loop
-         Set_Point (Model, S, X);
+         Show_Point (Model, S, X);
          exit when Pass = Passes;
          Set_Misses (Model, S, X, Largest);
          exit when Largest = 0.0;
@@ -1556,7 +1628,8 @@ is
    with
      Global => null,
      Pre    => Same_Size (Model, S)
-       and then Ray'First = 1 and then Ray'Last = S.Num_Vars
+       and then Ray'First = 1 and then Ray'Last = S.Num_Vars,
+     Post   => Is_Stopped (S) = Is_Stopped (S)'Old
    is
    begin
       for I in 1 .. S.Num_Rows loop

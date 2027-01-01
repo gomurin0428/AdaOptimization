@@ -97,6 +97,10 @@ is
          and then Has_Upper (Model.Row_Min (I))
          and then Has_Lower (Model.Row_Max (I))));
 
+   --  Dual_Bound where none is known: no value is better than this.
+   function Unknown_Bound (Sense : Objective_Sense) return Finite_Float is
+     (if Sense = Minimize then Finite_Float'First else Finite_Float'Last);
+
    --  What a solver answers for a linear or quadratic program. Which parts
    --  mean something depends on Status; the others are zero.
    type Solution (Num_Vars : Index; Num_Rows : Dimension) is record
@@ -107,6 +111,8 @@ is
       --  and for each row the rate at which that value changes with the bound
       --  the row is held at (zero for a row that is not held). Dual_Bound: no
       --  feasible point is better than this (docs/formulations.md).
+      --  Feasible_Suboptimal: a feasible point and its objective value.
+      --  Dual_Bound is Unknown_Bound then.
       Objective  : Finite_Float := 0.0;
       Dual_Bound : Finite_Float := 0.0;
       X          : Vector (1 .. Num_Vars) := [others => 0.0];
