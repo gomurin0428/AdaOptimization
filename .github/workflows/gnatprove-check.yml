@@ -11,13 +11,13 @@ permissions:
 jobs:
   # As the users of Alire do it: a new crate that depends on gnatprove
   crate:
-    name: alr gnatprove ${{ matrix.version }}
-    runs-on: windows-2025
+    name: alr gnatprove 16.2.0, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        version: [16.1.0, 16.2.0]
+        os: [windows-2025, ubuntu-24.04]
     defaults:
       run:
         shell: bash
@@ -28,24 +28,37 @@ jobs:
           alr=$(bash .github/scripts/fetch-alr.sh "$(mktemp -d)")
           "$alr" -n settings --global --set msys2.do_not_install true
           "$alr" -n toolchain --select gnat_native=16.1.0 gprbuild=26.0.1
-          dirname "$(cygpath -w "$alr")" >> "$GITHUB_PATH"
+          if command -v cygpath > /dev/null; then alr=$(cygpath -w "$alr"); fi
+          dirname "$alr" >> "$GITHUB_PATH"
       - name: A new crate
         run: |
           cd "$RUNNER_TEMP"
-          alr -n init --lib trial
+          alr -n init --lib trial > /dev/null 2>&1
           cd trial
           cp "$GITHUB_WORKSPACE/check/src/q.ads" src/
-          alr -n with gnatprove=${{ matrix.version }}
+          alr -n with gnatprove=16.2.0 > /dev/null 2>&1
           alr -n build
-          echo "STEP which:"; alr -n exec -- gnatprove --version
-          code=0; alr -n gnatprove --level=2 -j1 || code=$?
-          echo "STEP gnatprove: exit status $code"
+          here=$PWD
+          if command -v cygpath > /dev/null; then here=$(cygpath -m "$PWD"); fi
+          try() {
+            echo "STEP $*"
+            code=0; alr -n gnatprove --level=2 -j1 -f "$@" > out.txt 2>&1 || code=$?
+            grep -v "^Phase\|^$" out.txt | head -12
+            echo "RESULT exit status $code"
+          }
+          try --report=all
+          root=$(dirname "$(alr -n exec -- bash -c 'command -v gnatprove')")/..
+          echo "STEP the folders of the runtime"
+          ls -d "$root"/libexec/spark/lib/gcc/*/*
+          echo "STEP versions"
+          "$root/libexec/spark/bin/gnat2why" --version 2>&1 | head -2 || true
+          ls "$root/libexec/spark/bin"
+          strings -a "$root"/libexec/spark/bin/gnat2why* | grep -E '^16\.[0-9]\.[0-9]$|lib/gcc/.*16\.' | sort | uniq -c | head || true
+          for d in "$root"/libexec/spark/lib/gcc/*/16.1.0; do
+            [ -d "$d" ] && [ ! -e "$(dirname "$d")/16.2.0" ] && cp -r "$d" "$(dirname "$d")/16.2.0"
+          done
+          echo "STEP with a copy of the runtime in a folder 16.2.0"; ls -d "$root"/libexec/spark/lib/gcc/*/*
+          try --report=all
           mkdir -p cache
-          code=0; alr -n gnatprove --level=2 -j1 -f "--memcached-server=file:$(cygpath -m "$PWD")/cache" || code=$?
-          echo "STEP gnatprove with a cache: exit status $code"
-          code=0; alr -n gnatprove --level=2 -j1 -f "--memcached-server=file:$(cygpath -m "$PWD")/cache" --counterexamples=off || code=$?
-          echo "STEP gnatprove with a cache, no counterexamples: exit status $code"
-      - name: Where the runtimes are
-        if: always()
-        run: |
-          find "$LOCALAPPDATA/alire" "$HOME/.local/share/alire" -name system.ads 2> /dev/null || true
+          try --report=all "--memcached-server=file:$here/cache"
+          try --report=all "--memcached-server=file:$here/cache" --counterexamples=off
