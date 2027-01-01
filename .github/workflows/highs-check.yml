@@ -1,5 +1,5 @@
-# A temporary experiment: what does HiGHS store for mip/false_infeasible.mps,
-# and do its own tests pass with the suggested repair?
+# A temporary experiment: what does HiGHS store for the two examples, and do
+# its own tests pass with the suggested repair?
 name: HiGHS check
 
 on:
@@ -13,7 +13,7 @@ jobs:
   solve:
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -30,12 +30,20 @@ jobs:
           [ -z "${{ matrix.script }}" ] || python3 ${{ matrix.script }} highs/highs/mip/HighsCliqueTable.cpp
       - name: Build
         run: |
-          cmake -S highs -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=${{ matrix.tests }} > cmake.log 2>&1 || { tail -30 cmake.log; exit 1; }
+          cmake -S highs -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=${{ matrix.tests }} -DALL_TESTS=${{ matrix.tests }} > cmake.log 2>&1 || { tail -30 cmake.log; exit 1; }
           cmake --build build --parallel 4 > build.log 2>&1 || { tail -30 build.log; exit 1; }
-      - name: The example
+      - name: The examples
         run: |
           HIGHS=$(find build -name highs -type f -perm -u+x | head -1)
-          "$HIGHS" mip/false_infeasible.mps | grep -E 'TRACE|Status|Primal bound'
+          for model in mip/false_infeasible_01.lp mip/false_infeasible.mps; do
+            echo "== $model"
+            "$HIGHS" $model | grep -E 'TRACE|Presolve|Status|Primal bound'
+            "$HIGHS" --presolve off $model | grep -E 'Status|Primal bound'
+          done
       - name: HiGHS's tests
         if: matrix.tests == 'ON'
-        run: ctest --test-dir build --parallel 4 --timeout 1500 2>&1 | tail -60
+        run: |
+          find build -name unit_tests -type f
+          ctest --test-dir build --parallel 4 --timeout 3000 > ctest.log 2>&1 || true
+          grep -v Passed ctest.log | grep -v '^ *Start' | tail -60
+          grep -c Passed ctest.log
