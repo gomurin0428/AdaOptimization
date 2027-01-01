@@ -395,7 +395,9 @@ is
             else
                S.Row (I) := S.Col_Price (V);
                Size := S.Saved (V);
-               if Pass = Passes and then abs S.Row (I) <= Col_Noise * Size then
+               if Pass = Passes
+                 and then abs S.Row (I) <= S.Col_Noise * Size
+               then
                   --  Just a rounding error of its own terms, but it may be
                   --  more than all the terms of another variable.
                   S.Row (I) := 0.0;
@@ -417,7 +419,7 @@ is
       Set_Column_Prices (Model, S, Phase_One);
       for J in 1 .. S.Num_Vars loop
          if S.Col_Place (J) = Basic
-           or else abs S.Col_Price (J) <= Col_Noise * S.Saved (J)
+           or else abs S.Col_Price (J) <= S.Col_Noise * S.Saved (J)
          then
             S.Col_Price (J) := 0.0;
          end if;
@@ -450,7 +452,7 @@ is
    is
       Shift : constant Number := Shift_For
         (S.Shift (V), Own_Price (S, V), Price_Error (S.Sums (V)),
-         Col_Noise * S.Saved (V), X, S.Col_Low (V), S.Col_High (V), Most);
+         S.Col_Noise * S.Saved (V), X, S.Col_Low (V), S.Col_High (V), Most);
    begin
       if Shift /= S.Shift (V) then
          S.Shift (V) := Shift;

@@ -53,11 +53,16 @@ is
    --  A tolerance
    subtype Small_Number is Long_Float range 0.0 .. 1.0;
 
-   --  What a multiplier, and a reduced cost, are at least if they are more
-   --  than rounding errors, relative to the sizes of the terms of their sums.
-   --  The second one leaves room below the tolerance of the certificates.
+   --  What a multiplier is at least if it is more than a rounding error,
+   --  relative to the sizes of the terms of its sum
    Row_Noise : constant := 1.0E-14;
-   Col_Noise : constant := 1.0E-12;
+
+   --  The same for a reduced cost. What the method takes for zero has to be
+   --  zero for the certificates too, whose own rounding errors need some room
+   --  below their tolerance.
+   function Col_Noise (Tolerance : Tolerances) return Small_Number is
+     (Long_Float'Min (1.0E-12, 0.25 * Tolerance.Rounding))
+   with Global => null;
 
    function Has_Low (Low : Number) return Boolean is (Low > -No_Bound);
    function Has_High (High : Number) return Boolean is (High < No_Bound);
@@ -276,6 +281,9 @@ is
       Col_Scale  : Scale_Vector (1 .. Num_Vars) := [others => 1.0];
       Row_Scale  : Scale_Vector (1 .. Num_Rows) := [others => 1.0];
       Cost_Scale : Scale_Factor := 1.0;
+
+      --  The Col_Noise for the tolerances of the solve
+      Col_Noise : Small_Number := 0.0;
 
       --  Pivots since T was last computed from A; T is a dictionary only if
       --  Is_Loaded.

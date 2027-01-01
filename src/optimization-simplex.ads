@@ -82,6 +82,9 @@ is
       Shift           : Number_Vector (1 .. Num_Vars) := [others => 0.0];
       Cost_Scale      : Scale_Factor := 1.0;
 
+      --  The Col_Noise for the tolerances of the solve (Optimization.Tableau)
+      Col_Noise : Small_Number := 0.0;
+
       --  The multipliers of the rows, and what they leave of the costs
       Row_Price : Number_Vector (1 .. Num_Rows) := [others => 0.0];
       Col_Price : Number_Vector (1 .. Num_Vars) := [others => 0.0];

@@ -459,7 +459,7 @@ is
             if not Is_Row (D, V) then
                Left := D.Col_Price (V);
                Size := D.Col_Size (V);
-               if Pass = Passes and then abs Left <= Col_Noise * Size then
+               if Pass = Passes and then abs Left <= D.Col_Noise * Size then
                   --  Just a rounding error of its own terms, but it may be
                   --  more than all the terms of another variable.
                   Left := 0.0;
@@ -496,7 +496,7 @@ is
          V := D.N_Var (J);
          D.Price (J) :=
            (if Is_Row (D, V) then D.Row_Price (V - D.Num_Vars)
-            elsif abs D.Col_Price (V) > Col_Noise * D.Col_Size (V)
+            elsif abs D.Col_Price (V) > D.Col_Noise * D.Col_Size (V)
             then D.Col_Price (V)
             else 0.0);
       end loop;
@@ -557,7 +557,7 @@ is
    is
       Shift : constant Number := Shift_For
         (D.Shift (V), Own_Price (D, V), Price_Error (D.Col_Sums (V)),
-         Long_Float'Max (Zero, Col_Noise * D.Col_Size (V)),
+         Long_Float'Max (Zero, D.Col_Noise * D.Col_Size (V)),
          X, Low, High, Most);
    begin
       if Shift /= D.Shift (V) then

@@ -1340,6 +1340,7 @@ is
       Ending : Outcome;
       Count  : Natural := 0;
    begin
+      Work.Core.Col_Noise := Col_Noise (Tolerance);
       for Pass in Work.Pass .. Passes loop
          pragma Loop_Invariant (Is_Workspace (Work));
          pragma Loop_Invariant (Count <= Max_Iterations);
