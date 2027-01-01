@@ -557,7 +557,6 @@ is
      (What           : Job;
       Problem        : C_Problem;
       Q              : Pointer;
-      Warm           : Boolean;
       Max_Iterations : Natural;
       Slack          : Types.Tolerances;
       Memory         : in out QP_Memory;
@@ -575,15 +574,10 @@ is
 
       case What is
          when Solve_It =>
-            if Warm then
-               QP.Solve_Again
-                 (Memory.Model, Memory.Work, Memory.Answer, Max_Iterations,
-                  Slack);
-            else
-               QP.Solve
-                 (Memory.Model, Memory.Work, Memory.Answer, Max_Iterations,
-                  Slack);
-            end if;
+            --  With memory that holds no answer yet, this is QP.Solve.
+            QP.Solve_Again
+              (Memory.Model, Memory.Work, Memory.Answer, Max_Iterations,
+               Slack);
             Copy_Out (Memory.Answer, Solution);
 
          when Certify_It =>
@@ -683,7 +677,7 @@ is
                Memory : QP_Memory (N, M) with Import, Address => Place;
             begin
                Run_In_Memory
-                 (What, Problem.all, Q, True, Natural (Max_Iterations), Slack,
+                 (What, Problem.all, Q, Natural (Max_Iterations), Slack,
                   Memory, Solution.all, Good, Is_Verified);
             end;
          else
@@ -691,8 +685,8 @@ is
                Memory : QP_Memory (N, M) with Address => Place;
             begin
                Run_In_Memory
-                 (What, Problem.all, Q, False, Natural (Max_Iterations),
-                  Slack, Memory, Solution.all, Good, Is_Verified);
+                 (What, Problem.all, Q, Natural (Max_Iterations), Slack,
+                  Memory, Solution.all, Good, Is_Verified);
             end;
          end if;
          if not Good then
