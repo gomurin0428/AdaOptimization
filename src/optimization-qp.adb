@@ -936,7 +936,9 @@ is
       Set_Row_Prices (Model.Linear, Work.Core);
       Set_True_Prices (Model.Linear, Work.Core);
       Set_Own_Slopes (Work);
-      Set_Direction (Work, 0.0, Is_Flat, Reach);
+      --  No step takes back a slope along a way without curvature. It is a
+      --  rounding error too, and no reason to leave the others as they are.
+      Set_Direction (Work, 1.0, Is_Flat, Reach);
       Set_Basic_Way (Work.Core);
       Choose_Stop
         (Work.Core, False, Tolerance, Unused_R, Unused_K, Unused_Stop, Step);
