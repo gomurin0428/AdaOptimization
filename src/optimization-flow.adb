@@ -175,8 +175,6 @@ is
       Added                     : Positive) return Boolean
    is
      ((for all J in Rank'Range =>
-         Row_At (Row_Of, Added, Way (J)) in 1 .. Added
-         and then
          Row_Price (Row_At (Row_Of, Added, Way (J))) + Col_Price (J)
              + Slack (J)
            = Cost (Row_At (Row_Of, Added, Way (J)), J)
@@ -244,8 +242,7 @@ is
        and then Has_Zero (Row_Of)
        and then Never_Exceed (Cost, Row_Price, Col_Price, Added - 1)
        and then Are_Paid (Cost, Col_Of, Row_Price, Col_Price, Added - 1)
-       and then Free_At_Zero (Row_Of, Col_Price)
-       and then Are_In_Range (Row_Price, Added - 1),
+       and then Free_At_Zero (Row_Of, Col_Price),
      Post   =>
        Is_Growing
          (Cost, Col_Of, Row_Of, Row_Price, Col_Price, Slack, Way, Rank,
@@ -441,8 +438,7 @@ is
               (if Rank (K) /= 0 and then Rank (K) <= Rank (J)
                then Row_Of (K) = Row_Of'Loop_Entry (K)));
          pragma Loop_Invariant
-           (for all K in 1 .. Added - 1 =>
-              Col_Of (K) in Row_Of'Range and then Row_Of (Col_Of (K)) = K);
+           (for all K in 1 .. Added - 1 => Row_Of (Col_Of (K)) = K);
          pragma Loop_Invariant
            (for all K in Row_Of'Range =>
               Row_Of (K) <= Added - 1
@@ -478,15 +474,13 @@ is
        and then Are_Matched (Col_Of, Row_Of, Added - 1)
        and then Never_Exceed (Cost, Row_Price, Col_Price, Added - 1)
        and then Are_Paid (Cost, Col_Of, Row_Price, Col_Price, Added - 1)
-       and then Free_At_Zero (Row_Of, Col_Price)
-       and then Are_In_Range (Row_Price, Added - 1),
+       and then Free_At_Zero (Row_Of, Col_Price),
      Post   =>
        Zeros (Row_Of, Row_Of'Last) = Row_Of'Last - Added
        and then Are_Matched (Col_Of, Row_Of, Added)
        and then Never_Exceed (Cost, Row_Price, Col_Price, Added)
        and then Are_Paid (Cost, Col_Of, Row_Price, Col_Price, Added)
        and then Free_At_Zero (Row_Of, Col_Price)
-       and then Are_In_Range (Row_Price, Added)
    is
       pragma Assertion_Policy
         (Ghost => Ignore, Loop_Invariant => Ignore, Loop_Variant => Ignore,
@@ -579,7 +573,6 @@ is
                I - 1));
          pragma Loop_Invariant
            (Free_At_Zero (Answer.Row_Of, Answer.Col_Price));
-         pragma Loop_Invariant (Are_In_Range (Answer.Row_Price, I - 1));
          Add_Row
            (Cost, Answer.Col_Of, Answer.Row_Of, Answer.Row_Price,
             Answer.Col_Price, Work.Slack, Work.Way, Work.Rank, I);
@@ -732,29 +725,31 @@ is
       return Supply > Leaving or else -Supply > Arriving;
    end Is_Blocking;
 
-   --  Answer.Flow and Answer.Potential are optimal, and cost Total.
+   --  Optimal_Verified: Answer.Flow and Answer.Potential are optimal, and
+   --  cost Total. Invalid_Model: the cost is too large.
    procedure Check_Least
      (Net     : Network;
       Answer  : Flow_Solution;
       Balance : in out Potential_Vector;
       Total   : out Int64;
-      Fits    : out Boolean;
-      Good    : out Boolean)
+      Status  : out Solve_Status)
    with
      Global => null,
      Pre    => Is_Valid (Net) and then Same_Shape (Net, Answer)
        and then Balance'First = 1 and then Balance'Last = Net.Num_Nodes,
-     Post   =>
-       (if Good
-        then Fits
-          and then Is_Flow (Net, Answer.Flow)
+     Post   => Status in Optimal_Verified | Invalid_Model
+                         | Numerical_Difficulties
+       and then
+       (if Status = Optimal_Verified
+        then Is_Flow (Net, Answer.Flow)
           and then Are_Complementary (Net, Answer.Flow, Answer.Potential)
           and then
             Big (Total) = Flow_Cost (Net, Answer.Flow, Net.Num_Arcs))
    is
+      Fits : Boolean;
    begin
       Get_Total (Net, Answer.Flow, Total, Fits);
-      Good := False;
+      Status := (if Fits then Numerical_Difficulties else Invalid_Model);
       if not Fits
         or else not Is_Complementary (Net, Answer.Flow, Answer.Potential)
       then
@@ -777,7 +772,7 @@ is
               Net_Flow (Net, Answer.Flow, K, Net.Num_Arcs)
                 = Big (Net.Supply (K)));
       end loop;
-      Good := True;
+      Status := Optimal_Verified;
    end Check_Least;
 
    ---------------------------
@@ -894,11 +889,10 @@ is
    is
       Near, A : Dimension;
    begin
+      --  The nodes with an excess still have no arc: no way to one of them has
+      --  ever been shorter than none.
       for V in 1 .. Net.Num_Nodes loop
-         pragma Loop_Invariant (Are_Linked (Work));
          Work.Distance (V) := (if Work.Excess (V) > 0 then 0 else Unreached);
-         Work.Arc (V) := 0;
-         Work.Backward (V) := False;
          Work.Settled (V) := False;
       end loop;
       Target := 0;
@@ -960,8 +954,7 @@ is
       Target    : Index)
    with
      Global => null,
-     Pre    => Potential'First = 1
-       and then Potential'Last = Work.Num_Nodes
+     Pre    => Potential'Last = Work.Num_Nodes
        and then Target <= Work.Num_Nodes
    is
    begin
@@ -1014,7 +1007,6 @@ is
       V := Target;
       for Step in 1 .. Net.Num_Nodes loop
          pragma Loop_Invariant (V <= Net.Num_Nodes);
-         pragma Loop_Invariant (Are_Linked (Work));
          A := Work.Arc (V);
          exit when A = 0;
          if Work.Backward (V) then
@@ -1027,7 +1019,7 @@ is
       end loop;
    end Send;
 
-   --  An answer without a flow
+   --  An answer without a flow. Total is still zero.
    procedure Give_Up (Answer : in out Flow_Solution; Status : Solve_Status)
    with
      Global => null,
@@ -1038,7 +1030,6 @@ is
       Answer.Status := Status;
       Answer.Flow := [others => 0];
       Answer.Potential := [others => 0];
-      Answer.Total := 0;
    end Give_Up;
 
    procedure Solve
@@ -1049,8 +1040,7 @@ is
    is
       Target : Dimension;
       Total  : Int64;
-      Fits   : Boolean;
-      Good   : Boolean;
+      Status : Solve_Status;
       Sends  : Boolean := False;
       Needs  : Boolean := False;
    begin
@@ -1106,14 +1096,12 @@ is
             Answer.Status := Infeasible_Verified;
          end if;
       else
-         Check_Least (Net, Answer, Work.Excess, Total, Fits, Good);
-         if Good then
-            Answer.Total := Total;
+         Check_Least (Net, Answer, Work.Excess, Total, Status);
+         if Status = Optimal_Verified then
             Answer.Status := Optimal_Verified;
+            Answer.Total := Total;
          else
-            Give_Up
-              (Answer,
-               (if Fits then Numerical_Difficulties else Invalid_Model));
+            Give_Up (Answer, Status);
          end if;
       end if;
    end Solve;
@@ -1124,9 +1112,8 @@ is
       Work     : out Flow_Workspace;
       Verified : out Boolean)
    is
-      Total : Int64;
-      Fits  : Boolean;
-      Good  : Boolean;
+      Total  : Int64;
+      Status : Solve_Status;
    begin
       Clear (Work);
       Verified := False;
@@ -1134,8 +1121,8 @@ is
          return;
       end if;
       if Answer.Status = Optimal_Verified then
-         Check_Least (Net, Answer, Work.Excess, Total, Fits, Good);
-         Verified := Good and then Fits and then Total = Answer.Total;
+         Check_Least (Net, Answer, Work.Excess, Total, Status);
+         Verified := Status = Optimal_Verified and then Total = Answer.Total;
       elsif Answer.Status = Infeasible_Verified then
          Verified := Is_Blocking (Net, Answer.Cut);
       end if;

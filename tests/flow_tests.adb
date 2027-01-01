@@ -110,7 +110,10 @@ package body Flow_Tests is
       end loop;
       if Chance (5) then
          --  More than the nodes need together, or less
-         Net.Supply (1) := Net.Supply (1) + (if Chance (50) then 1 else -1);
+         Amount := (if Chance (50) then 1 else -1);
+         for V in 1 .. Int (1, Net.Num_Nodes) loop
+            Net.Supply (V) := Net.Supply (V) + Amount;
+         end loop;
       end if;
       for A in 1 .. Net.Num_Arcs loop
          Net.From (A) := Int (1, Net.Num_Nodes);
@@ -119,6 +122,16 @@ package body Flow_Tests is
          Net.Cost (A) := Cost_Between (Low, Size);
       end loop;
    end Set_Random;
+
+   --  The parts that the status does not mention are zero.
+   function Is_Clean (Answer : Flow_Solution) return Boolean is
+     ((if Answer.Status /= Optimal_Verified
+       then Answer.Total = 0
+         and then (for all Amount of Answer.Flow => Amount = 0)
+         and then (for all Price of Answer.Potential => Price = 0))
+      and then
+      (if Answer.Status /= Infeasible_Verified
+       then (for all Is_In of Answer.Cut => not Is_In)));
 
    --  The network as a linear program: a row for each node, a variable for
    --  each arc. Not where its contracts are checked, which takes long.
@@ -182,6 +195,7 @@ package body Flow_Tests is
          Again.Cut := [others => True];
          Flow.Solve (Net, Work, Again);
          Check (Again = Answer, Name & ": another answer the next time");
+         Check (Is_Clean (Again), Name & ": more than its status says");
 
          --  Any other flow or total proves nothing. (Other prices can.)
          Again := Answer;
@@ -215,6 +229,7 @@ package body Flow_Tests is
                    Name & ": " & Again.Status'Image & " after a limit");
             Check (Again.Iterations < Answer.Iterations,
                    Name & ": more paths than allowed");
+            Check (Is_Clean (Again), Name & ": something left after a limit");
          end if;
       end;
    end Try_Network;
@@ -238,7 +253,8 @@ package body Flow_Tests is
       Net.Capacity := [Max_Flow, Max_Flow, Max_Flow];
       Net.Cost := [Max_Cost, Max_Cost, Max_Cost];
       Flow.Solve (Net, Work, Answer);
-      Check (Answer.Status = Invalid_Model, "a total beyond 64 bits");
+      Check (Answer.Status = Invalid_Model and then Is_Clean (Answer),
+             "a total beyond 64 bits");
       Net.Cost := [10 ** 6, 10 ** 6, Max_Cost];
       Flow.Solve (Net, Work, Answer);
       Check (Answer.Status = Optimal_Verified
@@ -252,7 +268,8 @@ package body Flow_Tests is
       begin
          Wrong.To := [3];
          Flow.Solve (Wrong, Memory, Result);
-         Check (Result.Status = Invalid_Model, "an arc to nowhere");
+         Check (Result.Status = Invalid_Model and then Is_Clean (Result),
+                "an arc to nowhere");
          Wrong.From := [3];
          Wrong.To := [2];
          Flow.Solve (Wrong, Memory, Result);

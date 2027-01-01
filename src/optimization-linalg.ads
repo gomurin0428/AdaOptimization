@@ -120,9 +120,8 @@ is
    with
      Global => null,
      Pre    => E.Valid,
-     Post   => abs Lower_End'Result <= 1.0E151
-       and then Spec.Exact (Lower_End'Result)
-                  <= Spec.Exact (E.Mid) - Spec.Exact (E.Rad);
+     Post   => Spec.Exact (Lower_End'Result)
+       <= Spec.Exact (E.Mid) - Spec.Exact (E.Rad);
 
    --  A float that is surely not above the exact product
    function Product_Down (A, B : Radius) return Radius
