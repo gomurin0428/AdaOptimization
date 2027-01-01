@@ -450,9 +450,11 @@ is
      Global => null,
      Pre    => V <= S.Num_Vars
    is
+      --  As in Optimization.Tableau
       Shift : constant Number := Shift_For
         (S.Shift (V), Own_Price (S, V), Price_Error (S.Sums (V)),
-         S.Col_Noise * S.Saved (V), X, S.Col_Low (V), S.Col_High (V), Most);
+         S.Col_Noise * S.Saved (V), Clamp (4.0 * S.Col_Noise * S.Saved (V)),
+         X, S.Col_Low (V), S.Col_High (V), Most);
    begin
       if Shift /= S.Shift (V) then
          S.Shift (V) := Shift;

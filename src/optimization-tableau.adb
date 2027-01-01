@@ -507,16 +507,20 @@ is
    ------------
 
    function Shift_For
-     (Old, Price, Error, Zero, X, Low, High, Most : Number) return Number
+     (Old, Price, Error, Zero, Allowed, X, Low, High, Most : Number)
+      return Number
    is
       --  Twice as much as the method and the rounding errors of the proof
-      --  together can take away from it
+      --  together can take away from it, or add to it
       Size : constant Number := Clamp (2.0 * (Zero + Error));
 
       If_More : constant Number := Loss (Size, Error, X, Low, High);
       If_Less : constant Number := Loss (-Size, Error, X, Low, High);
    begin
       if abs Old >= 0.5 * Size
+        or else
+          (not (Has_Low (Low) and then Has_High (High))
+           and then 1.5 * Size > Allowed)
         or else Long_Float'Max (Loss (Zero, Error, X, Low, High),
                                 Loss (-Zero, Error, X, Low, High)) <= Most
         or else Long_Float'Min (If_More, If_Less)
@@ -555,10 +559,12 @@ is
      Pre    => V <= D.Num_Vars and then Is_Dictionary (D),
      Post   => Is_Dictionary (D)
    is
+      --  The certificates allow Tolerances.Rounding times the size of the
+      --  terms, which is no less than 4.0 * Col_Noise times that.
       Shift : constant Number := Shift_For
         (D.Shift (V), Own_Price (D, V), Price_Error (D.Col_Sums (V)),
          Long_Float'Max (Zero, D.Col_Noise * D.Col_Size (V)),
-         X, Low, High, Most);
+         Clamp (4.0 * D.Col_Noise * D.Col_Size (V)), X, Low, High, Most);
    begin
       if Shift /= D.Shift (V) then
          D.Shift (V) := Shift;

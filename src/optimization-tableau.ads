@@ -150,9 +150,9 @@ is
    --  this cost is zero, but the multipliers are rounded: the sign is that of
    --  a rounding error, and the product is large if that selects a bound far
    --  away. Since no multipliers are exact, the proof needs some that leave
-   --  such a variable a cost which is surely on the side of the nearer bound.
-   --  These are the multipliers for a problem in which the variable costs a
-   --  little less, or more.
+   --  such a variable a cost which is surely on the side of the nearer bound,
+   --  or of an absent one, which costs nothing. These are the multipliers for
+   --  a problem in which the variable costs a little less, or more.
 
    --  The radius that the proof gives a reduced cost: 2.0 ** (-51) times
    --  Sums, the sizes of all its products and partial sums
@@ -161,17 +161,23 @@ is
      (Clamp (2.0 * Long_Float'Model_Epsilon * Sums))
    with Global => null;
 
-   --  What the proof loses on a variable with the value X and with two bounds
-   --  if its reduced cost is Price, which the proof knows but for Error:
-   --  the difference of Price * X and what Certificates.Add_Bound_Term counts.
-   --  Without two bounds the sign of the price is a matter of the tolerances.
+   --  A bound as Certificates.Add_Bound_Term counts it
+   function Counted (Bound : Number) return Number is
+     (if abs Bound < No_Bound then Bound else 0.0)
+   with Global => null;
+
+   --  What the proof loses on a variable with the value X if its reduced cost
+   --  is Price, which the proof knows but for Error: the difference of
+   --  Price * X and what Certificates.Add_Bound_Term counts. Without a bound
+   --  it is the same for both signs, and no shift would help.
    function Loss (Price, Error, X, Low, High : Number) return Number is
-     (if Has_Low (Low) and then Has_High (High)
+     (if Has_Low (Low) or else Has_High (High)
       then Clamp
-        (Clamp (Price * (X - (if Price >= 0.0 then Low else High)))
+        (abs Clamp
+           (Price * (X - Counted (if Price >= 0.0 then Low else High)))
          + Clamp (Error * Long_Float'Max
-             ((if Price > -Error then abs Low else 0.0),
-              (if Price < Error then abs High else 0.0))))
+             ((if Price > -Error then abs Counted (Low) else 0.0),
+              (if Price < Error then abs Counted (High) else 0.0))))
       else 0.0)
    with Global => null;
 
@@ -179,9 +185,11 @@ is
    --  that is Old now and its reduced cost in the proof is Price: Old, unless
    --  the proof can lose more than Most on the variable without a shift, but
    --  no more with one, or no more than it does now. Up to the size Zero, the
-   --  method takes a price for zero.
+   --  method takes a price for zero, and up to the size Allowed the proof
+   --  takes one whose sign selects an absent bound.
    function Shift_For
-     (Old, Price, Error, Zero, X, Low, High, Most : Number) return Number
+     (Old, Price, Error, Zero, Allowed, X, Low, High, Most : Number)
+      return Number
    with Global => null;
 
    --------------------
