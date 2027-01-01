@@ -1,0 +1,35 @@
+# A temporary experiment: do the wrong answers that the comparison found in
+# HiGHS 1.16.1 still occur with the newest state of its branch "latest"?
+name: HiGHS check
+
+on:
+  push:
+    branches: [claude/highs-latest-check]
+
+permissions:
+  contents: read
+
+jobs:
+  solve:
+    name: HiGHS ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 1.16.1, ref: v1.16.1 }
+          - { name: latest of 2026-12-31, ref: de342aaa351f708fc9d3f6b3e15173ecf8ac3944 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Get the sources
+        run: |
+          mkdir highs build
+          curl -sSfL "https://github.com/ERGO-Code/HiGHS/archive/${{ matrix.ref }}.tar.gz" | tar -xz -C highs --strip-components=1
+      - name: Build
+        run: |
+          cmake -S highs -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF > cmake.log 2>&1 || { tail -30 cmake.log; exit 1; }
+          cmake --build build --parallel 4 > build.log 2>&1 || { tail -30 build.log; exit 1; }
+          find build -name highs -type f
+      - name: Solve the cases
+        run: python3 run.py "$(find build -name highs -type f -perm -u+x | head -1)"
