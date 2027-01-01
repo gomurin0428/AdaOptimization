@@ -89,9 +89,8 @@ package Sample_Problems is
    procedure Set_Unbounded (Model : out Dense_Problem; Answer : out Solution)
    with Pre => Same_Shape (Model, Answer);
 
-   --  A status that no solver of linear or quadratic programs gives, and
-   --  numbers in each part of the answer, none of which a solver may leave
-   procedure Fill (Answer : in out Solution);
+   --  Something in each part of the answer that no solver may leave there
+   procedure Fill (Answer : out Solution);
 
    --  The parts that the status of an answer says nothing about are zero.
    function Is_Clear (Answer : Solution) return Boolean;

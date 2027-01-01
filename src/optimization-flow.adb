@@ -805,7 +805,7 @@ is
    procedure Clear (Work : out Flow_Workspace)
    with
      Global => null,
-     Post   => Are_Linked (Work)
+     Post   => Are_Linked (Work) and then not Work.Is_Stopped
    is
    begin
       Work.First_Out := [others => 0];
@@ -817,6 +817,9 @@ is
       Work.Arc := [others => 0];
       Work.Backward := [others => False];
       Work.Settled := [others => False];
+      Work.Is_Stopped := False;
+      Work.Flow := [others => 0];
+      Work.Potential := [others => 0];
    end Clear;
 
    procedure Link_Arcs (Net : Network; Work : in out Flow_Workspace)
@@ -1032,11 +1035,24 @@ is
       Answer.Potential := [others => 0];
    end Give_Up;
 
-   procedure Solve
+   --  Finds one path after another, from the flow and the prices in Answer on,
+   --  until there is none left or the limit ends the call.
+   procedure Go_On
      (Net               : Network;
-      Work              : out Flow_Workspace;
-      Answer            : out Flow_Solution;
-      Max_Augmentations : Natural := 1_000_000)
+      Work              : in out Flow_Workspace;
+      Answer            : in out Flow_Solution;
+      Max_Augmentations : Natural)
+   with
+     Global => null,
+     Pre    => Is_Valid (Net)
+       and then Work.Num_Nodes = Net.Num_Nodes
+       and then Work.Num_Arcs = Net.Num_Arcs
+       and then Same_Shape (Net, Answer)
+       and then Answer.Iterations = 0
+       and then Are_Linked (Work),
+     Post   => Answer.Iterations <= Max_Augmentations
+       and then Is_Proved (Net, Answer)
+       and then Work.Is_Stopped = (Answer.Status = Iteration_Limit)
    is
       Target : Dimension;
       Total  : Int64;
@@ -1044,27 +1060,7 @@ is
       Sends  : Boolean := False;
       Needs  : Boolean := False;
    begin
-      Clear (Work);
-      Answer.Iterations := 0;
-      Answer.Cut := [others => False];
-      Answer.Status := Invalid_Model;
-      Answer.Flow := [others => 0];
-      Answer.Potential := [others => 0];
-      Answer.Total := 0;
-      if not Is_Valid (Net) then
-         return;
-      end if;
-      Link_Arcs (Net, Work);
-
-      --  With prices of zero, every arc is worth using if it costs less than
-      --  nothing, and no other one is.
-      for A in 1 .. Net.Num_Arcs loop
-         if Net.Cost (A) < 0 then
-            Answer.Flow (A) := Net.Capacity (A);
-         end if;
-      end loop;
       Get_Balance (Net, Answer.Flow, Work.Excess);
-
       loop
          pragma Loop_Invariant (Are_Linked (Work));
          pragma Loop_Invariant (Answer.Iterations <= Max_Augmentations);
@@ -1072,6 +1068,9 @@ is
          Find_Target (Net, Answer.Flow, Answer.Potential, Work, Target);
          exit when Target = 0;
          if Answer.Iterations = Max_Augmentations then
+            Work.Is_Stopped := True;
+            Work.Flow := Answer.Flow;
+            Work.Potential := Answer.Potential;
             Give_Up (Answer, Iteration_Limit);
             return;
          end if;
@@ -1080,6 +1079,7 @@ is
          Send (Net, Answer.Flow, Work, Target);
       end loop;
 
+      Work.Is_Stopped := False;
       for V in 1 .. Net.Num_Nodes loop
          Sends := Sends or else Work.Excess (V) > 0;
          Needs := Needs or else Work.Excess (V) < 0;
@@ -1104,7 +1104,58 @@ is
             Give_Up (Answer, Status);
          end if;
       end if;
+   end Go_On;
+
+   procedure Solve
+     (Net               : Network;
+      Work              : out Flow_Workspace;
+      Answer            : out Flow_Solution;
+      Max_Augmentations : Natural := 1_000_000)
+   is
+   begin
+      Clear (Work);
+      Answer.Status := Invalid_Model;
+      Answer.Iterations := 0;
+      Answer.Flow := [others => 0];
+      Answer.Potential := [others => 0];
+      Answer.Total := 0;
+      Answer.Cut := [others => False];
+      if not Is_Valid (Net) then
+         return;
+      end if;
+      Link_Arcs (Net, Work);
+
+      --  With prices of zero, every arc is worth using if it costs less than
+      --  nothing, and no other one is.
+      for A in 1 .. Net.Num_Arcs loop
+         if Net.Cost (A) < 0 then
+            Answer.Flow (A) := Net.Capacity (A);
+         end if;
+      end loop;
+      Go_On (Net, Work, Answer, Max_Augmentations);
    end Solve;
+
+   procedure Continue
+     (Net               : Network;
+      Work              : in out Flow_Workspace;
+      Answer            : out Flow_Solution;
+      Max_Augmentations : Natural := 1_000_000)
+   is
+   begin
+      if Work.Is_Stopped and then Is_Valid (Net) then
+         Answer.Status := Invalid_Model;
+         Answer.Iterations := 0;
+         Answer.Flow := Work.Flow;
+         Answer.Potential := Work.Potential;
+         Answer.Total := 0;
+         Answer.Cut := [others => False];
+         Clear (Work);
+         Link_Arcs (Net, Work);
+         Go_On (Net, Work, Answer, Max_Augmentations);
+      else
+         Solve (Net, Work, Answer, Max_Augmentations);
+      end if;
+   end Continue;
 
    procedure Verify
      (Net      : Network;

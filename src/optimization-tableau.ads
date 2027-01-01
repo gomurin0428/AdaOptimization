@@ -186,6 +186,33 @@ is
    type Place is (Basic, At_Lower, At_Upper, At_Zero, Between);
    type Place_Vector is array (Positive range <>) of Place;
 
+   --  What Run knows besides the dictionary. It leaves this there if it stops
+   --  at its limit, and goes on from there the next time, with the pivots that
+   --  would have come next.
+   type Progress is record
+      Is_Stopped : Boolean := False;
+
+      --  Pivots in a row that did not get any further
+      Idle       : Natural := 0;
+
+      --  The values come from T, and not from the values before a pivot. The
+      --  prices are those of phase one. Some of them contain a Shift.
+      Is_Fresh   : Boolean := True;
+      Was_One    : Boolean := True;
+      Has_Shifts : Boolean := False;
+
+      --  How often the prices from A itself may still lead to another step or
+      --  to shifts, and how often a step of phase two may still lead back to
+      --  phase one. Without a limit, two bases that the tolerances judge
+      --  differently could follow each other for ever.
+      Chances    : Natural := 0;
+      Returns    : Natural := 10;
+
+      --  The column that moves next, and where; 0 if that is still open
+      Q          : Dimension := 0;
+      Rises      : Boolean := False;
+   end record;
+
    --  Each basic variable as a sum over the others,
    --    B_Value (I) = sum of T (I, J) * N_Value (J).
    --  There is no constant term, since the rows are variables with bounds of
@@ -249,6 +276,7 @@ is
       --  Is_Loaded.
       Pivots    : Natural := 0;
       Is_Loaded : Boolean := False;
+      Now       : Progress;
    end record;
 
    --  Every variable of the dictionary exists.
@@ -498,9 +526,10 @@ is
    type Outcome is (Optimal, Infeasible, Unbounded, Stopped, Failed);
 
    --  The simplex method: pivots until the basis is optimal for Cost or
-   --  proves something else, or until Count is Max_Iterations. Gap is the one
-   --  of the proof (Set_Shifts). If the end is Unbounded, the way of the
-   --  values is the one that has no end.
+   --  proves something else, or until Count is Max_Iterations. If the last Run
+   --  ended like that, it goes on from there. Gap is the one of the proof
+   --  (Set_Shifts). If the end is Unbounded, the way of the values is the one
+   --  that has no end.
    procedure Run
      (Model          : Dense_Problem;
       D              : in out Dictionary;
@@ -513,7 +542,8 @@ is
      Global => null,
      Pre    => Same_Size (Model, D) and then Is_Dictionary (D)
        and then Count <= Max_Iterations,
-     Post   => Is_Dictionary (D) and then Count <= Max_Iterations;
+     Post   => Is_Dictionary (D) and then Count <= Max_Iterations
+       and then D.Now.Is_Stopped = (Ending = Stopped);
 
    --  S + A * B, clamped to the range of an answer
    function Plus_Wide (S, A, B : Finite_Float) return Finite_Float is
@@ -532,9 +562,17 @@ is
      Post   => Answer.Status = Status and then Answer.Iterations = Iterations;
 
    --  X from the values of the dictionary. The variables outside the basis
-   --  are exactly at their bounds. Corrections of the others make up for the
-   --  error of T: they bring each row outside the basis back to its value.
-   --  Uses Price for them.
+   --  are exactly at their bounds.
+   procedure Show_Point
+     (Model : Dense_Problem; D : Dictionary; X : in out Vector)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D) and then Is_Dictionary (D)
+       and then X'First = 1 and then X'Last = Model.Num_Vars;
+
+   --  The same, but corrections of the other variables make up for the error
+   --  of T: they bring each row outside the basis back to its value. Uses
+   --  Price for them.
    procedure Get_Point
      (Model : Dense_Problem; D : in out Dictionary; X : in out Vector)
    with

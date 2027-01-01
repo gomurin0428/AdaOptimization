@@ -395,16 +395,15 @@ is
       end loop;
    end Set_Prices;
 
-   --  Col_Price and Col_Size for the costs of the phase at hand
-   procedure Set_Column_Prices
-     (Model : Dense_Problem; D : in out Dictionary; Phase_One : Boolean)
+   --  Col_Price, Col_Size and Col_Sums from the costs of the phase at hand
+   --  alone, without the rows
+   procedure Set_Column_Costs (D : in out Dictionary; Phase_One : Boolean)
    with
      Global => null,
-     Pre    => Same_Size (Model, D) and then Is_Dictionary (D),
+     Pre    => Is_Dictionary (D),
      Post   => Is_Dictionary (D)
    is
-      V            : Variable;
-      Factor, Term : Number;
+      V : Variable;
    begin
       for J in 1 .. D.Num_Vars loop
          D.Col_Price (J) := Clamp
@@ -425,18 +424,49 @@ is
             end if;
          end loop;
       end if;
+   end Set_Column_Costs;
+
+   --  Takes Factor times row I of A away from Price. Size gets the sizes of
+   --  these terms, and Sums also those of what is left each time.
+   procedure Take_Row
+     (Model             : Dense_Problem;
+      I                 : Index;
+      Factor            : Number;
+      Price, Size, Sums : in out Number_Vector)
+   with
+     Global => null,
+     Pre    => I <= Model.Num_Rows
+       and then Price'First = 1 and then Price'Last = Model.Num_Vars
+       and then Size'First = 1 and then Size'Last = Model.Num_Vars
+       and then Sums'First = 1 and then Sums'Last = Model.Num_Vars
+   is
+      Term : Number;
+   begin
+      for J in 1 .. Model.Num_Vars loop
+         if Model.A (I, J) /= 0.0 then
+            Term := Clamp (Factor * Model.A (I, J));
+            Price (J) := Clamp (Price (J) - Term);
+            Size (J) := Clamp (Size (J) + abs Term);
+            Sums (J) := Clamp (Sums (J) + (abs Term + abs Price (J)));
+         end if;
+      end loop;
+   end Take_Row;
+
+   --  Col_Price, Col_Size and Col_Sums for the costs of the phase at hand
+   procedure Set_Column_Prices
+     (Model : Dense_Problem; D : in out Dictionary; Phase_One : Boolean)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D) and then Is_Dictionary (D),
+     Post   => Is_Dictionary (D)
+   is
+      Factor : Number;
+   begin
+      Set_Column_Costs (D, Phase_One);
       for I in 1 .. D.Num_Rows loop
          Factor := Clamp (D.Row_Price (I) * D.Row_Scale (I));
          if Factor /= 0.0 then
-            for J in 1 .. D.Num_Vars loop
-               if Model.A (I, J) /= 0.0 then
-                  Term := Clamp (Factor * Model.A (I, J));
-                  D.Col_Price (J) := Clamp (D.Col_Price (J) - Term);
-                  D.Col_Size (J) := Clamp (D.Col_Size (J) + abs Term);
-                  D.Col_Sums (J) := Clamp
-                    (D.Col_Sums (J) + (abs Term + abs D.Col_Price (J)));
-               end if;
-            end loop;
+            Take_Row (Model, I, Factor, D.Col_Price, D.Col_Size, D.Col_Sums);
          end if;
       end loop;
       for J in 1 .. D.Num_Vars loop
@@ -876,6 +906,175 @@ is
       return Sum;
    end Objective_Of;
 
+   --  Chooses the column that moves next by its price, in the phase that the
+   --  values belong to: P.Q is 0 if there is none. Has_Failed if the method
+   --  gets no further. Is_Changed: Set_Shifts has changed the costs, and the
+   --  search has to start again with these.
+   procedure Look_Around
+     (Model      : Dense_Problem;
+      D          : in out Dictionary;
+      P          : in out Progress;
+      Tolerance  : Small_Number;
+      Gap        : Tolerance_Value;
+      Has_Failed : out Boolean;
+      Is_Changed : out Boolean)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D) and then Is_Dictionary (D),
+     Post   => Is_Dictionary (D) and then P.Q <= D.Num_Vars
+       and then P.Is_Fresh = P.Is_Fresh'Old
+       and then P.Chances <= P.Chances'Old
+       and then (if Is_Changed then P.Q = 0 and then P.Chances < P.Chances'Old)
+   is
+      --  Prices up to this size wait for those from A itself to tell whether
+      --  they are more than rounding errors.
+      Floor     : constant := 1.0E-9;
+
+      Bland     : constant Boolean := P.Idle > Patience;
+      Phase_One : Boolean;
+   begin
+      P.Q := 0;
+      Has_Failed := False;
+      Is_Changed := False;
+      Set_Phase (D, Tolerance, Phase_One);
+      if P.Has_Shifts and then Phase_One /= P.Was_One then
+         --  They were made for the costs of the other phase.
+         D.Shift := [others => 0.0];
+         P.Has_Shifts := False;
+         Set_Phase (D, Tolerance, Phase_One);
+      end if;
+      if Phase_One and then not P.Was_One then
+         if P.Returns = 0 then
+            Has_Failed := True;
+            return;
+         end if;
+         P.Returns := P.Returns - 1;
+      end if;
+      if Phase_One or else P.Was_One or else P.Is_Fresh then
+         Set_Prices (D, Phase_One);
+      end if;
+      P.Was_One := Phase_One;
+      Choose_Column (D, Bland, Floor, P.Q, P.Rises);
+      if P.Q = 0 and then P.Is_Fresh then
+         Set_Row_Prices (Model, D, Phase_One);
+         Set_True_Prices (Model, D, Phase_One);
+         if P.Chances > 0 then
+            P.Chances := P.Chances - 1;
+            Choose_Column (D, Bland, 0.0, P.Q, P.Rises);
+            if P.Q = 0 then
+               Set_Shifts
+                 (D, Phase_One, Gap, Objective_Of (D), 0.0, Is_Changed);
+               P.Has_Shifts := P.Has_Shifts or else Is_Changed;
+            end if;
+         end if;
+      end if;
+   end Look_Around;
+
+   --  Moves the variable of column P.Q until something stops it: another
+   --  variable takes its place outside the basis, or it gets to its other
+   --  bound. Is_Endless if nothing does.
+   procedure Make_Move
+     (Model      : Dense_Problem;
+      D          : in out Dictionary;
+      P          : in out Progress;
+      Tolerance  : Small_Number;
+      Is_Endless : out Boolean)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D) and then Is_Dictionary (D)
+       and then P.Q in 1 .. D.Num_Vars,
+     Post   => Is_Dictionary (D) and then P.Q = 0
+   is
+      Q          : constant Index := P.Q;
+      R, K       : Dimension;
+      Stop, Step : Number;
+   begin
+      P.Q := 0;
+      P.Is_Fresh := False;
+      Set_Way (D, Q, P.Rises);
+      Choose_Stop (D, P.Idle > Patience, Tolerance, R, K, Stop, Step);
+      Is_Endless := R = 0 and then K = 0;
+      if Is_Endless then
+         return;
+      end if;
+      P.Idle :=
+        (if Step > 1.0E-12 then 0 else Natural'Min (P.Idle, Patience) + 1);
+      Advance (D, Step);
+      if R = 0 then
+         Stop_Column (D, K, Stop);
+      else
+         Swap (D, R, Q, Stop);
+      end if;
+      if D.Pivots >= Refresh_Interval (D) then
+         Refactor (Model, D);
+         Set_Bounds (Model, D);
+         Set_Values (D);
+         P.Is_Fresh := True;
+      end if;
+   end Make_Move;
+
+   --  Run from where P says
+   procedure Go_On
+     (Model          : Dense_Problem;
+      D              : in out Dictionary;
+      P              : in out Progress;
+      Tolerance      : Small_Number;
+      Gap            : Tolerance_Value;
+      Max_Iterations : Natural;
+      Count          : in out Natural;
+      Ending         : out Outcome)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D) and then Is_Dictionary (D)
+       and then P.Q <= D.Num_Vars and then Count <= Max_Iterations,
+     Post   => Is_Dictionary (D) and then Count <= Max_Iterations
+   is
+      Has_Failed : Boolean;
+      Is_Changed : Boolean;
+      Is_Endless : Boolean;
+   begin
+      loop
+         pragma Loop_Invariant (Is_Dictionary (D));
+         pragma Loop_Invariant (P.Q <= D.Num_Vars);
+         pragma Loop_Invariant (Count <= Max_Iterations);
+         pragma Loop_Variant
+           (Increases => Count, Decreases => P.Chances,
+            Increases => P.Is_Fresh);
+
+         Is_Changed := False;
+         if P.Q = 0 then
+            Look_Around
+              (Model, D, P, Tolerance, Gap, Has_Failed, Is_Changed);
+            if Has_Failed then
+               Ending := Failed;
+               return;
+            end if;
+         end if;
+
+         if Is_Changed then
+            null;  --  Once more, with these costs
+         elsif P.Q = 0 then
+            --  Nothing lowers the cost; true only if the values are, too.
+            if P.Is_Fresh then
+               Ending := (if P.Was_One then Infeasible else Optimal);
+               return;
+            end if;
+            Set_Values (D);
+            P.Is_Fresh := True;
+         elsif Count = Max_Iterations then
+            Ending := Stopped;
+            return;
+         else
+            Count := Count + 1;
+            Make_Move (Model, D, P, Tolerance, Is_Endless);
+            if Is_Endless then
+               Ending := (if P.Was_One then Failed else Unbounded);
+               return;
+            end if;
+         end if;
+      end loop;
+   end Go_On;
+
    procedure Run
      (Model          : Dense_Problem;
       D              : in out Dictionary;
@@ -885,109 +1084,20 @@ is
       Count          : in out Natural;
       Ending         : out Outcome)
    is
-      Phase_One  : Boolean;
-      Was_One    : Boolean := True;
-      Is_Fresh   : Boolean := True;
-      Has_Shifts : Boolean := False;
-      Is_Changed : Boolean;
-      Rises      : Boolean;
-      Q, R, K    : Dimension;
-      Stop, Step : Number;
-      Idle       : Natural := 0;
-
-      --  How often the prices from A itself may still lead to another step or
-      --  to shifts, and how often a step of phase two may still lead back to
-      --  phase one. Without a limit, two bases that the tolerances judge
-      --  differently could follow each other for ever.
-      Chances    : Natural := D.Num_Vars + D.Num_Rows;
-      Returns    : Natural := 10;
-
-      --  Prices up to this size wait for those from A itself to tell whether
-      --  they are more than rounding errors.
-      Floor      : constant := 1.0E-9;
+      P : Progress := D.Now;
    begin
-      D.Shift := [others => 0.0];
-      Set_Bounds (Model, D);
-      Set_Values (D);
-      loop
-         pragma Loop_Invariant (Is_Dictionary (D));
-         pragma Loop_Invariant (Count <= Max_Iterations);
-         pragma Loop_Variant
-           (Increases => Count, Decreases => Chances, Increases => Is_Fresh);
-
-         Set_Phase (D, Tolerance, Phase_One);
-         if Has_Shifts and then Phase_One /= Was_One then
-            --  They were made for the costs of the other phase.
-            D.Shift := [others => 0.0];
-            Has_Shifts := False;
-            Set_Phase (D, Tolerance, Phase_One);
-         end if;
-         if Phase_One and then not Was_One then
-            if Returns = 0 then
-               Ending := Failed;
-               return;
-            end if;
-            Returns := Returns - 1;
-         end if;
-         if Phase_One or else Was_One or else Is_Fresh then
-            Set_Prices (D, Phase_One);
-         end if;
-         Was_One := Phase_One;
-         Choose_Column (D, Idle > Patience, Floor, Q, Rises);
-         Is_Changed := False;
-         if Q = 0 and then Is_Fresh then
-            Set_Row_Prices (Model, D, Phase_One);
-            Set_True_Prices (Model, D, Phase_One);
-            if Chances > 0 then
-               Chances := Chances - 1;
-               Choose_Column (D, Idle > Patience, 0.0, Q, Rises);
-               if Q = 0 then
-                  Set_Shifts
-                    (D, Phase_One, Gap, Objective_Of (D), 0.0, Is_Changed);
-                  Has_Shifts := Has_Shifts or else Is_Changed;
-               end if;
-            end if;
-         end if;
-
-         if Is_Changed then
-            null;  --  Once more, with these costs
-         elsif Q = 0 then
-            --  Nothing lowers the cost; true only if the values are, too.
-            if Is_Fresh then
-               Ending := (if Phase_One then Infeasible else Optimal);
-               return;
-            end if;
-            Set_Values (D);
-            Is_Fresh := True;
-         elsif Count = Max_Iterations then
-            Ending := Stopped;
-            return;
-         else
-            Set_Way (D, Q, Rises);
-            Choose_Stop (D, Idle > Patience, Tolerance, R, K, Stop, Step);
-            Count := Count + 1;
-            Is_Fresh := False;
-            if R = 0 and then K = 0 then
-               Ending := (if Phase_One then Failed else Unbounded);
-               return;
-            end if;
-            Idle :=
-              (if Step > 1.0E-12 then 0
-               else Natural'Min (Idle, Patience) + 1);
-            Advance (D, Step);
-            if R = 0 then
-               Stop_Column (D, K, Stop);
-            else
-               Swap (D, R, Q, Stop);
-            end if;
-            if D.Pivots >= Refresh_Interval (D) then
-               Refactor (Model, D);
-               Set_Bounds (Model, D);
-               Set_Values (D);
-               Is_Fresh := True;
-            end if;
-         end if;
-      end loop;
+      if not P.Is_Stopped then
+         P := (Chances => D.Num_Vars + D.Num_Rows, others => <>);
+         D.Shift := [others => 0.0];
+         Set_Bounds (Model, D);
+         Set_Values (D);
+      elsif P.Q > D.Num_Vars then
+         P.Q := 0;
+      end if;
+      Go_On
+        (Model, D, P, Tolerance, Gap, Max_Iterations, Count, Ending);
+      P.Is_Stopped := Ending = Stopped;
+      D.Now := P;
    end Run;
 
    -------------
@@ -1022,6 +1132,32 @@ is
      Global => null,
      Pre    => V <= Model.Num_Vars;
 
+   procedure Show_Point
+     (Model : Dense_Problem; D : Dictionary; X : in out Vector)
+   is
+      V : Variable;
+   begin
+      for J in 1 .. D.Num_Vars loop
+         V := D.N_Var (J);
+         if not Is_Row (D, V) then
+            X (V) :=
+              (case D.Col_Place (V) is
+                 when At_Lower        => Model.Lower (V),
+                 when At_Upper        => Model.Upper (V),
+                 when At_Zero | Basic => 0.0,
+                 when Between         => Within_Bounds
+                   (Model, V, D.N_Value (J) * D.Col_Scale (V)));
+         end if;
+      end loop;
+      for I in 1 .. D.Num_Rows loop
+         V := D.B_Var (I);
+         if not Is_Row (D, V) then
+            X (V) := Within_Bounds
+              (Model, V, D.B_Value (I) * D.Col_Scale (V));
+         end if;
+      end loop;
+   end Show_Point;
+
    procedure Get_Point
      (Model : Dense_Problem; D : in out Dictionary; X : in out Vector)
    is
@@ -1032,25 +1168,7 @@ is
    begin
       for Pass in 1 .. Passes loop
          pragma Loop_Invariant (Is_Dictionary (D));
-         for J in 1 .. D.Num_Vars loop
-            V := D.N_Var (J);
-            if not Is_Row (D, V) then
-               X (V) :=
-                 (case D.Col_Place (V) is
-                    when At_Lower        => Model.Lower (V),
-                    when At_Upper        => Model.Upper (V),
-                    when At_Zero | Basic => 0.0,
-                    when Between         => Within_Bounds
-                      (Model, V, D.N_Value (J) * D.Col_Scale (V)));
-            end if;
-         end loop;
-         for I in 1 .. D.Num_Rows loop
-            V := D.B_Var (I);
-            if not Is_Row (D, V) then
-               X (V) := Within_Bounds
-                 (Model, V, D.B_Value (I) * D.Col_Scale (V));
-            end if;
-         end loop;
+         Show_Point (Model, D, X);
          exit when Pass = Passes;
 
          for J in 1 .. D.Num_Vars loop

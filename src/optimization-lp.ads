@@ -33,7 +33,10 @@ is
    --    Optimal_Verified: X is feasible and the best, within Tolerance
    --    Infeasible_Verified: Farkas shows that no point is feasible
    --    Unbounded_Verified: X is feasible and Ray improves it without end
-   --    Iteration_Limit, Numerical_Difficulties: nothing
+   --    Feasible_Suboptimal: X is feasible, but Max_Iterations ended the
+   --      search for the best point
+   --    Iteration_Limit: the same before there was a feasible point
+   --    Numerical_Difficulties: nothing
    --    Invalid_Model: not Types.Is_Valid (Model)
    procedure Solve
      (Model          : Dense_Problem;
@@ -48,7 +51,9 @@ is
        and then Result.Num_Vars = Model.Num_Vars
        and then Result.Num_Rows = Model.Num_Rows,
      Post   => Result.Iterations <= Max_Iterations
-       and then Is_Proved (Model, Result, Tolerance);
+       and then Is_Proved (Model, Result, Tolerance)
+       and then Is_Stopped (Work)
+                  = (Result.Status in Feasible_Suboptimal | Iteration_Limit);
 
    --  The same from the basis that the last call with Work ended with, which
    --  takes few pivots if the bounds or the costs have changed a little. The
@@ -67,7 +72,44 @@ is
        and then Result.Num_Vars = Model.Num_Vars
        and then Result.Num_Rows = Model.Num_Rows,
      Post   => Result.Iterations <= Max_Iterations
-       and then Is_Proved (Model, Result, Tolerance);
+       and then Is_Proved (Model, Result, Tolerance)
+       and then Is_Stopped (Work)
+                  = (Result.Status in Feasible_Suboptimal | Iteration_Limit);
+
+   --  Max_Iterations ended the last call with Work, and Continue goes on from
+   --  there.
+   function Is_Stopped (Work : Workspace) return Boolean
+   with Global => null;
+
+   --  Goes on where the last call with Work stopped, with the pivots that
+   --  would have come next. The answer is the same in however many parts it is
+   --  found, so the caller can look at a clock between two of them, or at a
+   --  flag that says to stop:
+   --
+   --    Solve (Model, Work, Result, Max_Iterations => 100);
+   --    while Is_Stopped (Work) and then Clock < Deadline loop
+   --       Continue (Model, Work, Result, Max_Iterations => 100);
+   --    end loop;
+   --
+   --  Result.Iterations are the pivots of this call alone. Model and Tolerance
+   --  must be those of the call that stopped; the answer is checked against
+   --  them in any case. If no call stopped, this is the same as Solve_Again.
+   procedure Continue
+     (Model          : Dense_Problem;
+      Work           : in out Workspace;
+      Result         : out Solve_Result;
+      Max_Iterations : Natural := 10_000;
+      Tolerance      : Types.Tolerances := Types.Default_Tolerances)
+   with
+     Global => null,
+     Pre    => Work.Num_Vars = Model.Num_Vars
+       and then Work.Num_Rows = Model.Num_Rows
+       and then Result.Num_Vars = Model.Num_Vars
+       and then Result.Num_Rows = Model.Num_Rows,
+     Post   => Result.Iterations <= Max_Iterations
+       and then Is_Proved (Model, Result, Tolerance)
+       and then Is_Stopped (Work)
+                  = (Result.Status in Feasible_Suboptimal | Iteration_Limit);
 
    --  What the status of an answer claims has passed its check.
    function Is_Proved
@@ -82,19 +124,34 @@ is
           Certificates.Verify_Infeasible (Model, Result, Tolerance),
         when Unbounded_Verified  =>
           Certificates.Verify_Unbounded (Model, Result, Tolerance),
+        when Feasible_Suboptimal =>
+          Certificates.Verify_Feasible (Model, Result.X, Tolerance.Primal)
+          and then
+          Certificates.Verify_Objective
+            (Model, Result.X, Result.Objective, Tolerance.Gap)
+          and then Result.Dual_Bound = Types.Unknown_Bound (Model.Sense),
         when Invalid_Model       => not Types.Is_Valid (Model),
         when Iteration_Limit | Numerical_Difficulties => True,
-        when Feasible_Suboptimal | Nonconvex_Objective => False)
+        when Nonconvex_Objective => False)
    with
      Global => null,
      Pre    => Types.Same_Shape (Model, Result);
 
 private
 
+   --  How often a solver tries again until its answer proves right
+   Passes : constant := 4;
+
    type Workspace
      (Num_Vars : Types.Index; Num_Rows : Types.Dimension) is
    record
       Core : Simplex.State (Num_Vars, Num_Rows);
+
+      --  The pass that the last call stopped in
+      Pass : Positive range 1 .. Passes := 1;
    end record;
+
+   function Is_Stopped (Work : Workspace) return Boolean is
+     (Simplex.Is_Stopped (Work.Core));
 
 end Optimization.LP;

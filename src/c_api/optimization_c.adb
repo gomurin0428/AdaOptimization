@@ -26,7 +26,7 @@ is
    --  reading one must not raise an exception, whatever the switches are.
    pragma Validity_Checks (Off);
 
-   API_Version : constant := 1;
+   API_Version : constant := 2;  --  ADAOPT_API_VERSION in the header
 
    ---------------------------------
    -- The program that loads this --
@@ -62,6 +62,60 @@ is
 
    function Is_Index (Value : Integer_32) return Boolean is
      (Value in 1 .. Max_Dimension);
+
+   --  This lies in front of what a call leaves in a workspace if the next one
+   --  can go on from there. Memory of the same size, but with anything else in
+   --  it, could make a solver write where it should not: two hash values of
+   --  what is there tell whether it has changed since.
+   type Workspace_Mark is record
+      Seal             : Unsigned_64;  --  of the solver
+      Size_1, Size_2   : Integer_32;
+      Hash, Other_Hash : Unsigned_64;
+   end record
+   with Convention => C, Size => 256;
+
+   Mark_Size : constant := 32;
+
+   type C_Words is array (Storage_Count range <>) of Unsigned_64
+   with Convention => C;
+
+   --  A word that changes alone always changes both hash values, since each
+   --  step can be undone. Changes in several words would have to be made for
+   --  the purpose to go unnoticed.
+   function Mark_Of
+     (Seal           : Unsigned_64;
+      Place          : Pointer;
+      Bytes          : Storage_Count;
+      Size_1, Size_2 : Dimension;
+      Size_3         : Dimension := 0) return Workspace_Mark
+   is
+      Factor       : constant Unsigned_64 := 16#9E37_79B9_7F4A_7C15#;
+      Other_Factor : constant Unsigned_64 := 16#C4CE_B9FE_1A85_EC53#;
+      Words        : C_Words (1 .. Bytes / 8) with Import, Address => Place;
+      Rest         : Storage_Array (1 .. Bytes mod 8)
+      with Import, Address => Place + Bytes / 8 * 8;
+      Mark         : Workspace_Mark :=
+        (Seal => Seal, Size_1 => Integer_32 (Size_1),
+         Size_2 => Integer_32 (Size_2),
+         Hash | Other_Hash => Unsigned_64 (Size_3));
+
+      procedure Add (Word : Unsigned_64) is
+      begin
+         Mark.Hash :=
+           Rotate_Left (Mark.Hash + Word * Factor, 31) * Other_Factor + 1;
+         Mark.Other_Hash :=
+           Rotate_Left (Mark.Other_Hash + Word * Other_Factor, 29) * Factor
+           + 1;
+      end Add;
+   begin
+      for Word of Words loop
+         Add (Word);
+      end loop;
+      for Byte of Rest loop
+         Add (Unsigned_64 (Byte));
+      end loop;
+      return Mark;
+   end Mark_Of;
 
    ---------------
    -- Reading C --
@@ -242,7 +296,8 @@ is
    end Copy_In;
 
    --  What is to be done with a problem and its solution
-   type Job is (Solve_It, Certify_It, Verify_It);
+   type Job is (Solve_It, Continue_It, Certify_It, Verify_It);
+   subtype Search_Job is Job range Solve_It .. Continue_It;
 
    --  The parts of a solution that the job reads. All others stay zero: they
    --  may be memory that nobody has written yet.
@@ -254,7 +309,7 @@ is
    is
    begin
       case What is
-         when Solve_It   =>
+         when Search_Job =>
             null;
          when Certify_It =>
             Copy_In (Solution.X, Answer.X, Good);
@@ -266,6 +321,9 @@ is
                   Copy_In (Solution.Row_Dual, Answer.Row_Dual, Good);
                   Copy_In (Solution.Objective, Answer.Objective, Good);
                   Copy_In (Solution.Dual_Bound, Answer.Dual_Bound, Good);
+               when Solve_Status'Pos (Feasible_Suboptimal) =>
+                  Copy_In (Solution.X, Answer.X, Good);
+                  Copy_In (Solution.Objective, Answer.Objective, Good);
                when Solve_Status'Pos (Infeasible_Verified) =>
                   Copy_In (Solution.Farkas, Answer.Farkas, Good);
                when Solve_Status'Pos (Unbounded_Verified)  =>
@@ -298,11 +356,16 @@ is
       end if;
    end Copy_Out;
 
-   procedure Copy_Out (Answer : Types.Solution; Solution : in out C_Solution)
+   procedure Copy_Out
+     (Answer     : Types.Solution;
+      Is_Stopped : Boolean;
+      Solution   : in out C_Solution)
    is
    begin
       Solution.Status := Solve_Status'Pos (Answer.Status);
       Solution.Iterations := Integer_32 (Answer.Iterations);
+      Solution.Can_Continue := Boolean'Pos (Is_Stopped);
+      Solution.Reserved := 0;
       Solution.Objective := Answer.Objective;
       Solution.Dual_Bound := Answer.Dual_Bound;
       Copy_Out (Answer.X, Solution.X);
@@ -329,6 +392,16 @@ is
       Answer : Types.Solution (Num_Vars, Num_Rows);
    end record;
 
+   LP_Seal : constant Unsigned_64 := 16#4C50_4164_614F_7074#;
+
+   function LP_Bytes
+     (Num_Vars : Index; Num_Rows : Dimension) return Storage_Count
+   is
+      subtype Sized is LP_Memory (Num_Vars, Num_Rows);
+   begin
+      return Sized'Max_Size_In_Storage_Elements;
+   end LP_Bytes;
+
    function LP_Workspace_Size
      (Num_Vars, Num_Rows : Integer_32) return Size
    is
@@ -336,16 +409,78 @@ is
       if not Is_Index (Num_Vars) or else not Is_Dimension (Num_Rows) then
          return 0;
       end if;
-      declare
-         subtype Sized is
-           LP_Memory (Integer (Num_Vars), Integer (Num_Rows));
-      begin
-         return With_Alignment (Sized'Max_Size_In_Storage_Elements);
-      end;
+      return With_Alignment
+        (Mark_Size + LP_Bytes (Integer (Num_Vars), Integer (Num_Rows)));
    exception
       when others =>
          return 0;
    end LP_Workspace_Size;
+
+   procedure Run_In_Memory
+     (What           : Job;
+      Problem        : C_Problem;
+      Max_Iterations : Natural;
+      Tolerance      : Types.Tolerances;
+      Memory         : in out LP_Memory;
+      Solution       : in out C_Solution;
+      Good           : in out Boolean;
+      Is_Verified    : in out Boolean)
+   is
+   begin
+      Copy_In (Problem, Memory.Model, Good);
+      Copy_In (What, Solution, Memory.Answer, Good);
+      if not Good then
+         return;
+      end if;
+
+      case What is
+         when Search_Job =>
+            --  With memory that no call has left behind, these are the same.
+            if What = Solve_It then
+               LP.Solve
+                 (Memory.Model, Memory.Work, Memory.Answer, Max_Iterations,
+                  Tolerance);
+            else
+               LP.Continue
+                 (Memory.Model, Memory.Work, Memory.Answer, Max_Iterations,
+                  Tolerance);
+            end if;
+            Copy_Out (Memory.Answer, LP.Is_Stopped (Memory.Work), Solution);
+
+         when Certify_It =>
+            if Is_Valid (Memory.Model) then
+               Certificates.Certify (Memory.Model, Memory.Answer, Tolerance);
+            else
+               Memory.Answer.Status := Invalid_Model;
+            end if;
+            Copy_Out (Memory.Answer, False, Solution);
+
+         when Verify_It =>
+            if Is_Valid (Memory.Model) then
+               case Solution.Status is
+                  when Solve_Status'Pos (Optimal_Verified)    =>
+                     Is_Verified := Certificates.Verify_LP_Optimal
+                       (Memory.Model, Memory.Answer, Tolerance);
+                  when Solve_Status'Pos (Feasible_Suboptimal) =>
+                     Is_Verified :=
+                       Certificates.Verify_Feasible
+                         (Memory.Model, Memory.Answer.X, Tolerance.Primal)
+                       and then
+                       Certificates.Verify_Objective
+                         (Memory.Model, Memory.Answer.X,
+                          Memory.Answer.Objective, Tolerance.Gap);
+                  when Solve_Status'Pos (Infeasible_Verified) =>
+                     Is_Verified := Certificates.Verify_Infeasible
+                       (Memory.Model, Memory.Answer, Tolerance);
+                  when Solve_Status'Pos (Unbounded_Verified)  =>
+                     Is_Verified := Certificates.Verify_Unbounded
+                       (Memory.Model, Memory.Answer, Tolerance);
+                  when others                                 =>
+                     null;
+               end case;
+            end if;
+      end case;
+   end Run_In_Memory;
 
    function Run_LP
      (What           : Job;
@@ -393,51 +528,42 @@ is
       declare
          Tolerance : constant Types.Tolerances :=
            Tolerance_Of (Tolerances, Good);
+         N         : constant Index := Integer (Problem.Num_Vars);
+         M         : constant Dimension := Integer (Problem.Num_Rows);
          Start     : constant Pointer := Aligned (Workspace);
-         Memory    : LP_Memory
-           (Integer (Problem.Num_Vars), Integer (Problem.Num_Rows))
-         with Address => Start;
+         Mark      : Workspace_Mark with Import, Address => Start;
+         Place     : constant Pointer := Start + Mark_Size;
+         Goes_On   : constant Boolean :=
+           What = Continue_It
+           and then Mark = Mark_Of (LP_Seal, Place, LP_Bytes (N, M), N, M);
       begin
-         Copy_In (Problem.all, Memory.Model, Good);
-         Copy_In (What, Solution.all, Memory.Answer, Good);
+         --  Until this call has ended well
+         Mark.Seal := 0;
+         if Goes_On then
+            declare
+               Memory : LP_Memory (N, M) with Import, Address => Place;
+            begin
+               Run_In_Memory
+                 (What, Problem.all, Natural (Max_Iterations), Tolerance,
+                  Memory, Solution.all, Good, Is_Verified);
+            end;
+         else
+            declare
+               Memory : LP_Memory (N, M) with Address => Place;
+            begin
+               Run_In_Memory
+                 (What, Problem.all, Natural (Max_Iterations), Tolerance,
+                  Memory, Solution.all, Good, Is_Verified);
+            end;
+         end if;
          if not Good then
             return Invalid_Value;
          end if;
-
-         case What is
-            when Solve_It =>
-               LP.Solve
-                 (Memory.Model, Memory.Work, Memory.Answer,
-                  Natural (Max_Iterations), Tolerance);
-               Copy_Out (Memory.Answer, Solution.all);
-
-            when Certify_It =>
-               if Is_Valid (Memory.Model) then
-                  Certificates.Certify
-                    (Memory.Model, Memory.Answer, Tolerance);
-               else
-                  Memory.Answer.Status := Invalid_Model;
-               end if;
-               Copy_Out (Memory.Answer, Solution.all);
-
-            when Verify_It =>
-               if Is_Valid (Memory.Model) then
-                  case Solution.Status is
-                     when Solve_Status'Pos (Optimal_Verified)    =>
-                        Is_Verified := Certificates.Verify_LP_Optimal
-                          (Memory.Model, Memory.Answer, Tolerance);
-                     when Solve_Status'Pos (Infeasible_Verified) =>
-                        Is_Verified := Certificates.Verify_Infeasible
-                          (Memory.Model, Memory.Answer, Tolerance);
-                     when Solve_Status'Pos (Unbounded_Verified)  =>
-                        Is_Verified := Certificates.Verify_Unbounded
-                          (Memory.Model, Memory.Answer, Tolerance);
-                     when others                                 =>
-                        null;
-                  end case;
-               end if;
-               Verified.all := Boolean'Pos (Is_Verified);
-         end case;
+         if What = Verify_It then
+            Verified.all := Boolean'Pos (Is_Verified);
+         elsif Solution.Can_Continue = 1 then
+            Mark := Mark_Of (LP_Seal, Place, LP_Bytes (N, M), N, M);
+         end if;
          return Success;
       end;
    end Run_LP;
@@ -458,6 +584,23 @@ is
       when others =>
          return Internal_Error;
    end LP_Solve;
+
+   function LP_Continue
+     (Problem        : Problem_Access;
+      Max_Iterations : Integer_32;
+      Tolerances     : Tolerances_Access;
+      Workspace      : Pointer;
+      Workspace_Size : Size;
+      Solution       : Solution_Access) return Result_Code
+   is
+   begin
+      return Run_LP
+        (Continue_It, Problem, Max_Iterations, Tolerances, Workspace,
+         Workspace_Size, Solution, null);
+   exception
+      when others =>
+         return Internal_Error;
+   end LP_Continue;
 
    function LP_Certify
      (Problem        : Problem_Access;
@@ -502,48 +645,15 @@ is
       Answer : Types.Solution (Num_Vars, Num_Rows);
    end record;
 
-   --  It lies in front of that memory once a solution has left it in a state
-   --  that a warm start can use. Memory of the same size, but with anything
-   --  else in it, could make the solver write where it should not: two hash
-   --  values of what is there tell whether it has changed since.
-   type QP_Mark is record
-      Seal               : Unsigned_64;
-      Num_Vars, Num_Rows : Integer_32;
-      Hash, Other_Hash   : Unsigned_64;
-   end record
-   with Convention => C, Size => 256;
+   QP_Seal : constant Unsigned_64 := 16#5150_4164_614F_7074#;
 
-   Mark_Size : constant := 32;
-   Sealed    : constant Unsigned_64 := 16#5150_4164_614F_7074#;
-
-   type C_Words is array (Storage_Count range <>) of Unsigned_64
-   with Convention => C;
-
-   --  A word that changes alone always changes both hash values, since each
-   --  step can be undone. Changes in several words would have to be made for
-   --  the purpose to go unnoticed.
-   function Mark_Of
-     (Num_Vars : Index; Num_Rows : Dimension; Place : Pointer) return QP_Mark
+   function QP_Bytes
+     (Num_Vars : Index; Num_Rows : Dimension) return Storage_Count
    is
-      Factor       : constant Unsigned_64 := 16#9E37_79B9_7F4A_7C15#;
-      Other_Factor : constant Unsigned_64 := 16#C4CE_B9FE_1A85_EC53#;
-      Memory       : QP_Memory (Num_Vars, Num_Rows)
-      with Import, Address => Place;
-      Words        : C_Words (1 .. Memory'Size / 64)
-      with Import, Address => Place;
-      Mark         : QP_Mark :=
-        (Seal => Sealed, Num_Vars => Integer_32 (Num_Vars),
-         Num_Rows => Integer_32 (Num_Rows), Hash | Other_Hash => 0);
+      subtype Sized is QP_Memory (Num_Vars, Num_Rows);
    begin
-      for Word of Words loop
-         Mark.Hash :=
-           Rotate_Left (Mark.Hash + Word * Factor, 31) * Other_Factor + 1;
-         Mark.Other_Hash :=
-           Rotate_Left (Mark.Other_Hash + Word * Other_Factor, 29) * Factor
-           + 1;
-      end loop;
-      return Mark;
-   end Mark_Of;
+      return Sized'Max_Size_In_Storage_Elements;
+   end QP_Bytes;
 
    function QP_Workspace_Size
      (Num_Vars, Num_Rows : Integer_32) return Size
@@ -552,13 +662,8 @@ is
       if not Is_Index (Num_Vars) or else not Is_Dimension (Num_Rows) then
          return 0;
       end if;
-      declare
-         subtype Sized is
-           QP_Memory (Integer (Num_Vars), Integer (Num_Rows));
-      begin
-         return
-           With_Alignment (Sized'Max_Size_In_Storage_Elements + Mark_Size);
-      end;
+      return With_Alignment
+        (Mark_Size + QP_Bytes (Integer (Num_Vars), Integer (Num_Rows)));
    exception
       when others =>
          return 0;
@@ -584,12 +689,18 @@ is
       end if;
 
       case What is
-         when Solve_It =>
-            --  With memory that holds no answer yet, this is QP.Solve.
-            QP.Solve_Again
-              (Memory.Model, Memory.Work, Memory.Answer, Max_Iterations,
-               Tolerance);
-            Copy_Out (Memory.Answer, Solution);
+         when Search_Job =>
+            --  With memory that no call has left behind, both are QP.Solve.
+            if What = Solve_It then
+               QP.Solve_Again
+                 (Memory.Model, Memory.Work, Memory.Answer, Max_Iterations,
+                  Tolerance);
+            else
+               QP.Continue
+                 (Memory.Model, Memory.Work, Memory.Answer, Max_Iterations,
+                  Tolerance);
+            end if;
+            Copy_Out (Memory.Answer, QP.Is_Stopped (Memory.Work), Solution);
 
          when Certify_It =>
             if Is_Valid (Memory.Model) then
@@ -597,7 +708,7 @@ is
             else
                Memory.Answer.Status := Invalid_Model;
             end if;
-            Copy_Out (Memory.Answer, Solution);
+            Copy_Out (Memory.Answer, False, Solution);
 
          when Verify_It =>
             if Is_Valid (Memory.Model) then
@@ -605,6 +716,15 @@ is
                   when Solve_Status'Pos (Optimal_Verified)    =>
                      Is_Verified := Certificates.Verify_QP_Optimal
                        (Memory.Model, Memory.Answer, Tolerance);
+                  when Solve_Status'Pos (Feasible_Suboptimal) =>
+                     Is_Verified :=
+                       Certificates.Verify_Feasible
+                         (Memory.Model.Linear, Memory.Answer.X,
+                          Tolerance.Primal)
+                       and then
+                       Certificates.Verify_Objective
+                         (Memory.Model, Memory.Answer.X,
+                          Memory.Answer.Objective, Tolerance.Gap);
                   when Solve_Status'Pos (Infeasible_Verified) =>
                      Is_Verified := Certificates.Verify_Infeasible
                        (Memory.Model.Linear, Memory.Answer, Tolerance);
@@ -677,14 +797,15 @@ is
          N         : constant Index := Integer (Problem.Num_Vars);
          M         : constant Dimension := Integer (Problem.Num_Rows);
          Start     : constant Pointer := Aligned (Workspace);
-         Mark      : QP_Mark with Import, Address => Start;
+         Mark      : Workspace_Mark with Import, Address => Start;
          Place     : constant Pointer := Start + Mark_Size;
-         Warm      : constant Boolean :=
-           Warm_Start = 1 and then Mark = Mark_Of (N, M, Place);
+         Goes_On   : constant Boolean :=
+           (Warm_Start = 1 or else What = Continue_It)
+           and then Mark = Mark_Of (QP_Seal, Place, QP_Bytes (N, M), N, M);
       begin
          --  Until this call has ended well
          Mark.Seal := 0;
-         if Warm then
+         if Goes_On then
             declare
                Memory : QP_Memory (N, M) with Import, Address => Place;
             begin
@@ -704,8 +825,8 @@ is
          if not Good then
             return Invalid_Value;
          end if;
-         if What = Solve_It then
-            Mark := Mark_Of (N, M, Place);
+         if What in Search_Job then
+            Mark := Mark_Of (QP_Seal, Place, QP_Bytes (N, M), N, M);
          elsif What = Verify_It then
             Verified.all := Boolean'Pos (Is_Verified);
          end if;
@@ -731,6 +852,24 @@ is
       when others =>
          return Internal_Error;
    end QP_Solve;
+
+   function QP_Continue
+     (Problem        : Problem_Access;
+      Q              : Pointer;
+      Max_Iterations : Integer_32;
+      Tolerances     : Tolerances_Access;
+      Workspace      : Pointer;
+      Workspace_Size : Size;
+      Solution       : Solution_Access) return Result_Code
+   is
+   begin
+      return Run_QP
+        (Continue_It, Problem, Q, 0, Max_Iterations, Tolerances, Workspace,
+         Workspace_Size, Solution, null);
+   exception
+      when others =>
+         return Internal_Error;
+   end QP_Continue;
 
    function QP_Certify
      (Problem        : Problem_Access;
@@ -779,6 +918,17 @@ is
       Answer : Mixed_Solution (Num_Vars);
    end record;
 
+   MIP_Seal : constant Unsigned_64 := 16#4D49_4164_614F_7074#;
+
+   function MIP_Bytes
+     (Num_Vars : Index; Num_Rows : Dimension; Max_Nodes : Index)
+      return Storage_Count
+   is
+      subtype Sized is MIP_Memory (Num_Vars, Num_Rows, Max_Nodes);
+   begin
+      return Sized'Max_Size_In_Storage_Elements;
+   end MIP_Bytes;
+
    function MIP_Workspace_Size
      (Num_Vars, Num_Rows, Max_Nodes : Integer_32) return Size
    is
@@ -788,19 +938,54 @@ is
       then
          return 0;
       end if;
-      declare
-         subtype Sized is MIP_Memory
-           (Integer (Num_Vars), Integer (Num_Rows), Integer (Max_Nodes));
-      begin
-         return With_Alignment (Sized'Max_Size_In_Storage_Elements);
-      end;
+      return With_Alignment
+        (Mark_Size
+         + MIP_Bytes
+             (Integer (Num_Vars), Integer (Num_Rows), Integer (Max_Nodes)));
    exception
       when others =>
          return 0;
    end MIP_Workspace_Size;
 
+   procedure Run_In_Memory
+     (What           : Search_Job;
+      Problem        : C_Problem;
+      Is_Integer     : Pointer;
+      Max_Solves     : Natural;
+      Max_Iterations : Natural;
+      Tolerance      : Types.Tolerances;
+      Memory         : in out MIP_Memory;
+      Solution       : in out C_Mixed_Solution;
+      Good           : in out Boolean)
+   is
+   begin
+      Copy_In (Problem, Memory.Model.Linear, Good);
+      Copy_In (Is_Integer, Memory.Model.Is_Integer, Good);
+      if not Good then
+         return;
+      end if;
+      if What = Solve_It then
+         MIP.Solve
+           (Memory.Model, Memory.Work, Memory.Answer, Max_Solves,
+            Max_Iterations, Tolerance);
+      else
+         MIP.Continue
+           (Memory.Model, Memory.Work, Memory.Answer, Max_Solves,
+            Max_Iterations, Tolerance);
+      end if;
+      Solution.Status := Solve_Status'Pos (Memory.Answer.Status);
+      Solution.Nodes := Integer_32 (Memory.Answer.Nodes);
+      Solution.Iterations := Integer_32 (Memory.Answer.Iterations);
+      Solution.Can_Continue := Boolean'Pos (MIP.Is_Stopped (Memory.Work));
+      Solution.Objective := Memory.Answer.Objective;
+      Solution.Dual_Bound := Memory.Answer.Dual_Bound;
+      Copy_Out (Memory.Answer.X, Solution.X);
+      Copy_Out (Memory.Answer.Ray, Solution.Ray);
+   end Run_In_Memory;
+
    function Run_MIP
-     (Problem        : Problem_Access;
+     (What           : Search_Job;
+      Problem        : Problem_Access;
       Is_Integer     : Pointer;
       Max_Nodes      : Integer_32;
       Max_Solves     : Integer_32;
@@ -812,7 +997,8 @@ is
    with No_Inline;
 
    function Run_MIP
-     (Problem        : Problem_Access;
+     (What           : Search_Job;
+      Problem        : Problem_Access;
       Is_Integer     : Pointer;
       Max_Nodes      : Integer_32;
       Max_Solves     : Integer_32;
@@ -844,28 +1030,45 @@ is
       declare
          Tolerance : constant Types.Tolerances :=
            Tolerance_Of (Tolerances, Good);
+         N         : constant Index := Integer (Problem.Num_Vars);
+         M         : constant Dimension := Integer (Problem.Num_Rows);
+         K         : constant Index := Integer (Max_Nodes);
          Start     : constant Pointer := Aligned (Workspace);
-         Memory    : MIP_Memory
-           (Integer (Problem.Num_Vars), Integer (Problem.Num_Rows),
-            Integer (Max_Nodes))
-         with Address => Start;
+         Mark      : Workspace_Mark with Import, Address => Start;
+         Place     : constant Pointer := Start + Mark_Size;
+         Goes_On   : constant Boolean :=
+           What = Continue_It
+           and then
+             Mark
+               = Mark_Of (MIP_Seal, Place, MIP_Bytes (N, M, K), N, M, K);
       begin
-         Copy_In (Problem.all, Memory.Model.Linear, Good);
-         Copy_In (Is_Integer, Memory.Model.Is_Integer, Good);
+         --  Until this call has ended well
+         Mark.Seal := 0;
+         if Goes_On then
+            declare
+               Memory : MIP_Memory (N, M, K) with Import, Address => Place;
+            begin
+               Run_In_Memory
+                 (What, Problem.all, Is_Integer, Natural (Max_Solves),
+                  Natural (Max_Iterations), Tolerance, Memory, Solution.all,
+                  Good);
+            end;
+         else
+            declare
+               Memory : MIP_Memory (N, M, K) with Address => Place;
+            begin
+               Run_In_Memory
+                 (What, Problem.all, Is_Integer, Natural (Max_Solves),
+                  Natural (Max_Iterations), Tolerance, Memory, Solution.all,
+                  Good);
+            end;
+         end if;
          if not Good then
             return Invalid_Value;
          end if;
-         MIP.Solve
-           (Memory.Model, Memory.Work, Memory.Answer, Natural (Max_Solves),
-            Natural (Max_Iterations), Tolerance);
-         Solution.Status := Solve_Status'Pos (Memory.Answer.Status);
-         Solution.Nodes := Integer_32 (Memory.Answer.Nodes);
-         Solution.Iterations := Integer_32 (Memory.Answer.Iterations);
-         Solution.Reserved := 0;
-         Solution.Objective := Memory.Answer.Objective;
-         Solution.Dual_Bound := Memory.Answer.Dual_Bound;
-         Copy_Out (Memory.Answer.X, Solution.X);
-         Copy_Out (Memory.Answer.Ray, Solution.Ray);
+         if Solution.Can_Continue = 1 then
+            Mark := Mark_Of (MIP_Seal, Place, MIP_Bytes (N, M, K), N, M, K);
+         end if;
          return Success;
       end;
    end Run_MIP;
@@ -883,12 +1086,32 @@ is
    is
    begin
       return Run_MIP
-        (Problem, Is_Integer, Max_Nodes, Max_Solves, Max_Iterations,
+        (Solve_It, Problem, Is_Integer, Max_Nodes, Max_Solves, Max_Iterations,
          Tolerances, Workspace, Workspace_Size, Solution);
    exception
       when others =>
          return Internal_Error;
    end MIP_Solve;
+
+   function MIP_Continue
+     (Problem        : Problem_Access;
+      Is_Integer     : Pointer;
+      Max_Nodes      : Integer_32;
+      Max_Solves     : Integer_32;
+      Max_Iterations : Integer_32;
+      Tolerances     : Tolerances_Access;
+      Workspace      : Pointer;
+      Workspace_Size : Size;
+      Solution       : Mixed_Solution_Access) return Result_Code
+   is
+   begin
+      return Run_MIP
+        (Continue_It, Problem, Is_Integer, Max_Nodes, Max_Solves,
+         Max_Iterations, Tolerances, Workspace, Workspace_Size, Solution);
+   exception
+      when others =>
+         return Internal_Error;
+   end MIP_Continue;
 
    --------------------------
    -- Reading 64-bit costs --
@@ -1130,6 +1353,15 @@ is
       Answer : Types.Flow_Solution (Num_Nodes, Num_Arcs);
    end record;
 
+   Flow_Seal : constant Unsigned_64 := 16#464C_4164_614F_7074#;
+
+   function Flow_Bytes (Num_Nodes, Num_Arcs : Dimension) return Storage_Count
+   is
+      subtype Sized is Flow_Memory (Num_Nodes, Num_Arcs);
+   begin
+      return Sized'Max_Size_In_Storage_Elements;
+   end Flow_Bytes;
+
    function Flow_Workspace_Size
      (Num_Nodes, Num_Arcs : Integer_32) return Size
    is
@@ -1137,12 +1369,8 @@ is
       if not Is_Dimension (Num_Nodes) or else not Is_Dimension (Num_Arcs) then
          return 0;
       end if;
-      declare
-         subtype Sized is
-           Flow_Memory (Integer (Num_Nodes), Integer (Num_Arcs));
-      begin
-         return With_Alignment (Sized'Max_Size_In_Storage_Elements);
-      end;
+      return With_Alignment
+        (Mark_Size + Flow_Bytes (Integer (Num_Nodes), Integer (Num_Arcs)));
    exception
       when others =>
          return 0;
@@ -1175,8 +1403,39 @@ is
       Good := Good and then Is_Valid (Net);
    end Copy_In;
 
+   procedure Run_In_Memory
+     (What              : Search_Job;
+      Network           : C_Network;
+      Max_Augmentations : Natural;
+      Memory            : in out Flow_Memory;
+      Solution          : in out C_Flow_Solution;
+      Good              : in out Boolean)
+   is
+   begin
+      Copy_In (Network, Memory.Net, Good);
+      if not Good then
+         return;
+      end if;
+      if What = Solve_It then
+         Flow.Solve
+           (Memory.Net, Memory.Work, Memory.Answer, Max_Augmentations);
+      else
+         Flow.Continue
+           (Memory.Net, Memory.Work, Memory.Answer, Max_Augmentations);
+      end if;
+      Solution.Status := Solve_Status'Pos (Memory.Answer.Status);
+      Solution.Iterations := Integer_32 (Memory.Answer.Iterations);
+      Solution.Can_Continue := Boolean'Pos (Flow.Is_Stopped (Memory.Work));
+      Solution.Reserved := 0;
+      Solution.Total := Integer_64 (Memory.Answer.Total);
+      Copy_Out (Memory.Answer.Flow, Solution.Flow);
+      Copy_Out (Memory.Answer.Potential, Solution.Potential);
+      Copy_Out (Memory.Answer.Cut, Solution.Cut);
+   end Run_In_Memory;
+
    function Run_Flow
-     (Network           : Network_Access;
+     (What              : Search_Job;
+      Network           : Network_Access;
       Max_Augmentations : Integer_32;
       Workspace         : Pointer;
       Workspace_Size    : Size;
@@ -1184,7 +1443,8 @@ is
    with No_Inline;
 
    function Run_Flow
-     (Network           : Network_Access;
+     (What              : Search_Job;
+      Network           : Network_Access;
       Max_Augmentations : Integer_32;
       Workspace         : Pointer;
       Workspace_Size    : Size;
@@ -1205,24 +1465,40 @@ is
          return Workspace_Too_Small;
       end if;
       declare
-         Start  : constant Pointer := Aligned (Workspace);
-         Memory : Flow_Memory
-           (Integer (Network.Num_Nodes), Integer (Network.Num_Arcs))
-         with Address => Start;
+         V       : constant Dimension := Integer (Network.Num_Nodes);
+         A       : constant Dimension := Integer (Network.Num_Arcs);
+         Start   : constant Pointer := Aligned (Workspace);
+         Mark    : Workspace_Mark with Import, Address => Start;
+         Place   : constant Pointer := Start + Mark_Size;
+         Goes_On : constant Boolean :=
+           What = Continue_It
+           and then Mark = Mark_Of (Flow_Seal, Place, Flow_Bytes (V, A), V, A);
       begin
-         Copy_In (Network.all, Memory.Net, Good);
+         --  Until this call has ended well
+         Mark.Seal := 0;
+         if Goes_On then
+            declare
+               Memory : Flow_Memory (V, A) with Import, Address => Place;
+            begin
+               Run_In_Memory
+                 (What, Network.all, Natural (Max_Augmentations), Memory,
+                  Solution.all, Good);
+            end;
+         else
+            declare
+               Memory : Flow_Memory (V, A) with Address => Place;
+            begin
+               Run_In_Memory
+                 (What, Network.all, Natural (Max_Augmentations), Memory,
+                  Solution.all, Good);
+            end;
+         end if;
          if not Good then
             return Invalid_Value;
          end if;
-         Flow.Solve
-           (Memory.Net, Memory.Work, Memory.Answer,
-            Natural (Max_Augmentations));
-         Solution.Status := Solve_Status'Pos (Memory.Answer.Status);
-         Solution.Iterations := Integer_32 (Memory.Answer.Iterations);
-         Solution.Total := Integer_64 (Memory.Answer.Total);
-         Copy_Out (Memory.Answer.Flow, Solution.Flow);
-         Copy_Out (Memory.Answer.Potential, Solution.Potential);
-         Copy_Out (Memory.Answer.Cut, Solution.Cut);
+         if Solution.Can_Continue = 1 then
+            Mark := Mark_Of (Flow_Seal, Place, Flow_Bytes (V, A), V, A);
+         end if;
          return Success;
       end;
    end Run_Flow;
@@ -1236,11 +1512,28 @@ is
    is
    begin
       return Run_Flow
-        (Network, Max_Augmentations, Workspace, Workspace_Size, Solution);
+        (Solve_It, Network, Max_Augmentations, Workspace, Workspace_Size,
+         Solution);
    exception
       when others =>
          return Internal_Error;
    end Flow_Solve;
+
+   function Flow_Continue
+     (Network           : Network_Access;
+      Max_Augmentations : Integer_32;
+      Workspace         : Pointer;
+      Workspace_Size    : Size;
+      Solution          : Flow_Solution_Access) return Result_Code
+   is
+   begin
+      return Run_Flow
+        (Continue_It, Network, Max_Augmentations, Workspace, Workspace_Size,
+         Solution);
+   exception
+      when others =>
+         return Internal_Error;
+   end Flow_Continue;
 
    function Run_Flow_Check
      (Network        : Network_Access;
@@ -1276,10 +1569,12 @@ is
       end if;
       declare
          Start  : constant Pointer := Aligned (Workspace);
+         Mark   : Workspace_Mark with Import, Address => Start;
          Memory : Flow_Memory
            (Integer (Network.Num_Nodes), Integer (Network.Num_Arcs))
-         with Address => Start;
+         with Address => Start + Mark_Size;
       begin
+         Mark.Seal := 0;
          Copy_In (Network.all, Memory.Net, Good);
          if not Good then
             return Invalid_Value;
@@ -1356,6 +1651,15 @@ is
       and then
         Flow.Is_Size (Integer (Num_Sources), Integer (Num_Destinations)));
 
+   Transportation_Seal : constant Unsigned_64 := 16#5452_4164_614F_7074#;
+
+   function Transportation_Bytes (S, D : Index) return Storage_Count is
+      subtype Sized is Transportation_Memory
+        (S, D, Flow.Num_Nodes (S, D), Flow.Num_Arcs (S, D));
+   begin
+      return Sized'Max_Size_In_Storage_Elements;
+   end Transportation_Bytes;
+
    function Transportation_Workspace_Size
      (Num_Sources, Num_Destinations : Integer_32) return Size
    is
@@ -1363,28 +1667,87 @@ is
       if not Is_Transportation (Num_Sources, Num_Destinations) then
          return 0;
       end if;
-      declare
-         S : constant Index := Integer (Num_Sources);
-         D : constant Index := Integer (Num_Destinations);
-         subtype Sized is Transportation_Memory
-           (S, D, Flow.Num_Nodes (S, D), Flow.Num_Arcs (S, D));
-      begin
-         return With_Alignment (Sized'Max_Size_In_Storage_Elements);
-      end;
+      return With_Alignment
+        (Mark_Size
+         + Transportation_Bytes
+             (Integer (Num_Sources), Integer (Num_Destinations)));
    exception
       when others =>
          return 0;
    end Transportation_Workspace_Size;
 
+   procedure Run_In_Memory
+     (What              : Search_Job;
+      Max_Augmentations : Natural;
+      Memory            : in out Transportation_Memory;
+      Problem           : in out C_Transportation;
+      Good              : in out Boolean)
+   is
+      S    : Index renames Memory.Num_Sources;
+      D    : Index renames Memory.Num_Destinations;
+      Fits : Boolean;
+   begin
+      Copy_In (Problem.Cost, Memory.Cost, Good);
+      Copy_In (Problem.Supply, Memory.Supply, Good);
+      Copy_In (Problem.Demand, Memory.Demand, Good);
+      if not Good then
+         return;
+      end if;
+      Flow.Set_Transportation
+        (Memory.Cost, Memory.Supply, Memory.Demand, Memory.Net, Fits);
+      if not Fits then
+         Good := False;
+         return;
+      end if;
+      if What = Solve_It then
+         Flow.Solve
+           (Memory.Net, Memory.Work, Memory.Answer, Max_Augmentations);
+      else
+         Flow.Continue
+           (Memory.Net, Memory.Work, Memory.Answer, Max_Augmentations);
+      end if;
+      Problem.Status := Solve_Status'Pos (Memory.Answer.Status);
+      Problem.Iterations := Integer_32 (Memory.Answer.Iterations);
+      Problem.Can_Continue := Boolean'Pos (Flow.Is_Stopped (Memory.Work));
+      Problem.Reserved := 0;
+      Problem.Total := Integer_64 (Memory.Answer.Total);
+      if Problem.Shipped /= Null_Address then
+         for I in 1 .. S loop
+            declare
+               Target : C_Longs (1 .. D)
+               with Import, Address => Row_Start (Problem.Shipped, I, D);
+            begin
+               for J in 1 .. D loop
+                  Target (J) := Integer_64
+                    (Memory.Answer.Flow (Flow.Route (S, D, I, J)));
+               end loop;
+            end;
+         end loop;
+      end if;
+      Copy_Out (Memory.Answer.Potential (1 .. S), Problem.Source_Price);
+      if Problem.Destination_Price /= Null_Address then
+         declare
+            Target : C_Longs (1 .. D)
+            with Import, Address => Problem.Destination_Price;
+         begin
+            for J in 1 .. D loop
+               Target (J) := Integer_64 (Memory.Answer.Potential (S + J));
+            end loop;
+         end;
+      end if;
+   end Run_In_Memory;
+
    function Run_Transportation
-     (Problem           : Transportation_Access;
+     (What              : Search_Job;
+      Problem           : Transportation_Access;
       Max_Augmentations : Integer_32;
       Workspace         : Pointer;
       Workspace_Size    : Size) return Result_Code
    with No_Inline;
 
    function Run_Transportation
-     (Problem           : Transportation_Access;
+     (What              : Search_Job;
+      Problem           : Transportation_Access;
       Max_Augmentations : Integer_32;
       Workspace         : Pointer;
       Workspace_Size    : Size) return Result_Code
@@ -1410,55 +1773,44 @@ is
          return Workspace_Too_Small;
       end if;
       declare
-         S      : constant Index := Integer (Problem.Num_Sources);
-         D      : constant Index := Integer (Problem.Num_Destinations);
-         Start  : constant Pointer := Aligned (Workspace);
-         Memory : Transportation_Memory
-           (S, D, Flow.Num_Nodes (S, D), Flow.Num_Arcs (S, D))
-         with Address => Start;
-         Fits   : Boolean;
+         S       : constant Index := Integer (Problem.Num_Sources);
+         D       : constant Index := Integer (Problem.Num_Destinations);
+         V       : constant Index := Flow.Num_Nodes (S, D);
+         A       : constant Index := Flow.Num_Arcs (S, D);
+         Start   : constant Pointer := Aligned (Workspace);
+         Mark    : Workspace_Mark with Import, Address => Start;
+         Place   : constant Pointer := Start + Mark_Size;
+         Bytes   : constant Storage_Count := Transportation_Bytes (S, D);
+         Goes_On : constant Boolean :=
+           What = Continue_It
+           and then Mark = Mark_Of (Transportation_Seal, Place, Bytes, S, D);
       begin
-         Copy_In (Problem.Cost, Memory.Cost, Good);
-         Copy_In (Problem.Supply, Memory.Supply, Good);
-         Copy_In (Problem.Demand, Memory.Demand, Good);
+         --  Until this call has ended well
+         Mark.Seal := 0;
+         if Goes_On then
+            declare
+               Memory : Transportation_Memory (S, D, V, A)
+               with Import, Address => Place;
+            begin
+               Run_In_Memory
+                 (What, Natural (Max_Augmentations), Memory, Problem.all,
+                  Good);
+            end;
+         else
+            declare
+               Memory : Transportation_Memory (S, D, V, A)
+               with Address => Place;
+            begin
+               Run_In_Memory
+                 (What, Natural (Max_Augmentations), Memory, Problem.all,
+                  Good);
+            end;
+         end if;
          if not Good then
             return Invalid_Value;
          end if;
-         Flow.Set_Transportation
-           (Memory.Cost, Memory.Supply, Memory.Demand, Memory.Net, Fits);
-         if not Fits then
-            return Invalid_Value;
-         end if;
-         Flow.Solve
-           (Memory.Net, Memory.Work, Memory.Answer,
-            Natural (Max_Augmentations));
-         Problem.Status := Solve_Status'Pos (Memory.Answer.Status);
-         Problem.Iterations := Integer_32 (Memory.Answer.Iterations);
-         Problem.Total := Integer_64 (Memory.Answer.Total);
-         if Problem.Shipped /= Null_Address then
-            for I in 1 .. S loop
-               declare
-                  Target : C_Longs (1 .. D)
-                  with Import, Address => Row_Start (Problem.Shipped, I, D);
-               begin
-                  for J in 1 .. D loop
-                     Target (J) := Integer_64
-                       (Memory.Answer.Flow (Flow.Route (S, D, I, J)));
-                  end loop;
-               end;
-            end loop;
-         end if;
-         Copy_Out (Memory.Answer.Potential (1 .. S), Problem.Source_Price);
-         if Problem.Destination_Price /= Null_Address then
-            declare
-               Target : C_Longs (1 .. D)
-               with Import, Address => Problem.Destination_Price;
-            begin
-               for J in 1 .. D loop
-                  Target (J) :=
-                    Integer_64 (Memory.Answer.Potential (S + J));
-               end loop;
-            end;
+         if Problem.Can_Continue = 1 then
+            Mark := Mark_Of (Transportation_Seal, Place, Bytes, S, D);
          end if;
          return Success;
       end;
@@ -1472,10 +1824,24 @@ is
    is
    begin
       return Run_Transportation
-        (Problem, Max_Augmentations, Workspace, Workspace_Size);
+        (Solve_It, Problem, Max_Augmentations, Workspace, Workspace_Size);
    exception
       when others =>
          return Internal_Error;
    end Transportation_Solve;
+
+   function Transportation_Continue
+     (Problem           : Transportation_Access;
+      Max_Augmentations : Integer_32;
+      Workspace         : Pointer;
+      Workspace_Size    : Size) return Result_Code
+   is
+   begin
+      return Run_Transportation
+        (Continue_It, Problem, Max_Augmentations, Workspace, Workspace_Size);
+   exception
+      when others =>
+         return Internal_Error;
+   end Transportation_Continue;
 
 end Optimization_C;

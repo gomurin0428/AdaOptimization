@@ -48,6 +48,8 @@ public unsafe struct Solution
 {
     public Status Status;
     public int Iterations;
+    public int CanContinue;
+    public int Reserved;
     public double Objective;
     public double DualBound;
     public double* X;
@@ -74,6 +76,9 @@ public static unsafe class Native
     // .NET adds the ending for the system: .dll, .so or .dylib.
     private const string Library = "libadaoptimization";
 
+    // ADAOPT_API_VERSION of the header that the declarations here follow
+    public const int ApiVersion = 2;
+
     [DllImport(Library, EntryPoint = "adaopt_version",
                CallingConvention = CallingConvention.Cdecl)]
     public static extern int Version();
@@ -85,6 +90,12 @@ public static unsafe class Native
     [DllImport(Library, EntryPoint = "adaopt_lp_solve",
                CallingConvention = CallingConvention.Cdecl)]
     public static extern Result LpSolve(
+        Problem* problem, int maxIterations, void* tolerances,
+        void* workspace, nuint workspaceSize, Solution* solution);
+
+    [DllImport(Library, EntryPoint = "adaopt_lp_continue",
+               CallingConvention = CallingConvention.Cdecl)]
+    public static extern Result LpContinue(
         Problem* problem, int maxIterations, void* tolerances,
         void* workspace, nuint workspaceSize, Solution* solution);
 

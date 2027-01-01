@@ -1,5 +1,6 @@
 /* The C API from C: the answers of every function (test_arguments.c has what
- * they answer to wrong arguments). tests/differential does the same with
+ * they answer to wrong arguments, and test_parts.c what they do when a limit
+ * ends a call). tests/differential does the same with
  * thousands of problems; these tests show that the header and the library
  * agree. They run with the shared library (main.c), and as a part of
  * test_suite.adb, with every contract checked. */
@@ -101,11 +102,12 @@ static void test_lp(void)
     CHECK(adaopt_lp_verify(&problem, NULL, workspace, size, &solution,
                            &verified) == ADAOPT_OK && verified == 1);
 
-    /* A limit of the steps */
+    /* Without a step, there is the point that the method starts from. */
     problem = lp_problem();
     CHECK(adaopt_lp_solve(&problem, 0, NULL, workspace, size, &solution)
           == ADAOPT_OK);
-    CHECK(solution.status == ADAOPT_ITERATION_LIMIT);
+    CHECK(solution.status == ADAOPT_FEASIBLE_SUBOPTIMAL);
+    CHECK(solution.can_continue == 1 && solution.objective == 0.0);
 
     /* The arrays of the solution can be left out. */
     solution.x = NULL;
@@ -730,7 +732,7 @@ static void test_mip(void)
     CHECK(solution.status == ADAOPT_OPTIMAL_VERIFIED);
     CHECK(solution.nodes >= 1 && solution.nodes <= 31);
     CHECK(solution.iterations >= 1 && solution.iterations <= 1000);
-    CHECK(solution.reserved == 0);
+    CHECK(solution.can_continue == 0);
     CHECK(is_near(solution.objective, 23.0));
     CHECK(is_near(solution.dual_bound, 23.0));
     CHECK(x[0] == 1.0 && x[1] == 1.0 && x[2] == 0.0 && x[3] == 0.0);
@@ -994,11 +996,27 @@ static void test_transportation(void)
     free(workspace);
 }
 
+/* A program that was compiled with an older header passes the structs of that
+ * header. So when one of these sizes changes, ADAOPT_API_VERSION must too. */
+static void test_version(void)
+{
+    CHECK(adaopt_version() == ADAOPT_API_VERSION);
+    CHECK(ADAOPT_API_VERSION == 2);
+    CHECK(sizeof(adaopt_tolerances) == 24);
+    CHECK(sizeof(adaopt_problem) == 64);
+    CHECK(sizeof(adaopt_solution) == 64);
+    CHECK(sizeof(adaopt_mip_solution) == 48);
+    CHECK(sizeof(adaopt_assignment) == 56);
+    CHECK(sizeof(adaopt_network) == 48);
+    CHECK(sizeof(adaopt_flow_solution) == 48);
+    CHECK(sizeof(adaopt_transportation) == 80);
+}
+
 int test_c_api(int stop_at_first, int slow_library)
 {
     stop_at_failure = stop_at_first;
     is_slow = slow_library;
-    CHECK(adaopt_version() == ADAOPT_API_VERSION);
+    test_version();
     test_lp();
     test_bounds();
     test_certificates();
@@ -1015,6 +1033,7 @@ int test_c_api(int stop_at_first, int slow_library)
     test_flow();
     test_transportation();
     test_wrong_arguments();
+    test_parts(slow_library);
     printf("C API: %d checks, %d failures\n", check_count, failure_count);
     return failure_count;
 }

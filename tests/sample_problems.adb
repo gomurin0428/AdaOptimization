@@ -673,7 +673,7 @@ package body Sample_Problems is
             when 1 => -2.1875, when 2 => -2.27202472952, when 3 => -1.0);
    end Set_Circle;
 
-   procedure Fill (Answer : in out Solution) is
+   procedure Fill (Answer : out Solution) is
    begin
       Answer.Status := Feasible_Suboptimal;
       Answer.Iterations := Natural'Last;
@@ -690,10 +690,14 @@ package body Sample_Problems is
         (for all Value of Values => Value = 0.0);
    begin
       return
-        (Answer.Status = Optimal_Verified
-         or else (Answer.Objective = 0.0 and then Answer.Dual_Bound = 0.0
-                  and then Is_Zero (Answer.Row_Dual)))
-        and then (Answer.Status in Optimal_Verified | Unbounded_Verified
+        (if Answer.Status = Feasible_Suboptimal
+         then abs Answer.Dual_Bound = Finite_Float'Last
+         else Answer.Status = Optimal_Verified
+           or else (Answer.Objective = 0.0 and then Answer.Dual_Bound = 0.0))
+        and then (Answer.Status = Optimal_Verified
+                  or else Is_Zero (Answer.Row_Dual))
+        and then (Answer.Status in Optimal_Verified | Feasible_Suboptimal
+                                   | Unbounded_Verified
                   or else Is_Zero (Answer.X))
         and then (Answer.Status = Infeasible_Verified
                   or else Is_Zero (Answer.Farkas))

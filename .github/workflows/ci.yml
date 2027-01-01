@@ -124,6 +124,7 @@ jobs:
           ./build/bin/vision_head_assignment.exe
           ./build/bin/cutting_stock_1d.exe
           ./build/bin/actuator_mpc_step.exe
+          ./build/bin/orders_by_deadline.exe
           ./build/bin/benchmark.exe
       - name: Install HiGHS
         run: |

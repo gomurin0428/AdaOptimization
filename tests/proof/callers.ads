@@ -80,6 +80,22 @@ is
      Global => null,
      Pre    => Same_Shape (Model, Result) and then Is_Point (Model, Other);
 
+   --  X satisfies the constraints and has this objective value. Dual_Bound
+   --  does not claim anything.
+   function Is_Found
+     (Model : Dense_Problem; Result : Solution; Tolerance : Tolerances)
+      return Boolean
+   is
+     (Is_Feasible (Model, Exact (Result.X), Exact (Tolerance.Primal))
+      and then
+      abs (Value_Of (Model, Exact (Result.X))
+             - Oriented (Model.Sense, Result.Objective))
+        <= Relative (Tolerance.Gap, Result.Objective)
+      and then Result.Dual_Bound = Unknown_Bound (Model.Sense))
+   with
+     Global => null,
+     Pre    => Same_Shape (Model, Result);
+
    --  Other does not satisfy the constraints, not even within
    --  Tolerance.Primal.
    function Is_Excluded
@@ -118,11 +134,14 @@ is
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars
        and then Ray'First = 1 and then Ray'Last = Model.Num_Vars;
 
+   --  In parts of Max_Iterations pivots. An application would look at a clock
+   --  between them; here, Max_Parts says how many of them there is time for.
    procedure Solve_LP
      (Model          : Dense_Problem;
       Work           : in out LP.Workspace;
       Result         : out Solution;
       Max_Iterations : Natural;
+      Max_Parts      : Positive;
       Tolerance      : Tolerances;
       Is_Warm        : Boolean;
       Other          : Real_Vector;
@@ -144,9 +163,10 @@ is
             Is_Excluded (Model, Result, Tolerance, Other),
           when Unbounded_Verified  =>
             Is_Reached (Model, Result.X, Result.Ray, Tolerance, Goal, Step),
+          when Feasible_Suboptimal => Is_Found (Model, Result, Tolerance),
           when Invalid_Model       => not Is_Valid (Model),
-          when Iteration_Limit | Numerical_Difficulties   => True,
-          when Feasible_Suboptimal | Nonconvex_Objective  => False);
+          when Iteration_Limit | Numerical_Difficulties => True,
+          when Nonconvex_Objective => False);
 
    --  The same for an answer from anywhere else, which Certify completes and
    --  checks
@@ -231,6 +251,21 @@ is
      Pre    => Same_Shape (Model.Linear, Result)
        and then Is_Point (Model.Linear, Other);
 
+   --  As for linear programs
+   function Is_Found
+     (Model : Quadratic_Problem; Result : Solution; Tolerance : Tolerances)
+      return Boolean
+   is
+     (Is_Feasible (Model.Linear, Exact (Result.X), Exact (Tolerance.Primal))
+      and then
+      abs (Objective_Value (Model, Exact (Result.X))
+             - Exact (Result.Objective))
+        <= Relative (Tolerance.Gap, Result.Objective)
+      and then Result.Dual_Bound = Unknown_Bound (Model.Linear.Sense))
+   with
+     Global => null,
+     Pre    => Same_Shape (Model.Linear, Result);
+
    --  A step along the ray lowers the objective at a positive rate, and the
    --  curvature takes away no more than rounding errors do.
    function Is_Better
@@ -264,6 +299,7 @@ is
       Work           : in out QP.Workspace;
       Result         : out Solution;
       Max_Iterations : Natural;
+      Max_Parts      : Positive;
       Tolerance      : Tolerances;
       Is_Warm        : Boolean;
       Other          : Real_Vector;
@@ -287,9 +323,9 @@ is
             Is_Better (Model, Result.X, Result.Ray, Tolerance, Step),
           when Nonconvex_Objective =>
             Curvature (Model, Exact (Result.Ray)) < 0.0,
+          when Feasible_Suboptimal => Is_Found (Model, Result, Tolerance),
           when Invalid_Model       => not Is_Valid (Model),
-          when Iteration_Limit | Numerical_Difficulties => True,
-          when Feasible_Suboptimal => False);
+          when Iteration_Limit | Numerical_Difficulties => True);
 
    procedure Certify_QP
      (Model     : Quadratic_Problem;
@@ -389,12 +425,15 @@ is
      Global => null,
      Pre    => Result.Num_Vars = Model.Num_Vars;
 
+   --  However many parts the search is made in, Dual_Bound is right after
+   --  each of them.
    procedure Solve_MIP
      (Model          : Mixed_Problem;
       Work           : in out MIP.Workspace;
       Result         : out Mixed_Solution;
       Max_Solves     : Natural;
       Max_Iterations : Natural;
+      Max_Parts      : Positive;
       Tolerance      : Tolerances;
       Other          : Mixed.Point;
       Goal           : Real;
@@ -405,6 +444,7 @@ is
        and then Work.Num_Rows = Model.Num_Rows
        and then Result.Num_Vars = Model.Num_Vars,
      Post   => Result.Nodes <= Max_Solves
+       and then Result.Iterations <= Max_Iterations
        and then
        (if Has_All_Bounds (Model.Linear)
         then Has_None_Better (Model, Result, Tolerance, Other))
@@ -536,6 +576,7 @@ is
       Work              : out Optimization.Flow.Flow_Workspace;
       Answer            : out Flow_Solution;
       Max_Augmentations : Natural;
+      Max_Parts         : Positive;
       Other             : Flow_Vector)
    with
      Global => null,

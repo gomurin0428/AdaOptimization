@@ -22,6 +22,11 @@ package body LP_Tests is
    Pivots   : Natural := 0;
    Unsolved : Natural := 0;
 
+   --  How often a limit ended a part, and how often there was a feasible point
+   --  then
+   Stops  : Natural := 0;
+   Points : Natural := 0;
+
    --  Tolerances not far from the size of rounding errors, and how many hard
    --  problems were left without an answer that is as exact as that
    Fine          : constant Tolerances :=
@@ -535,13 +540,80 @@ package body LP_Tests is
          if Needed > 0 then
             Limit := Int (0, Needed - 1);
             LP.Solve (Model, Work, Result, Max_Iterations => Limit);
-            Check (Result.Status = Iteration_Limit
-                   and then Result.Iterations = Limit,
+            Check (LP.Is_Stopped (Work) and then Result.Iterations = Limit
+                   and then Is_Clear (Result),
                    Name & ": " & Result.Status'Image & " after"
                    & Result.Iterations'Image & " pivots, not" & Limit'Image);
          end if;
       end;
    end Try_Limit;
+
+   --  Solved in parts of any size, a problem takes the same pivots and has the
+   --  same answer, to the last bit.
+   procedure Try_Parts (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, Most (9, Number));
+         M      : constant Dimension := Int (0, Most (8, Number));
+         Name   : constant String := "LP" & Number'Image & " in parts";
+         Model  : Dense_Problem (N, M);
+         Answer : Solution (N, M);
+         Work   : LP.Workspace (N, M);
+         Whole  : LP.Solve_Result (N, M);
+         Memory : LP.Workspace (N, M);
+         Part   : LP.Solve_Result (N, M);
+         Size   : constant Positive := Int (1, 6);
+         Sum    : Natural := 0;
+         Best   : Long_Float := 1.0E200;
+         Value  : Long_Float;
+      begin
+         if Chance (50) then
+            Set_Hard (Model, Answer);
+         else
+            Set_Random (Model);
+         end if;
+         if Chance (50) then
+            Change_Units (Model);
+         end if;
+         if Chance (50) then
+            Turn_Around (Model);
+         end if;
+         LP.Solve (Model, Work, Whole);
+         Fill (Part);
+         LP.Solve (Model, Memory, Part, Max_Iterations => Int (0, Size));
+         while LP.Is_Stopped (Memory) loop
+            Stops := Stops + 1;
+            Sum := Sum + Part.Iterations;
+            Check (Is_Clear (Part),
+                   Name & ": something that means nothing is not zero");
+            if Part.Status = Feasible_Suboptimal then
+               --  The primal method improves one feasible point after another,
+               --  but for what the tolerances allow.
+               Points := Points + 1;
+               Value :=
+                 (if Model.Sense = Minimize then Part.Objective
+                  else -Part.Objective);
+               Check (Value <= Best + 1.0E-5 * Long_Float'Max (1.0, abs Best),
+                      Name & ": a worse point," & Value'Image & " after"
+                      & Best'Image);
+               Best := Value;
+            end if;
+            LP.Continue
+              (Model, Memory, Part, Max_Iterations => Int (0, Size));
+         end loop;
+         Part.Iterations := Part.Iterations + Sum;
+         Check (Part = Whole,
+                Name & ": " & Part.Status'Image & " after"
+                & Part.Iterations'Image & " pivots, not "
+                & Whole.Status'Image & " after" & Whole.Iterations'Image);
+
+         --  Nothing to go on with: as if the problem came again
+         LP.Continue (Model, Memory, Part);
+         LP.Solve_Again (Model, Work, Whole);
+         Check (Part = Whole, Name & ": Continue after the end");
+      end;
+   end Try_Parts;
 
    procedure Try_Fine (Number : Positive) is
    begin
@@ -634,6 +706,7 @@ package body LP_Tests is
       Try_Small (Number);
       Try_Far (Number);
       Try_Limit (Number);
+      Try_Parts (Number);
       Try_Fine (Number);
       Try_Again (Number);
       Try_Extreme (Number);
@@ -659,6 +732,9 @@ package body LP_Tests is
          for Number in 1 .. 20_000 loop
             Try (Number);
          end loop;
+         Check (Stops >= 49_000 and then Points >= 15_000,
+                "parts with a limit:" & Stops'Image & ", with a point:"
+                & Points'Image);
          Check (Pivots <= 838_000,
                 "a slower method:" & Pivots'Image & " pivots");
          Check (Unsolved <= 5 and then Unsolved_Fine <= 22,

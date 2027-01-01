@@ -19,6 +19,11 @@ package body MIP_Tests is
    --  hard ones were left without a proved answer
    Nodes, Pivots, Unsolved : Natural := 0;
 
+   --  How often a limit ended a part of a search, and how often there was a
+   --  feasible point then
+   Stops  : Natural := 0;
+   Points : Natural := 0;
+
    procedure Add_Up (Result : Mixed_Solution) is
    begin
       Nodes := Nodes + Result.Nodes;
@@ -119,6 +124,69 @@ package body MIP_Tests is
          Name & ": something that means nothing is not zero");
    end Check_Answer;
 
+   --  Searched in parts of any size, a problem has the same nodes, the same
+   --  pivots and the same answer, to the last bit. Whole is that answer, with
+   --  a pool of the same size.
+   procedure Check_Parts
+     (Name      : String;
+      Model     : Mixed_Problem;
+      Tolerance : Tolerances;
+      Max_Nodes : Index;
+      Whole     : Mixed_Solution)
+   is
+      N       : constant Index := Model.Num_Vars;
+      Work    : MIP.Workspace (N, Model.Num_Rows, Max_Nodes);
+      Part    : Mixed_Solution (N);
+      Best    : Long_Float := Long_Float'Last;
+      Size    : constant Positive := Int (1, 5);
+      Nodes   : Natural := 0;
+      Pivots  : Natural := 0;
+      Is_Long : constant Boolean := Chance (50);
+
+      --  The smaller, the better
+      function Value return Long_Float is
+        (if Model.Linear.Sense = Minimize then Part.Objective
+         else -Part.Objective);
+
+      function Most_Nodes return Natural is
+        (if Is_Long then 1000 else Int (0, Size));
+   begin
+      MIP.Solve
+        (Model, Work, Part, Most_Nodes, Int (0, 3 * Size), Tolerance);
+      while MIP.Is_Stopped (Work) loop
+         Stops := Stops + 1;
+         Nodes := Nodes + Part.Nodes;
+         Pivots := Pivots + Part.Iterations;
+         if Part.Status = Feasible_Suboptimal then
+            Points := Points + 1;
+            Check (MIP.Is_Feasible_Point
+                     (Model, Part.X, Part.Objective, Tolerance)
+                   and then Value <= Best,
+                   Name & " in parts: a worse point," & Value'Image
+                   & " after" & Best'Image);
+            Best := Value;
+         else
+            Check (Part.Status = Iteration_Limit
+                   and then Best = Long_Float'Last,
+                   Name & " in parts: " & Part.Status'Image & " after"
+                   & Best'Image);
+         end if;
+         MIP.Continue
+           (Model, Work, Part, Most_Nodes, Int (0, 3 * Size), Tolerance);
+      end loop;
+      Part.Nodes := Part.Nodes + Nodes;
+      Part.Iterations := Part.Iterations + Pivots;
+      Check (Part = Whole,
+             Name & " in parts: " & Part.Status'Image & " after"
+             & Part.Nodes'Image & " nodes and" & Part.Iterations'Image
+             & " pivots, not " & Whole.Status'Image & " after"
+             & Whole.Nodes'Image & " and" & Whole.Iterations'Image);
+
+      --  Nothing to go on with: as if the problem came again
+      MIP.Continue (Model, Work, Part, Tolerance => Tolerance);
+      Check (Part = Whole, Name & ": Continue after the end");
+   end Check_Parts;
+
    --  Every way to search gives the right answer, or one that says how much
    --  it knows.
    procedure Check_Searches
@@ -145,6 +213,8 @@ package body MIP_Tests is
             & " nodes," & Max_Iterations'Image & " pivots",
             Model, Result, Right);
          Check (Result.Nodes <= Max_Solves, "more nodes than allowed");
+         Check (Result.Iterations <= Max_Iterations,
+                "more pivots than allowed");
       end Try_Limits;
 
       Work   : MIP.Workspace (N, M, Max_Nodes => 40);
@@ -175,6 +245,7 @@ package body MIP_Tests is
       Again.Ray := [others => 7.0];
       MIP.Solve (Model, Work, Again, Tolerance => Tolerance);
       Check (Again = Result, Name & ": another answer the next time");
+      Check_Parts (Name, Model, Tolerance, Max_Nodes => 40, Whole => Result);
 
       if Checks_Contracts then
          Try_Limits (Max_Nodes => Int (1, 4));
@@ -528,6 +599,69 @@ package body MIP_Tests is
              "enough pivots: " & Result.Status'Image);
    end Test_Few_Pivots;
 
+   --  A search goes on only with the problem and the tolerances that it began
+   --  with. With any others, it starts again.
+   procedure Test_Other_Problem is
+      Work   : MIP.Workspace (3, 2, Max_Nodes => 10);
+      Fresh  : MIP.Workspace (3, 2, Max_Nodes => 10);
+      Result : Mixed_Solution (3);
+      First  : Mixed_Solution (3);
+      Right  : Mixed_Solution (3);
+   begin
+      for Change in 0 .. 9 loop
+         for Limit in 1 .. 3 loop
+            declare
+               Model     : Mixed_Problem (3, 2);
+               Linear    : Dense_Problem renames Model.Linear;
+               Tolerance : Tolerances := Default_Tolerances;
+            begin
+               Model.Is_Integer := [others => True];
+               Linear.Cost := [-3.0, -2.0, -4.0];
+               Linear.Upper := [others => 10.0];
+               Linear.A := [[1.0, 1.0, 2.0], [2.0, 0.0, 3.0]];
+               Linear.Row_Max := [8.5, 11.5];
+               MIP.Solve (Model, Fresh, First);
+               MIP.Solve (Model, Work, Result, Max_Iterations => Limit);
+               Check (MIP.Is_Stopped (Work)
+                      and then Result.Iterations <= Limit
+                      and then First.Iterations > Limit,
+                      "nothing is left after" & Limit'Image & " pivots of"
+                      & First.Iterations'Image);
+               case Change is
+                  when 0      => null;
+                  when 1      => Linear.Cost (1) := -1.0;
+                  when 2      => Linear.Lower (3) := 1.0;
+                  when 3      => Linear.Upper (1) := 2.0;
+                  when 4      => Linear.A (2, 1) := 4.0;
+                  when 5      => Linear.Row_Min (2) := 11.0;
+                  when 6      => Linear.Row_Max (1) := 7.5;
+                  when 7      => Linear.Sense := Maximize;
+                  when 8      => Model.Is_Integer (1) := False;
+                  when others => Tolerance.Gap := 1.0E-6;
+               end case;
+               MIP.Solve (Model, Fresh, Right, Tolerance => Tolerance);
+               MIP.Continue (Model, Work, Result, Tolerance => Tolerance);
+               if Change = 0 then
+                  Check (Result.Status = Optimal_Verified
+                         and then Result.Objective = First.Objective
+                         and then Result.Iterations = First.Iterations - Limit,
+                         "the rest of a search:" & Result.Iterations'Image
+                         & " pivots after" & Limit'Image & ", not"
+                         & First.Iterations'Image);
+               else
+                  Check ((if Change < 9 then Right /= First),
+                         "the change" & Change'Image & " does not matter");
+                  Check (Result = Right,
+                         "a search goes on with another problem,"
+                         & Change'Image & ": " & Result.Status'Image
+                         & Result.Objective'Image & ", not"
+                         & Right.Objective'Image);
+               end if;
+            end;
+         end loop;
+      end loop;
+   end Test_Other_Problem;
+
    --  A linear program that the simplex method fails at leaves its part of
    --  the tree open.
    procedure Test_Difficulties is
@@ -754,6 +888,11 @@ package body MIP_Tests is
                & Result.Objective'Image & ", not" & Answer.Objective'Image);
          end if;
          Add_Up (Result);
+         if Result.Nodes < 1000 then
+            Check_Parts
+              ("hard MIP" & Number'Image, Model, Default_Tolerances,
+               Max_Nodes => 40, Whole => Result);
+         end if;
       end;
    end Try_Hard;
 
@@ -1055,6 +1194,7 @@ package body MIP_Tests is
       Test_Mixed;
       Test_Sizes;
       Test_Few_Pivots;
+      Test_Other_Problem;
       Test_Difficulties;
       Test_Halves;
       Test_Search;
@@ -1067,11 +1207,14 @@ package body MIP_Tests is
          for Number in 1 .. 10_000 loop
             Try (Number);
          end loop;
-         Check (Nodes <= 176_500 and then Pivots <= 197_400,
+         Check (Nodes <= 172_100 and then Pivots <= 193_100,
                 "a slower search:" & Nodes'Image & " nodes," & Pivots'Image
                 & " pivots");
          Check (Unsolved <= 2,
                 "problems without an answer:" & Unsolved'Image);
+         Check (Stops >= 27_000 and then Points >= 15_000,
+                "parts with a limit:" & Stops'Image & ", with a point:"
+                & Points'Image);
       end if;
       Report ("mip");
    end Run;

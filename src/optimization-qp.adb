@@ -47,28 +47,28 @@ is
    --  A variable with curvature of its own gets the scale that brings this
    --  close to one or, if it is negative, which Find_Bend is to notice, to
    --  minus one. The others get that of their columns in A.
-   procedure Set_Scales (Model : Quadratic_Problem; Work : in out Workspace)
+   procedure Set_Scales (Model : Quadratic_Problem; D : in out Dictionary)
    with
      Global => null,
-     Pre    => Same_Size (Model, Work)
+     Pre    => Same_Size (Model.Linear, D)
    is
       Passes : constant := 2;
       Own    : Coeff_Float;
    begin
-      for J in 1 .. Work.Num_Vars loop
+      for J in 1 .. D.Num_Vars loop
          Own := abs Model.Q (J, J);
-         Work.Core.Col_Scale (J) :=
+         D.Col_Scale (J) :=
            Balance (Long_Float'Min (Own, 1.0), Long_Float'Max (Own, 1.0));
       end loop;
       for Pass in 1 .. Passes loop
-         Scale_Rows (Model.Linear, Work.Core);
-         for J in 1 .. Work.Num_Vars loop
+         Scale_Rows (Model.Linear, D);
+         for J in 1 .. D.Num_Vars loop
             if Model.Q (J, J) = 0.0 then
-               Scale_Column (Model.Linear, Work.Core, J);
+               Scale_Column (Model.Linear, D, J);
             end if;
          end loop;
       end loop;
-      Scale_Costs (Model.Linear, Work.Core);
+      Scale_Costs (Model.Linear, D);
    end Set_Scales;
 
    --  Every element of Free is a column of a matrix with this many of them.
@@ -210,14 +210,106 @@ is
 
    --  An element of the scaled Q
    function Scaled
-     (Model : Quadratic_Problem; Work : Workspace; I, J : Index) return Number
+     (Model : Quadratic_Problem; D : Dictionary; I, J : Index) return Number
    is
-     (Model.Q (I, J) * Work.Core.Col_Scale (I) * Work.Core.Col_Scale (J)
-        * Work.Core.Cost_Scale)
+     (Model.Q (I, J) * D.Col_Scale (I) * D.Col_Scale (J) * D.Cost_Scale)
    with
      Global => null,
-     Pre    => Same_Size (Model, Work)
-       and then I <= Work.Num_Vars and then J <= Work.Num_Vars;
+     Pre    => Same_Size (Model.Linear, D)
+       and then I <= D.Num_Vars and then J <= D.Num_Vars;
+
+   --  Adds Factor times row From of Source to row To of Target. In a call,
+   --  this loop would be slower.
+   procedure Add_Row
+     (Target : in out Number_Matrix;
+      To     : Index;
+      Factor : Number;
+      Source : Number_Matrix;
+      From   : Index)
+   with
+     Inline_Always,
+     Global => null,
+     Pre    => To in Target'Range (1) and then From in Source'Range (1)
+       and then Target'First (2) = Source'First (2)
+       and then Target'Last (2) = Source'Last (2)
+   is
+   begin
+      for J in Target'Range (2) loop
+         Target (To, J) :=
+           Plus_Product (Target (To, J), Factor, Source (From, J));
+      end loop;
+   end Add_Row;
+
+   --  X = Z * (the variables outside the basis) gives the objective H = Z' *
+   --  Q * Z in these. This is QZ = Q * Z for the scaled Q.
+   procedure Set_Products
+     (Model : Quadratic_Problem;
+      D     : Dictionary;
+      QZ    : out Number_Matrix)
+   with
+     Global => null,
+     Pre    => Same_Size (Model.Linear, D) and then Is_Dictionary (D)
+       and then QZ'First (1) = 1 and then QZ'Last (1) = D.Num_Vars
+       and then QZ'First (2) = 1 and then QZ'Last (2) = D.Num_Vars
+   is
+      V      : Variable;
+      Factor : Number;
+   begin
+      QZ := [others => [others => 0.0]];
+      for I in 1 .. D.Num_Vars loop
+         for J in 1 .. D.Num_Vars loop
+            V := D.N_Var (J);
+            if not Is_Row (D, V) then
+               QZ (I, J) := Scaled (Model, D, I, V);
+            end if;
+         end loop;
+         for K in 1 .. D.Num_Rows loop
+            V := D.B_Var (K);
+            if not Is_Row (D, V) then
+               Factor := Scaled (Model, D, I, V);
+               if Factor /= 0.0 then
+                  Add_Row (QZ, I, Factor, D.T, K);
+               end if;
+            end if;
+         end loop;
+      end loop;
+   end Set_Products;
+
+   --  H = Z' * QZ
+   procedure Multiply_Products
+     (D : Dictionary; QZ : Number_Matrix; H : out Number_Matrix)
+   with
+     Global => null,
+     Pre    => Is_Dictionary (D)
+       and then QZ'First (1) = 1 and then QZ'Last (1) = D.Num_Vars
+       and then QZ'First (2) = 1 and then QZ'Last (2) = D.Num_Vars
+       and then H'First (1) = 1 and then H'Last (1) = D.Num_Vars
+       and then H'First (2) = 1 and then H'Last (2) = D.Num_Vars
+   is
+      V      : Variable;
+      Factor : Number;
+   begin
+      H := [others => [others => 0.0]];
+      for I in 1 .. D.Num_Vars loop
+         V := D.N_Var (I);
+         if not Is_Row (D, V) then
+            for J in 1 .. D.Num_Vars loop
+               H (I, J) := QZ (V, J);
+            end loop;
+         end if;
+      end loop;
+      for K in 1 .. D.Num_Rows loop
+         V := D.B_Var (K);
+         if not Is_Row (D, V) then
+            for I in 1 .. D.Num_Vars loop
+               Factor := D.T (K, I);
+               if Factor /= 0.0 then
+                  Add_Row (H, I, Factor, QZ, V);
+               end if;
+            end loop;
+         end if;
+      end loop;
+   end Multiply_Products;
 
    --  H for the basis at hand; uses L.
    procedure Set_Hessian (Model : Quadratic_Problem; Work : in out Workspace)
@@ -226,59 +318,10 @@ is
      Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
      Post   => Is_Workspace (Work) and then Work.Num_Factored = 0
    is
-      N      : constant Index := Work.Num_Vars;
-      V      : Variable;
-      Factor : Number;
    begin
       Work.Num_Factored := 0;
-
-      --  L = Q * Z, where X = Z * (the variables outside the basis)
-      Work.L := [others => [others => 0.0]];
-      for I in 1 .. N loop
-         for J in 1 .. N loop
-            V := Work.Core.N_Var (J);
-            if not Is_Row (Work.Core, V) then
-               Work.L (I, J) := Scaled (Model, Work, I, V);
-            end if;
-         end loop;
-         for K in 1 .. Work.Num_Rows loop
-            V := Work.Core.B_Var (K);
-            if not Is_Row (Work.Core, V) then
-               Factor := Scaled (Model, Work, I, V);
-               if Factor /= 0.0 then
-                  for J in 1 .. N loop
-                     Work.L (I, J) := Plus_Product
-                       (Work.L (I, J), Factor, Work.Core.T (K, J));
-                  end loop;
-               end if;
-            end if;
-         end loop;
-      end loop;
-
-      --  H = Z' * L
-      Work.H := [others => [others => 0.0]];
-      for I in 1 .. N loop
-         V := Work.Core.N_Var (I);
-         if not Is_Row (Work.Core, V) then
-            for J in 1 .. N loop
-               Work.H (I, J) := Work.L (V, J);
-            end loop;
-         end if;
-      end loop;
-      for K in 1 .. Work.Num_Rows loop
-         V := Work.Core.B_Var (K);
-         if not Is_Row (Work.Core, V) then
-            for I in 1 .. N loop
-               Factor := Work.Core.T (K, I);
-               if Factor /= 0.0 then
-                  for J in 1 .. N loop
-                     Work.H (I, J) := Plus_Product
-                       (Work.H (I, J), Factor, Work.L (V, J));
-                  end loop;
-               end if;
-            end loop;
-         end if;
-      end loop;
+      Set_Products (Model, Work.Core, QZ => Work.L);
+      Multiply_Products (Work.Core, QZ => Work.L, H => Work.H);
    end Set_Hessian;
 
    --  Lists the free columns; a variable without bounds becomes one of them.
@@ -343,6 +386,45 @@ is
       end loop;
    end Drop;
 
+   --  The same H in other variables: the old one of column Q is the sum of
+   --  T (R, J) times the new one of column J, over all J. Part is just room.
+   procedure Exchange
+     (H    : in out Number_Matrix;
+      T    : Number_Matrix;
+      R, Q : Index;
+      Part : out Number_Vector)
+   with
+     Global => null,
+     Pre    => H'First (1) = 1 and then H'Last (1) = Part'Last
+       and then H'First (2) = 1 and then H'Last (2) = Part'Last
+       and then T'First (2) = 1 and then T'Last (2) = Part'Last
+       and then Part'First = 1
+       and then R in T'Range (1) and then Q <= Part'Last
+   is
+      Own  : constant Number := H (Q, Q);
+      Unit : constant Number := T (R, Q);
+      A, P : Number;
+   begin
+      for J in Part'Range loop
+         Part (J) := Plus_Product (H (Q, J), Clamp (0.5 * Own), T (R, J));
+      end loop;
+      for I in Part'Range loop
+         A := T (R, I);
+         P := Part (I);
+         if I /= Q and then (A /= 0.0 or else P /= 0.0) then
+            for J in Part'Range loop
+               H (I, J) := Clamp
+                 (H (I, J) + (A * Part (J) + P * T (R, J)));
+            end loop;
+         end if;
+      end loop;
+      for J in Part'Range loop
+         H (Q, J) := Clamp (Plus_Product (H (Q, J), Own, T (R, J)) * Unit);
+         H (J, Q) := H (Q, J);
+      end loop;
+      H (Q, Q) := Clamp (Clamp (Own * Unit) * Unit);
+   end Exchange;
+
    --  H after Tableau.Swap has exchanged the variables of row R and column Q.
    --  Uses Part.
    procedure Exchange_Hessian (Work : in out Workspace; R, Q : Index)
@@ -352,35 +434,9 @@ is
        and then R <= Work.Num_Rows and then Q <= Work.Num_Vars,
      Post   => Is_Workspace (Work)
    is
-      N    : constant Index := Work.Num_Vars;
-      Own  : constant Number := Work.H (Q, Q);
-      Unit : constant Number := Work.Core.T (R, Q);
-      T, P : Number;
    begin
-      --  The old variable of column Q is the sum of T (R, J) times that of
-      --  column J, over all J.
+      Exchange (Work.H, Work.Core.T, R, Q, Work.Part);
       Work.Num_Factored := 0;
-      for J in 1 .. N loop
-         Work.Part (J) := Plus_Product
-           (Work.H (Q, J), Clamp (0.5 * Own), Work.Core.T (R, J));
-      end loop;
-      for I in 1 .. N loop
-         T := Work.Core.T (R, I);
-         P := Work.Part (I);
-         if I /= Q and then (T /= 0.0 or else P /= 0.0) then
-            for J in 1 .. N loop
-               Work.H (I, J) := Clamp
-                 (Work.H (I, J)
-                    + (T * Work.Part (J) + P * Work.Core.T (R, J)));
-            end loop;
-         end if;
-      end loop;
-      for J in 1 .. N loop
-         Work.H (Q, J) := Clamp
-           (Plus_Product (Work.H (Q, J), Own, Work.Core.T (R, J)) * Unit);
-         Work.H (J, Q) := Work.H (Q, J);
-      end loop;
-      Work.H (Q, Q) := Clamp (Clamp (Own * Unit) * Unit);
    end Exchange_Hessian;
 
    --  Completes L and Pivot for all free columns.
@@ -459,6 +515,63 @@ is
       end loop;
    end Drop_Dust;
 
+   --  Slope: how fast the objective rises at X along the variable I. Sizes
+   --  and Sums: what the rounding error of this sum depends on, as in
+   --  Dictionary.
+   procedure Get_Slope
+     (Model              : Quadratic_Problem;
+      X                  : Vector;
+      I                  : Index;
+      Slope, Sizes, Sums : out Finite_Float)
+   with
+     Global => null,
+     Pre    => I <= Model.Num_Vars
+       and then X'First = 1 and then X'Last = Model.Num_Vars
+   is
+      Term : Finite_Float;
+   begin
+      Slope := Model.Linear.Cost (I);
+      Sizes := abs Slope;
+      Sums := 0.0;
+      for J in 1 .. Model.Num_Vars loop
+         Term := Plus_Wide (0.0, Model.Q (I, J), X (J));
+         if Term /= 0.0 then
+            Slope := Plus_Wide (Slope, Term, 1.0);
+            Sizes := Plus_Wide (Sizes, abs Term, 1.0);
+            Sums := Plus_Wide (Sums, abs Term, 1.0);
+            Sums := Plus_Wide (Sums, abs Slope, 1.0);
+         end if;
+      end loop;
+   end Get_Slope;
+
+   --  The slopes of the objective at X become the costs. Size is the largest
+   --  Cost_Size.
+   procedure Set_Costs
+     (Model : Quadratic_Problem;
+      X     : Vector;
+      D     : in out Dictionary;
+      Size  : out Number)
+   with
+     Global => null,
+     Pre    => Same_Size (Model.Linear, D) and then Is_Dictionary (D)
+       and then X'First = 1 and then X'Last = Model.Num_Vars,
+     Post   => Is_Dictionary (D) and then Size >= 0.0
+   is
+      Slope, Sizes, Sums : Finite_Float;
+      Factor             : Number;
+   begin
+      Size := 0.0;
+      for I in 1 .. D.Num_Vars loop
+         Get_Slope (Model, X, I, Slope, Sizes, Sums);
+         Factor := D.Col_Scale (I) * D.Cost_Scale;
+         D.Cost (I) := Clamp (Slope * Factor);
+         D.Cost_Size (I) := Clamp (Sizes * Factor);
+         D.Cost_Sums (I) := Clamp (Sums * Factor);
+         Size := Long_Float'Max (Size, D.Cost_Size (I));
+         pragma Loop_Invariant (Size >= 0.0);
+      end loop;
+   end Set_Costs;
+
    --  The point that the values make, and the slopes of the objective there.
    --  Noise is how large the rounding errors of these can be.
    procedure Set_Slopes
@@ -471,33 +584,11 @@ is
      Post   => Is_Workspace (Work)
    is
       Part_Of_All : constant := 1.0E-13;
-      Sum, Term   : Finite_Float;
-      Sizes, Sums : Finite_Float;
-      Factor      : Number;
-      Size        : Number := 0.0;
+      Size        : Number;
    begin
       Get_Point (Model.Linear, Work.Core, Work.X);
       Drop_Dust (Model, Work);
-      for I in 1 .. Work.Num_Vars loop
-         Sum := Model.Linear.Cost (I);
-         Sizes := abs Sum;
-         Sums := 0.0;
-         for J in 1 .. Work.Num_Vars loop
-            Term := Plus_Wide (0.0, Model.Q (I, J), Work.X (J));
-            if Term /= 0.0 then
-               Sum := Plus_Wide (Sum, Term, 1.0);
-               Sizes := Plus_Wide (Sizes, abs Term, 1.0);
-               Sums := Plus_Wide (Sums, abs Term, 1.0);
-               Sums := Plus_Wide (Sums, abs Sum, 1.0);
-            end if;
-         end loop;
-         Factor := Work.Core.Col_Scale (I) * Work.Core.Cost_Scale;
-         Work.Core.Cost (I) := Clamp (Sum * Factor);
-         Work.Core.Cost_Size (I) := Clamp (Sizes * Factor);
-         Work.Core.Cost_Sums (I) := Clamp (Sums * Factor);
-         Size := Long_Float'Max (Size, Work.Core.Cost_Size (I));
-         pragma Loop_Invariant (Size >= 0.0);
-      end loop;
+      Set_Costs (Model, Work.X, Work.Core, Size);
       Set_Basic_Costs (Work.Core);
       Set_Prices (Work.Core, Phase_One => False);
       Noise := Long_Float'Min (1.0, Size * Part_Of_All);
@@ -559,6 +650,66 @@ is
       end loop;
    end Set_Own_Slopes;
 
+   --  Solves L * C * L' * X = Part, where C has the diagonal Pivot, for the
+   --  first N variables, and puts X into Part. Is_Flat: a variable without
+   --  curvature is left with a slope, and X is a way down that has none.
+   procedure Solve_Factored
+     (L         : Number_Matrix;
+      Pivot     : Number_Vector;
+      N         : Dimension;
+      Tolerance : Small_Number;
+      Part      : in out Number_Vector;
+      Is_Flat   : out Boolean)
+   with
+     Global => null,
+     Pre    => L'First (1) = 1 and then L'First (2) = 1
+       and then Pivot'First = 1 and then Part'First = 1
+       and then N <= L'Last (1) and then N <= L'Last (2)
+       and then N <= Pivot'Last and then N <= Part'Last
+   is
+      Flat : Dimension := 0;
+      Size : Number := Tolerance;
+      Sum  : Number;
+   begin
+      --  Part = Part / L'. For a variable without curvature this leaves the
+      --  slope along the way on which the others make up for it.
+      for I in 1 .. N loop
+         Sum := Part (I);
+         for K in 1 .. I - 1 loop
+            Sum := Plus_Product (Sum, -L (I, K), Part (K));
+         end loop;
+         Part (I) := Sum;
+         if Pivot (I) = 0.0 and then abs Sum > Size then
+            Flat := I;
+            Size := abs Sum;
+         end if;
+      end loop;
+
+      Is_Flat := Flat /= 0;
+      for I in 1 .. N loop
+         if Is_Flat then
+            Part (I) :=
+              (if I /= Flat then 0.0
+               elsif Part (I) > 0.0 then 1.0
+               else -1.0);
+         elsif Pivot (I) >= Pivot_Limit then
+            Part (I) := Clamp (Part (I) / Pivot (I));
+         else
+            Part (I) := 0.0;
+         end if;
+      end loop;
+
+      --  Part = Part / L
+      for I in reverse 1 .. N loop
+         Sum := Part (I);
+         if Sum /= 0.0 then
+            for K in 1 .. I - 1 loop
+               Part (K) := Plus_Product (Part (K), -L (I, K), Sum);
+            end loop;
+         end if;
+      end loop;
+   end Solve_Factored;
+
    --  The way of the free variables to the point where the objective is
    --  lowest if no bound stops them, which is at the step Reach. Is_Flat: the
    --  objective falls along the way, but has no curvature there, or almost
@@ -575,50 +726,14 @@ is
        and then Work.Num_Factored = Work.Num_Free,
      Post   => Is_Workspace (Work)
    is
-      Flat : Dimension := 0;
-      Size : Number := Tolerance;
+      Size : Number := 0.0;
       Sum  : Number;
    begin
-      --  Part = -Price / L'. For a variable without curvature this leaves the
-      --  slope along the way on which the others make up for it.
       for I in 1 .. Work.Num_Free loop
-         Sum := -Work.Core.Price (Work.Free (I));
-         for K in 1 .. I - 1 loop
-            Sum := Plus_Product (Sum, -Work.L (I, K), Work.Part (K));
-         end loop;
-         Work.Part (I) := Sum;
-         if Work.Pivot (I) = 0.0 and then abs Sum > Size then
-            Flat := I;
-            Size := abs Sum;
-         end if;
+         Work.Part (I) := -Work.Core.Price (Work.Free (I));
       end loop;
-
-      Is_Flat := Flat /= 0;
-      for I in 1 .. Work.Num_Free loop
-         if Is_Flat then
-            Work.Part (I) :=
-              (if I /= Flat then 0.0
-               elsif Work.Part (I) > 0.0 then 1.0
-               else -1.0);
-         elsif Work.Pivot (I) >= Pivot_Limit then
-            Work.Part (I) := Clamp (Work.Part (I) / Work.Pivot (I));
-         else
-            Work.Part (I) := 0.0;
-         end if;
-      end loop;
-
-      --  Part = Part / L
-      for I in reverse 1 .. Work.Num_Free loop
-         Sum := Work.Part (I);
-         if Sum /= 0.0 then
-            for K in 1 .. I - 1 loop
-               Work.Part (K) :=
-                 Plus_Product (Work.Part (K), -Work.L (I, K), Sum);
-            end loop;
-         end if;
-      end loop;
-
-      Size := 0.0;
+      Solve_Factored
+        (Work.L, Work.Pivot, Work.Num_Free, Tolerance, Work.Part, Is_Flat);
       for I in 1 .. Work.Num_Free loop
          Size := Long_Float'Max (Size, abs Work.Part (I));
       end loop;
@@ -835,8 +950,6 @@ is
    --  values and prices anew, or goes along a way that lowers the objective.
    type Action is (Stop, Look_Again, Polish_Values, Go);
 
-   subtype Correction_Count is Natural range 0 .. 2;
-
    --  Frees the column outside the basis that improves the objective most;
    --  Is_Done if there is none.
    procedure Free_Best_Column
@@ -951,13 +1064,177 @@ is
       end if;
    end End_Step;
 
+   --  Chooses what comes next: a step, in which case P.Here says which slopes
+   --  count as zero in it, or one of the other actions. If it is Stop,
+   --  Row_Price are the multipliers for the point X.
+   procedure Look_Around
+     (Model : Quadratic_Problem;
+      Work  : in out Workspace;
+      P     : in out Progress;
+      Gap   : Tolerance_Value;
+      Next  : out Action)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
+     Post   => Is_Workspace (Work) and then P.Stage = P.Stage'Old
+       and then P.Is_Chosen = (Next = Go)
+       and then P.Is_Fresh = P.Is_Fresh'Old
+       and then P.Chances <= P.Chances'Old
+       and then (if Next = Look_Again then P.Chances < P.Chances'Old)
+       and then (if Next = Polish_Values then not P.Is_Fresh
+                   or else P.Chances < P.Chances'Old)
+   is
+      Bland   : constant Boolean := P.Idle > Patience;
+      Is_Done : Boolean;
+   begin
+      Next := Go;
+      P.Here := Long_Float'Max (Work.Least_Slope, P.Noise);
+      if P.Settled >= Enough * Work.Num_Free
+        or else Is_Settled (Work, P.Here)
+      then
+         P.Settled := 0;
+         Free_Best_Column (Work, Bland, P.Here, Is_Done);
+         if Is_Done then
+            Next := (if P.Is_Fresh then Stop else Polish_Values);
+         end if;
+      end if;
+      if Next = Stop and then P.Chances > 0 then
+         P.Chances := P.Chances - 1;
+         Look_Closely (Model, Work, Gap, P.Here, Bland, P.Corrections, Next);
+         P.Here := 0.0;
+      elsif Next = Stop then
+         Set_Row_Prices (Model.Linear, Work.Core, Phase_One => False);
+      end if;
+      P.Is_Chosen := Next = Go;
+   end Look_Around;
+
+   --  A step of the free variables towards their lowest point, as far as the
+   --  bounds allow. Ending is Unbounded if it has no end, and Failed if no
+   --  free variable can take the place of the one that stops it; else it is
+   --  Stopped, which means nothing here.
+   procedure Make_Step
+     (Model     : Quadratic_Problem;
+      Work      : in out Workspace;
+      P         : in out Progress;
+      Tolerance : Small_Number;
+      Ending    : out Outcome)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
+     Post   => Is_Workspace (Work) and then P.Stage = P.Stage'Old
+   is
+      Is_Flat  : Boolean;
+      Is_Stuck : Boolean;
+      R, K     : Dimension;
+      Reach    : Number;
+      Bound    : Number;
+      Step     : Number;
+   begin
+      P.Is_Chosen := False;
+      P.Is_Fresh := False;
+      Ending := Stopped;
+      Improve_Basis (Work);
+      Factor_Free (Work);
+      Set_Direction (Work, P.Here, Is_Flat, Reach);
+      Set_Basic_Way (Work.Core);
+      if Is_Flat then
+         Set_Reach (Model, Work, Reach);
+      end if;
+      Choose_Stop
+        (Work.Core, P.Idle > Patience, Tolerance, R, K, Bound, Step);
+      if Reach < Limit and then Reach <= Step then
+         Step := Reach;
+         R := 0;
+         K := 0;
+         P.Settled := Natural'Min (P.Settled, Enough * Index'Last)
+           + (if Is_Flat then 1 else Work.Num_Free);
+      elsif R = 0 and then K = 0 then
+         Ending := Unbounded;
+         return;
+      else
+         P.Settled := 0;
+      end if;
+      P.Idle :=
+        (if Step > 1.0E-12 then 0 else Natural'Min (P.Idle, Patience) + 1);
+      Take_Step (Work, Step);
+      End_Step (Model, Work, R, K, Bound, P.Noise, Is_Stuck);
+      if Is_Stuck then
+         Ending := Failed;
+      end if;
+   end Make_Step;
+
+   --  From a feasible point to the lowest one that the free variables can
+   --  reach, again and again: a variable that comes to a bound on the way
+   --  stays there, and one that would lower the objective by leaving its bound
+   --  becomes free.
+   procedure Descend
+     (Model          : Quadratic_Problem;
+      Work           : in out Workspace;
+      P              : in out Progress;
+      Tolerance      : Small_Number;
+      Gap            : Tolerance_Value;
+      Max_Iterations : Natural;
+      Count          : in out Natural;
+      Ending         : out Outcome)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, Work) and then Is_Workspace (Work)
+       and then Count <= Max_Iterations,
+     Post   => Is_Workspace (Work) and then Count <= Max_Iterations
+       and then P.Stage = P.Stage'Old
+   is
+      Next       : Action;
+      Is_Outside : Boolean;
+   begin
+      loop
+         pragma Loop_Invariant (Is_Workspace (Work));
+         pragma Loop_Invariant (Count <= Max_Iterations);
+         pragma Loop_Invariant (P.Stage = P.Stage'Loop_Entry);
+         pragma Loop_Variant
+           (Increases => Count, Decreases => P.Chances,
+            Increases => P.Is_Fresh);
+
+         Next := Go;
+         if not P.Is_Chosen then
+            Look_Around (Model, Work, P, Gap, Next);
+         end if;
+         case Next is
+            when Stop =>
+               Ending := Optimal;
+               return;
+
+            when Look_Again =>
+               null;
+
+            when Polish_Values =>
+               Polish (Model, Work, Tolerance, P.Noise);
+               Set_Phase (Work.Core, Tolerance, Is_Outside);
+               if Is_Outside then
+                  Ending := Failed;
+                  return;
+               end if;
+               P.Settled := Enough * Work.Num_Free;
+               P.Is_Fresh := True;
+
+            when Go =>
+               if Count = Max_Iterations then
+                  Ending := Stopped;
+                  return;
+               end if;
+               Count := Count + 1;
+               Make_Step (Model, Work, P, Tolerance, Ending);
+               if Ending /= Stopped then
+                  return;
+               end if;
+         end case;
+      end loop;
+   end Descend;
+
    --  Goes to a feasible point with the simplex method, and from there to the
-   --  lowest point that the free variables can reach, again and again: a
-   --  variable that comes to a bound on the way stays there, and one that
-   --  would lower the objective by leaving its bound becomes free. Gap is the
-   --  one of the proof (Set_Shifts). If the end is Optimal, X is the point,
-   --  and Row_Price are the multipliers for it. If it is Unbounded, the way of
-   --  the values is the one that has no end.
+   --  best one, or goes on where the last Run stopped. Gap is the one of the
+   --  proof (Set_Shifts). If the end is Optimal, X is the point, and Row_Price
+   --  are the multipliers for it. If it is Unbounded, the way of the values is
+   --  the one that has no end.
    procedure Run
      (Model          : Quadratic_Problem;
       Work           : in out Workspace;
@@ -971,123 +1248,73 @@ is
      Pre    => Same_Size (Model, Work) and then Is_Workspace (Work)
        and then Count <= Max_Iterations,
      Post   => Is_Workspace (Work) and then Count <= Max_Iterations
+       and then Is_Stopped (Work) = (Ending = Stopped)
    is
-      --  After this many full steps in a row, what is left of the slopes of
-      --  the free variables is a rounding error. Settled counts the free
-      --  variables that they have settled: all of them in a step to the lowest
-      --  point, and one in a step along a way that Is_Flat.
-      Enough : constant := 3;
-
-      --  How often Look_Closely may still find another way
-      Chances     : Natural := Work.Num_Vars + Work.Num_Rows;
-      Corrections : Correction_Count := 0;
-
-      Noise      : Small_Number;
-      Here       : Small_Number;
-      Settled    : Natural range 0 .. (Enough + 1) * Index'Last := 0;
-      Idle       : Natural := 0;
-      Is_Fresh   : Boolean := True;
-      Is_Done    : Boolean;
-      Is_Flat    : Boolean;
-      Is_Outside : Boolean;
-      Is_Stuck   : Boolean;
-      Next       : Action;
-      R, K       : Dimension;
-      Reach      : Number;
-      Bound      : Number;
-      Step       : Number;
+      P : Progress := Work.Now;
    begin
-      Work.Core.Cost := [others => 0.0];
-      Work.Core.Cost_Size := [others => 0.0];
-      Work.Core.Cost_Sums := [others => 0.0];
-      Tableau.Run
-        (Model.Linear, Work.Core, Tolerance, Gap, Max_Iterations, Count,
-         Ending);
-      if Ending /= Optimal then
-         return;
+      if P.Stage = At_Start then
+         P := (Stage => To_A_Point, others => <>);
+         Work.Core.Now := (others => <>);
+         Work.Core.Cost := [others => 0.0];
+         Work.Core.Cost_Size := [others => 0.0];
+         Work.Core.Cost_Sums := [others => 0.0];
       end if;
-      Load (Model, Work, Noise);
-
-      loop
-         pragma Loop_Invariant (Is_Workspace (Work));
-         pragma Loop_Invariant (Count <= Max_Iterations);
-         pragma Loop_Variant
-           (Increases => Count, Decreases => Chances, Increases => Is_Fresh);
-
-         Here := Long_Float'Max (Work.Least_Slope, Noise);
-         Next := Go;
-         if Settled >= Enough * Work.Num_Free or else Is_Settled (Work, Here)
-         then
-            Settled := 0;
-            Free_Best_Column (Work, Idle > Patience, Here, Is_Done);
-            if Is_Done then
-               Next := (if Is_Fresh then Stop else Polish_Values);
-            end if;
+      Ending := Optimal;
+      if P.Stage = To_A_Point then
+         Tableau.Run
+           (Model.Linear, Work.Core, Tolerance, Gap, Max_Iterations, Count,
+            Ending);
+         if Ending = Optimal then
+            P :=
+              (Stage   => To_The_Best,
+               Chances => Work.Num_Vars + Work.Num_Rows,
+               others  => <>);
+            Load (Model, Work, P.Noise);
          end if;
-         if Next = Stop and then Chances > 0 then
-            Chances := Chances - 1;
-            Look_Closely
-              (Model, Work, Gap, Here, Idle > Patience, Corrections, Next);
-            Here := 0.0;
-         elsif Next = Stop then
-            Set_Row_Prices (Model.Linear, Work.Core, Phase_One => False);
-         end if;
-
-         if Next = Stop then
-            Ending := Optimal;
-            return;
-         elsif Next = Polish_Values then
-            Polish (Model, Work, Tolerance, Noise);
-            Set_Phase (Work.Core, Tolerance, Is_Outside);
-            if Is_Outside then
-               Ending := Failed;
-               return;
-            end if;
-            Settled := Enough * Work.Num_Free;
-            Is_Fresh := True;
-         elsif Next = Go and then Count = Max_Iterations then
-            Ending := Stopped;
-            return;
-         elsif Next = Go then
-            Improve_Basis (Work);
-            Factor_Free (Work);
-            Set_Direction (Work, Here, Is_Flat, Reach);
-            Set_Basic_Way (Work.Core);
-            if Is_Flat then
-               Set_Reach (Model, Work, Reach);
-            end if;
-            Choose_Stop
-              (Work.Core, Idle > Patience, Tolerance, R, K, Bound, Step);
-            Count := Count + 1;
-            Is_Fresh := False;
-            if Reach < Limit and then Reach <= Step then
-               Step := Reach;
-               R := 0;
-               K := 0;
-               Settled := Settled + (if Is_Flat then 1 else Work.Num_Free);
-            elsif R = 0 and then K = 0 then
-               Ending := Unbounded;
-               return;
-            else
-               Settled := 0;
-            end if;
-            Idle :=
-              (if Step > 1.0E-12 then 0
-               else Natural'Min (Idle, Patience) + 1);
-            Take_Step (Work, Step);
-            End_Step (Model, Work, R, K, Bound, Noise, Is_Stuck);
-            if Is_Stuck then
-               Ending := Failed;
-               return;
-            end if;
-         end if;
-      end loop;
+      end if;
+      if Ending = Optimal then
+         Descend
+           (Model, Work, P, Tolerance, Gap, Max_Iterations, Count, Ending);
+      end if;
+      if Ending /= Stopped then
+         P.Stage := At_Start;
+      end if;
+      Work.Now := P;
    end Run;
+
+   --  After a stop: the point that the method has got to, if it is feasible
+   procedure Show_Progress
+     (Model     : Quadratic_Problem;
+      Work      : Workspace;
+      Result    : in out Solve_Result;
+      Tolerance : Tolerances)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, Work) and then Is_Dictionary (Work.Core)
+       and then Same_Shape (Model.Linear, Result),
+     Post   => Result.Status in Feasible_Suboptimal | Iteration_Limit
+       and then Result.Iterations = Result.Iterations'Old
+       and then Is_Proved (Model, Result, Tolerance)
+   is
+      Count : constant Natural := Result.Iterations;
+   begin
+      Result.Status := Iteration_Limit;
+      if Work.Now.Stage = To_The_Best then
+         Show_Point (Model.Linear, Work.Core, Result.X);
+         Result.Objective := Certificates.Objective_Of (Model, Result.X);
+         Result.Dual_Bound := Unknown_Bound (Model.Linear.Sense);
+         Result.Status := Feasible_Suboptimal;
+         if not Is_Proved (Model, Result, Tolerance) then
+            Clear (Result, Iteration_Limit, Count);
+         end if;
+      end if;
+   end Show_Progress;
 
    --  Optimizes from the dictionary in Work and checks the answer. If that
    --  fails, or if rounding misled the method, the dictionary is computed
-   --  again and the method goes on from there with another tolerance.
-   procedure Continue
+   --  again and the method goes on from there with another tolerance. If the
+   --  last call stopped, the first pass is what was left of its last one.
+   procedure Optimize
      (Model          : Quadratic_Problem;
       Work           : in out Workspace;
       Result         : in out Solve_Result;
@@ -1095,38 +1322,28 @@ is
       Tolerance      : Tolerances)
    with
      Global => null,
-     Pre    => Same_Size (Model, Work) and then Is_Dictionary (Work.Core)
-       and then Same_Shape (Model.Linear, Result)
-       and then Result.Iterations = 0,
+     Pre    => Same_Size (Model, Work) and then Is_Workspace (Work)
+       and then Same_Shape (Model.Linear, Result),
      Post   => Result.Iterations <= Max_Iterations
        and then Is_Proved (Model, Result, Tolerance)
+       and then Is_Stopped (Work)
+                  = (Result.Status in Feasible_Suboptimal | Iteration_Limit)
    is
-      Is_Bent : Boolean;
-      Ending  : Outcome;
-      Count   : Natural := 0;
+      Ending : Outcome;
+      Count  : Natural := 0;
    begin
-      Find_Bend
-        (Model.Q, Work.Core.Col_Scale, Work.L, Work.Free, Work.Part,
-         Result.Ray, Is_Bent);
-      if Is_Bent and then Certificates.Verify_Nonconvex (Model, Result.Ray)
-      then
-         Result.Status := Nonconvex_Objective;
-         return;
-      end if;
-      Work.Num_Free := 0;
-      Work.Num_Factored := 0;
-
-      for Tightness in Positive range 1 .. 4 loop
+      for Pass in Work.Pass .. Passes loop
          pragma Loop_Invariant (Is_Workspace (Work));
          pragma Loop_Invariant (Count <= Max_Iterations);
+         Work.Pass := Pass;
          Work.Dust :=
-           (case Tightness is
+           (case Pass is
                when 1 => 1.0E-14, when 2 => 0.0, when 3 => 1.0E-12,
                when others => 1.0E-14);
          Work.Least_Slope :=
-           (if Tightness = 1 then Pass_Tolerance (1, Tolerance) else 0.0);
+           (if Pass = 1 then Pass_Tolerance (1, Tolerance) else 0.0);
          Run
-           (Model, Work, Pass_Tolerance (Tightness, Tolerance), Tolerance.Gap,
+           (Model, Work, Pass_Tolerance (Pass, Tolerance), Tolerance.Gap,
             Max_Iterations, Count, Ending);
          Keep_Values (Work.Core);
          Clear (Result, Numerical_Difficulties, Count);
@@ -1160,7 +1377,7 @@ is
                end if;
 
             when Stopped =>
-               Result.Status := Iteration_Limit;
+               Show_Progress (Model, Work, Result, Tolerance);
                return;
 
             when Failed =>
@@ -1169,19 +1386,63 @@ is
          Refactor (Model.Linear, Work.Core);
       end loop;
       Clear (Result, Numerical_Difficulties, Count);
-   end Continue;
+   end Optimize;
 
    --  The basis of the rows
-   procedure Start (Model : Quadratic_Problem; Work : in out Workspace)
+   procedure Start (Model : Quadratic_Problem; D : in out Dictionary)
    with
      Global => null,
-     Pre    => Same_Size (Model, Work),
-     Post   => Is_Dictionary (Work.Core)
+     Pre    => Same_Size (Model.Linear, D),
+     Post   => Is_Dictionary (D)
    is
    begin
-      Set_Scales (Model, Work);
-      Tableau.Start (Model.Linear, Work.Core);
+      Set_Scales (Model, D);
+      Tableau.Start (Model.Linear, D);
    end Start;
+
+   --  From the dictionary in Work, or from that of the rows
+   procedure Begin_Anew
+     (Model          : Quadratic_Problem;
+      Work           : in out Workspace;
+      Result         : out Solve_Result;
+      Max_Iterations : Natural;
+      Tolerance      : Tolerances;
+      Keep_Basis     : Boolean)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, Work)
+       and then Result.Num_Vars = Model.Linear.Num_Vars
+       and then Result.Num_Rows = Model.Linear.Num_Rows,
+     Post   => Result.Iterations <= Max_Iterations
+       and then Is_Proved (Model, Result, Tolerance)
+       and then Is_Stopped (Work)
+                  = (Result.Status in Feasible_Suboptimal | Iteration_Limit)
+   is
+      Is_Bent : Boolean;
+   begin
+      Clear (Result, Invalid_Model, 0);
+      Work.Pass := 1;
+      Work.Now := (others => <>);
+      if not Is_Valid (Model) then
+         return;
+      end if;
+      if not Keep_Basis or else not Work.Core.Is_Loaded
+        or else not Is_Dictionary (Work.Core)
+      then
+         Start (Model, Work.Core);
+      end if;
+      Find_Bend
+        (Model.Q, Work.Core.Col_Scale, Work.L, Work.Free, Work.Part,
+         Result.Ray, Is_Bent);
+      if Is_Bent and then Certificates.Verify_Nonconvex (Model, Result.Ray)
+      then
+         Result.Status := Nonconvex_Objective;
+         return;
+      end if;
+      Work.Num_Free := 0;
+      Work.Num_Factored := 0;
+      Optimize (Model, Work, Result, Max_Iterations, Tolerance);
+   end Begin_Anew;
 
    procedure Solve
      (Model          : Quadratic_Problem;
@@ -1191,11 +1452,8 @@ is
       Tolerance      : Types.Tolerances := Types.Default_Tolerances)
    is
    begin
-      Clear (Result, Invalid_Model, 0);
-      if Is_Valid (Model) then
-         Start (Model, Work);
-         Continue (Model, Work, Result, Max_Iterations, Tolerance);
-      end if;
+      Begin_Anew
+        (Model, Work, Result, Max_Iterations, Tolerance, Keep_Basis => False);
    end Solve;
 
    procedure Solve_Again
@@ -1206,13 +1464,26 @@ is
       Tolerance      : Types.Tolerances := Types.Default_Tolerances)
    is
    begin
-      Clear (Result, Invalid_Model, 0);
-      if Is_Valid (Model) then
-         if not Work.Core.Is_Loaded or else not Is_Dictionary (Work.Core) then
-            Start (Model, Work);
-         end if;
-         Continue (Model, Work, Result, Max_Iterations, Tolerance);
-      end if;
+      Begin_Anew
+        (Model, Work, Result, Max_Iterations, Tolerance, Keep_Basis => True);
    end Solve_Again;
+
+   procedure Continue
+     (Model          : Quadratic_Problem;
+      Work           : in out Workspace;
+      Result         : out Solve_Result;
+      Max_Iterations : Natural := 10_000;
+      Tolerance      : Types.Tolerances := Types.Default_Tolerances)
+   is
+   begin
+      if Is_Stopped (Work) and then Is_Workspace (Work)
+        and then Is_Valid (Model)
+      then
+         Clear (Result, Invalid_Model, 0);
+         Optimize (Model, Work, Result, Max_Iterations, Tolerance);
+      else
+         Solve_Again (Model, Work, Result, Max_Iterations, Tolerance);
+      end if;
+   end Continue;
 
 end Optimization.QP;

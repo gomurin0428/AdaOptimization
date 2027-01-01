@@ -14,6 +14,7 @@ package body Flow_Tests is
    use Test_Support;
 
    Paths : Natural := 0;  --  of all random networks
+   Stops : Natural := 0;  --  How often a limit ended a part of them
 
    function Cost_Between (Low, High : Integer) return Cost_Value is
      (Cost_Value (Int (Low, High)));
@@ -245,6 +246,39 @@ package body Flow_Tests is
       end if;
    end Compare_With_LP;
 
+   --  Solved in parts of any size, a network takes the same paths and has the
+   --  same answer.
+   procedure Check_Parts (Net : Network; Whole : Flow_Solution; Name : String)
+   is
+      Work  : Flow.Flow_Workspace (Net.Num_Nodes, Net.Num_Arcs);
+      Part  : Flow_Solution (Net.Num_Nodes, Net.Num_Arcs);
+      Size  : constant Positive := Int (1, 3);
+      Limit : Natural := Int (0, Size);
+      Sum   : Natural := 0;
+   begin
+      Part.Flow := [others => 7];
+      Flow.Solve (Net, Work, Part, Max_Augmentations => Limit);
+      while Flow.Is_Stopped (Work) loop
+         Stops := Stops + 1;
+         Sum := Sum + Part.Iterations;
+         Check (Part.Status = Iteration_Limit and then Part.Iterations = Limit
+                and then Is_Clean (Part),
+                Name & " in parts: " & Part.Status'Image & " after"
+                & Part.Iterations'Image & " of" & Limit'Image & " paths");
+         Limit := Int (0, Size);
+         Flow.Continue (Net, Work, Part, Max_Augmentations => Limit);
+      end loop;
+      Part.Iterations := Part.Iterations + Sum;
+      Check (Part = Whole,
+             Name & " in parts: " & Part.Status'Image & " after"
+             & Part.Iterations'Image & " paths, not " & Whole.Status'Image
+             & " after" & Whole.Iterations'Image);
+
+      --  Nothing to go on with: as if the network came again
+      Flow.Continue (Net, Work, Part);
+      Check (Part = Whole, Name & ": Continue after the end");
+   end Check_Parts;
+
    procedure Try_Network (Number : Positive) is
    begin
       Seed (Number);
@@ -310,6 +344,7 @@ package body Flow_Tests is
                    Name & ": more paths than allowed");
             Check (Is_Clean (Again), Name & ": something left after a limit");
          end if;
+         Check_Parts (Net, Answer, Name);
       end;
    end Try_Network;
 
@@ -497,6 +532,7 @@ package body Flow_Tests is
             Try (Number);
          end loop;
          Check (Paths <= 17_850, "a slower method:" & Paths'Image & " paths");
+         Check (Stops >= 17_000, "parts with a limit:" & Stops'Image);
       end if;
       Report ("flow");
    end Run;

@@ -46,26 +46,28 @@ is
    with Convention => C;
 
    type C_Solution is record
-      Status     : Integer_32;
-      Iterations : Integer_32;
-      Objective  : Long_Float;
-      Dual_Bound : Long_Float;
-      X          : Pointer;
-      Row_Dual   : Pointer;
-      Farkas     : Pointer;
-      Ray        : Pointer;
+      Status       : Integer_32;
+      Iterations   : Integer_32;
+      Can_Continue : Integer_32;
+      Reserved     : Integer_32;
+      Objective    : Long_Float;
+      Dual_Bound   : Long_Float;
+      X            : Pointer;
+      Row_Dual     : Pointer;
+      Farkas       : Pointer;
+      Ray          : Pointer;
    end record
    with Convention => C;
 
    type C_Mixed_Solution is record
-      Status     : Integer_32;
-      Nodes      : Integer_32;
-      Iterations : Integer_32;
-      Reserved   : Integer_32;
-      Objective  : Long_Float;
-      Dual_Bound : Long_Float;
-      X          : Pointer;
-      Ray        : Pointer;
+      Status       : Integer_32;
+      Nodes        : Integer_32;
+      Iterations   : Integer_32;
+      Can_Continue : Integer_32;
+      Objective    : Long_Float;
+      Dual_Bound   : Long_Float;
+      X            : Pointer;
+      Ray          : Pointer;
    end record
    with Convention => C;
 
@@ -88,12 +90,14 @@ is
    with Convention => C;
 
    type C_Flow_Solution is record
-      Status     : Integer_32;
-      Iterations : Integer_32;
-      Total      : Integer_64;
-      Flow       : Pointer;
-      Potential  : Pointer;
-      Cut        : Pointer;
+      Status       : Integer_32;
+      Iterations   : Integer_32;
+      Can_Continue : Integer_32;
+      Reserved     : Integer_32;
+      Total        : Integer_64;
+      Flow         : Pointer;
+      Potential    : Pointer;
+      Cut          : Pointer;
    end record
    with Convention => C;
 
@@ -102,6 +106,8 @@ is
       Cost, Supply, Demand           : Pointer;
       Status                         : Integer_32;
       Iterations                     : Integer_32;
+      Can_Continue                   : Integer_32;
+      Reserved                       : Integer_32;
       Total                          : Integer_64;
       Shipped                        : Pointer;
       Source_Price, Destination_Price : Pointer;
@@ -142,6 +148,15 @@ is
       Solution       : Solution_Access) return Result_Code
    with Export, Convention => C, External_Name => "adaopt_lp_solve";
 
+   function LP_Continue
+     (Problem        : Problem_Access;
+      Max_Iterations : Integer_32;
+      Tolerances     : Tolerances_Access;
+      Workspace      : Pointer;
+      Workspace_Size : Size;
+      Solution       : Solution_Access) return Result_Code
+   with Export, Convention => C, External_Name => "adaopt_lp_continue";
+
    function LP_Certify
      (Problem        : Problem_Access;
       Tolerances     : Tolerances_Access;
@@ -178,6 +193,16 @@ is
       Workspace_Size : Size;
       Solution       : Solution_Access) return Result_Code
    with Export, Convention => C, External_Name => "adaopt_qp_solve";
+
+   function QP_Continue
+     (Problem        : Problem_Access;
+      Q              : Pointer;
+      Max_Iterations : Integer_32;
+      Tolerances     : Tolerances_Access;
+      Workspace      : Pointer;
+      Workspace_Size : Size;
+      Solution       : Solution_Access) return Result_Code
+   with Export, Convention => C, External_Name => "adaopt_qp_continue";
 
    function QP_Certify
      (Problem        : Problem_Access;
@@ -219,6 +244,18 @@ is
       Solution       : Mixed_Solution_Access) return Result_Code
    with Export, Convention => C, External_Name => "adaopt_mip_solve";
 
+   function MIP_Continue
+     (Problem        : Problem_Access;
+      Is_Integer     : Pointer;
+      Max_Nodes      : Integer_32;
+      Max_Solves     : Integer_32;
+      Max_Iterations : Integer_32;
+      Tolerances     : Tolerances_Access;
+      Workspace      : Pointer;
+      Workspace_Size : Size;
+      Solution       : Mixed_Solution_Access) return Result_Code
+   with Export, Convention => C, External_Name => "adaopt_mip_continue";
+
    -----------------
    -- Assignments --
    -----------------
@@ -252,6 +289,14 @@ is
       Solution          : Flow_Solution_Access) return Result_Code
    with Export, Convention => C, External_Name => "adaopt_flow_solve";
 
+   function Flow_Continue
+     (Network           : Network_Access;
+      Max_Augmentations : Integer_32;
+      Workspace         : Pointer;
+      Workspace_Size    : Size;
+      Solution          : Flow_Solution_Access) return Result_Code
+   with Export, Convention => C, External_Name => "adaopt_flow_continue";
+
    function Flow_Verify
      (Network        : Network_Access;
       Workspace      : Pointer;
@@ -273,5 +318,14 @@ is
       Workspace_Size    : Size) return Result_Code
    with
      Export, Convention => C, External_Name => "adaopt_transportation_solve";
+
+   function Transportation_Continue
+     (Problem           : Transportation_Access;
+      Max_Augmentations : Integer_32;
+      Workspace         : Pointer;
+      Workspace_Size    : Size) return Result_Code
+   with
+     Export, Convention => C,
+     External_Name => "adaopt_transportation_continue";
 
 end Optimization_C;

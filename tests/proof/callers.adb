@@ -79,6 +79,7 @@ is
       Work           : in out LP.Workspace;
       Result         : out Solution;
       Max_Iterations : Natural;
+      Max_Parts      : Positive;
       Tolerance      : Tolerances;
       Is_Warm        : Boolean;
       Other          : Real_Vector;
@@ -91,6 +92,12 @@ is
       else
          LP.Solve (Model, Work, Result, Max_Iterations, Tolerance);
       end if;
+      for Part in 2 .. Max_Parts loop
+         pragma Loop_Invariant (Result.Iterations <= Max_Iterations);
+         pragma Loop_Invariant (LP.Is_Proved (Model, Result, Tolerance));
+         exit when not LP.Is_Stopped (Work);
+         LP.Continue (Model, Work, Result, Max_Iterations, Tolerance);
+      end loop;
       Compare (Model, Result, Tolerance, Other);
       Step := 0.0;
       if Result.Status = Unbounded_Verified then
@@ -173,11 +180,36 @@ is
       end if;
    end Compare;
 
+   --  Goes from the point of an answer along its ray.
+   procedure Follow
+     (Model     : Quadratic_Problem;
+      X, Ray    : Vector;
+      Tolerance : Tolerances;
+      Step      : Real)
+   with
+     Global => null,
+     Pre    => X'First = 1 and then X'Last = Model.Num_Vars
+       and then Ray'First = 1 and then Ray'Last = Model.Num_Vars
+       and then Certificates.Verify_Unbounded (Model, X, Ray, Tolerance)
+       and then Step >= 0.0,
+     Post   => Is_Better (Model, X, Ray, Tolerance, Step);
+
+   procedure Follow
+     (Model     : Quadratic_Problem;
+      X, Ray    : Vector;
+      Tolerance : Tolerances;
+      Step      : Real)
+   is
+   begin
+      Theorem_QP_Unbounded (Model, X, Ray, Tolerance, Step);
+   end Follow;
+
    procedure Solve_QP
      (Model          : Quadratic_Problem;
       Work           : in out QP.Workspace;
       Result         : out Solution;
       Max_Iterations : Natural;
+      Max_Parts      : Positive;
       Tolerance      : Tolerances;
       Is_Warm        : Boolean;
       Other          : Real_Vector;
@@ -189,14 +221,19 @@ is
       else
          QP.Solve (Model, Work, Result, Max_Iterations, Tolerance);
       end if;
+      for Part in 2 .. Max_Parts loop
+         pragma Loop_Invariant (Result.Iterations <= Max_Iterations);
+         pragma Loop_Invariant (QP.Is_Proved (Model, Result, Tolerance));
+         exit when not QP.Is_Stopped (Work);
+         QP.Continue (Model, Work, Result, Max_Iterations, Tolerance);
+      end loop;
       case Result.Status is
          when Optimal_Verified    =>
             Compare (Model, Result, Tolerance, Other);
          when Infeasible_Verified =>
             Compare (Model.Linear, Result, Tolerance, Other);
          when Unbounded_Verified  =>
-            Theorem_QP_Unbounded
-              (Model, Result.X, Result.Ray, Tolerance, Step);
+            Follow (Model, Result.X, Result.Ray, Tolerance, Step);
          when others              =>
             null;
       end case;
@@ -249,6 +286,7 @@ is
       Result         : out Mixed_Solution;
       Max_Solves     : Natural;
       Max_Iterations : Natural;
+      Max_Parts      : Positive;
       Tolerance      : Tolerances;
       Other          : Mixed.Point;
       Goal           : Real;
@@ -256,6 +294,19 @@ is
    is
    begin
       MIP.Solve (Model, Work, Result, Max_Solves, Max_Iterations, Tolerance);
+      for Part in 2 .. Max_Parts loop
+         pragma Loop_Invariant
+           (Result.Nodes <= Max_Solves
+            and then Result.Iterations <= Max_Iterations);
+         pragma Loop_Invariant (MIP.Is_Proved (Model, Result, Tolerance));
+         pragma Loop_Invariant
+           (if Has_All_Bounds (Model.Linear)
+            then Mixed.Holds_For_All (Model, Result)
+              and then MIP.Is_Search_Of (Model, Work));
+         exit when not MIP.Is_Stopped (Work);
+         MIP.Continue
+           (Model, Work, Result, Max_Solves, Max_Iterations, Tolerance);
+      end loop;
       pragma Assert
         (if Has_All_Bounds (Model.Linear)
            and then Mixed.Is_Solution (Model, Other)
@@ -332,10 +383,17 @@ is
       Work              : out Optimization.Flow.Flow_Workspace;
       Answer            : out Flow_Solution;
       Max_Augmentations : Natural;
+      Max_Parts         : Positive;
       Other             : Flow_Vector)
    is
    begin
       Optimization.Flow.Solve (Net, Work, Answer, Max_Augmentations);
+      for Part in 2 .. Max_Parts loop
+         pragma Loop_Invariant (Answer.Iterations <= Max_Augmentations);
+         pragma Loop_Invariant (Optimization.Flow.Is_Proved (Net, Answer));
+         exit when not Optimization.Flow.Is_Stopped (Work);
+         Optimization.Flow.Continue (Net, Work, Answer, Max_Augmentations);
+      end loop;
       if Answer.Status = Optimal_Verified
         and then Spec.Flow.Is_Flow (Net, Other)
       then

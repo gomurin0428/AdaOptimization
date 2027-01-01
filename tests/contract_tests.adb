@@ -254,11 +254,14 @@ package body Contract_Tests is
       Answer : Solution (Near (N), Near (M));
    begin
       Expect ("lp");
-      if Number = 1 then
-         LP.Solve (Model, Work, Answer, Max_Iterations => 0);
-      else
-         LP.Solve_Again (Model, Work, Answer, Max_Iterations => 0);
-      end if;
+      case Number is
+         when 1      =>
+            LP.Solve (Model, Work, Answer, Max_Iterations => 0);
+         when 2      =>
+            LP.Solve_Again (Model, Work, Answer, Max_Iterations => 0);
+         when others =>
+            LP.Continue (Model, Work, Answer, Max_Iterations => 0);
+      end case;
    end Solve_LP;
 
    procedure Solve_QP (Number : Positive) is
@@ -267,21 +270,27 @@ package body Contract_Tests is
       Answer : Solution (Near (N), Near (M));
    begin
       Expect ("qp");
-      if Number = 1 then
-         QP.Solve (Model, Work, Answer, Max_Iterations => 0);
-      else
-         QP.Solve_Again (Model, Work, Answer, Max_Iterations => 0);
-      end if;
+      case Number is
+         when 1      =>
+            QP.Solve (Model, Work, Answer, Max_Iterations => 0);
+         when 2      =>
+            QP.Solve_Again (Model, Work, Answer, Max_Iterations => 0);
+         when others =>
+            QP.Continue (Model, Work, Answer, Max_Iterations => 0);
+      end case;
    end Solve_QP;
 
    procedure Solve_MIP (Number : Positive) is
-      pragma Unreferenced (Number);
       Model  : Mixed_Problem (N, M);
       Work   : MIP.Workspace (Near (N), Near (M), 4);
       Answer : Mixed_Solution (Near (N));
    begin
       Expect ("mip");
-      MIP.Solve (Model, Work, Answer);
+      if Number = 1 then
+         MIP.Solve (Model, Work, Answer);
+      else
+         MIP.Continue (Model, Work, Answer);
+      end if;
    end Solve_MIP;
 
    procedure Check_MIP (Number : Positive) is
@@ -430,11 +439,11 @@ package body Contract_Tests is
       Answer : Flow_Solution (Near (N), Near (M));
    begin
       Expect ("flow");
-      if Number = 1 then
-         Flow.Solve (Net, Work, Answer);
-      else
-         Flow.Verify (Net, Answer, Work, Is_True);
-      end if;
+      case Number is
+         when 1      => Flow.Solve (Net, Work, Answer);
+         when 2      => Flow.Continue (Net, Work, Answer);
+         when others => Flow.Verify (Net, Answer, Work, Is_True);
+      end case;
    end Solve_Flow;
 
    procedure Find_Route (Number : Positive) is
@@ -680,9 +689,9 @@ package body Contract_Tests is
       Refuse_Others (With_Multipliers'Access, 2, "multipliers");
       Refuse_Others (With_Both'Access, 1, "a point and multipliers");
       Refuse_Others (With_Answer'Access, 8, "an answer");
-      Refuse_Others (Solve_LP'Access, 2, "an LP");
-      Refuse_Others (Solve_QP'Access, 2, "a QP");
-      Refuse_Others (Solve_MIP'Access, 1, "a MIP");
+      Refuse_Others (Solve_LP'Access, 3, "an LP");
+      Refuse_Others (Solve_QP'Access, 3, "a QP");
+      Refuse_Others (Solve_MIP'Access, 2, "a MIP");
       Refuse_Others (Check_MIP'Access, 1, "an answer for a MIP");
       Refuse_Others (Make_Knapsack'Access, 1, "a knapsack");
       Refuse_Others (Make_Lots'Access, 1, "lots");
@@ -694,7 +703,7 @@ package body Contract_Tests is
       Refuse_Others (Use_Pattern'Access, 1, "the use of a pattern");
       Refuse_Others (Assign'Access, 1, "an assignment");
       Refuse_Others (Assign_Too_Many'Access, 1, "too many rows");
-      Refuse_Others (Solve_Flow'Access, 2, "a flow");
+      Refuse_Others (Solve_Flow'Access, 3, "a flow");
       Refuse_Others (Find_Route'Access, 2, "a route");
       Refuse_Others (Transport'Access, Both, "a transportation");
       Refuse_Others (Transport_Much'Access, 1, "a large transportation");
@@ -935,6 +944,50 @@ package body Contract_Tests is
                "zeros for a QP as " & Status'Image);
          end;
       end loop;
+
+      --  A linear program that a limit has ended: a point and its value, but
+      --  no bound for the others
+      declare
+         Part : Solution (2, 1) :=
+           (2, 1, Status => Feasible_Suboptimal, X => [1.0, 1.5],
+            Objective => 2.5, Dual_Bound => Unknown_Bound (Maximize),
+            others => <>);
+      begin
+         Check (LP.Is_Proved (Model.Linear, Part, Tolerance),
+                "a feasible point of an LP");
+         Part.Objective := 3.0;
+         Check (not LP.Is_Proved (Model.Linear, Part, Tolerance),
+                "a feasible point of an LP with another value");
+         Part.Objective := 2.5;
+         Part.Dual_Bound := 3.0;
+         Check (not LP.Is_Proved (Model.Linear, Part, Tolerance),
+                "a bound without a proof");
+         Part.Dual_Bound := Unknown_Bound (Maximize);
+         Part.X := [2.5, 0.0];
+         Check (not LP.Is_Proved (Model.Linear, Part, Tolerance),
+                "a point outside of an LP");
+
+         --  (2 + X1) ** 2 / 2 is 4.5 at 1, but for the 2 that are constant.
+         Round.Q := [[1.0, 0.0], [0.0, 0.0]];
+         Round.Linear.Cost := [2.0, 0.0];
+         Part.X := [1.0, 0.0];
+         Part.Objective := 2.5;
+         Part.Dual_Bound := Unknown_Bound (Minimize);
+         Check (QP.Is_Proved (Round, Part, Tolerance),
+                "a feasible point of a QP");
+         Part.Objective := 2.0;
+         Check (not QP.Is_Proved (Round, Part, Tolerance),
+                "a feasible point of a QP with another value");
+         Part.Objective := 2.5;
+         Part.Dual_Bound := 0.0;
+         Check (not QP.Is_Proved (Round, Part, Tolerance),
+                "a bound of a QP without a proof");
+         Part.Dual_Bound := Unknown_Bound (Minimize);
+         Part.X := [-1.0, 0.0];
+         Part.Objective := -1.5;
+         Check (not QP.Is_Proved (Round, Part, Tolerance),
+                "a point outside of a QP");
+      end;
 
       --  X2 has no end any more, and X1 still is a whole number.
       Model.Linear.Upper (2) := Infinity_Bound;
