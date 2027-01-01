@@ -29,6 +29,8 @@ on:
       - 'tests/*_subprogram*.py'
       - 'tests/mutation_units.py'
       - '.github/workflows/proof.yml'
+  # Every week, from nothing: whatever is in the cache, the provers find it
+  # again.
   schedule:
     - cron: '0 18 * * 0' # Sunday 18:00 UTC (Monday 03:00 JST)
   workflow_dispatch:
@@ -74,6 +76,7 @@ jobs:
       # action saves nothing, with only a warning, once a folder has more
       # than about 120,000 files.
       - name: Restore the proof cache
+        if: ${{ github.event_name != 'schedule' || github.workflow != 'Proof' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: proof-cache-${{ matrix.shard }}.tar
@@ -97,9 +100,13 @@ jobs:
         run: >
           time make prove-singly PROOF_CACHE=proof-cache
           PROOF_UNITS="${{ steps.prove.outputs.units }}"
+      # Also in the log, with GNATprove's own table of the kinds of checks:
+      # docs/proof-report.md is made from these numbers.
       - name: Summary
         if: ${{ !cancelled() }}
-        run: python3 tests/proof_steps.py >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          python3 tests/proof_steps.py | tee -a "$GITHUB_STEP_SUMMARY"
+          head -n 20 build/proof-obj/gnatprove/gnatprove.out || true
       # Not when cancelled or timed out: a prover stopped while writing
       # leaves an entry cut short, which stops GNATprove when read.
       - name: Pack the proof cache

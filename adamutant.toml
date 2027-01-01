@@ -16,8 +16,7 @@ exclude = [
   "src/optimization-spec*.adb", "src/optimization-spec*lemmas.ads",
   "src/c_api/optimization_c_loading.adb",
 ]
-# The linker script makes the mutants in ghost packages link.
-build = "gprbuild -q -p -P optimization_tests.gpr -XADAOPT_CONTRACT_CHECKS=proved && gprbuild -q -p -P optimization_tests.gpr -largs $PWD/tests/mutation_ghost.ld"
+build = "gprbuild -q -p -P optimization_tests.gpr -XADAOPT_CONTRACT_CHECKS=proved && gprbuild -q -p -P optimization_tests.gpr"
 # One build holds all mutants of a file. With those of optimization-types.ads,
 # which every unit uses, it takes more than AdaMutant's ten minutes.
 build_timeout_ms = 3600000
@@ -48,6 +47,7 @@ break = 0
 # to the first one that fails. The fast ones find nearly every wrong result
 # (see optimization_tests.gpr); the others also run the contracts.
 [tests]
+fast_contracts = "build/bin/test_suite_fast --stop contracts"
 fast_c_api = "build/bin/test_suite_fast --stop c_api"
 fast_certificates = "build/bin/test_suite_fast --stop certificates"
 fast_flow = "build/bin/test_suite_fast --stop flow"

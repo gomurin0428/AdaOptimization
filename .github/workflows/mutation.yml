@@ -27,7 +27,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  ADAMUTANT_COMMIT: 4489d69bbcae5553470cb6d5ecdf9a3d4f27ebb9
+  ADAMUTANT_COMMIT: 5092dbe77cb61c9c33b6ac25250bdb1ff263872d
   # Set for a pull request only: where its changes start
   SINCE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
   FILES: ${{ inputs.files }}
