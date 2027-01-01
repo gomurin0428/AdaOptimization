@@ -52,6 +52,7 @@ jobs:
           python3 -m venv .venv
           .venv/bin/python -m pip install --disable-pip-version-check -r tests/differential/requirements.txt
       - name: Comparison with HiGHS
+        timeout-minutes: 10
         run: make diff-test PYTHON=.venv/bin/python
 
   # The oldest compiler that alire.toml allows
@@ -128,6 +129,7 @@ jobs:
           python -m venv .venv
           .venv/Scripts/python -m pip install --disable-pip-version-check -r tests/differential/requirements.txt
       - name: Comparison with HiGHS
+        timeout-minutes: 10
         run: .venv/Scripts/python tests/differential/run_highs_oracle.py --count "$DIFF_COUNT" --seed "$DIFF_SEED" --jobs 4
 
   macos:
@@ -155,6 +157,7 @@ jobs:
           python3 -m venv .venv
           .venv/bin/python -m pip install --disable-pip-version-check -r tests/differential/requirements.txt
       - name: Comparison with HiGHS
+        timeout-minutes: 10
         run: make diff-test PYTHON=.venv/bin/python DIFF_JOBS=3
 
   # The library as its Alire users get it (alire.toml): a new project, with

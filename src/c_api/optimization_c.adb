@@ -36,20 +36,9 @@ is
    pragma Compile_Time_Error
      (Standard'Address_Size /= 64, "the C API is for 64-bit systems");
 
-   --  A library has to leave its host alone. When it is loaded, GNAT's
-   --  runtime would take over the signals SIGILL (4), SIGABRT (6), SIGBUS (7
-   --  on Linux, 10 on macOS), SIGFPE (8) and SIGSEGV (11) of the process, and
-   --  with the last one the thread's alternate signal stack: .NET, for one,
-   --  needs them. Nothing here does. The checks for null are explicit, and
-   --  the solvers are proved to raise no exception.
-   pragma Interrupt_State (4, System);
-   pragma Interrupt_State (6, System);
-   pragma Interrupt_State (7, System);
-   pragma Interrupt_State (8, System);
-   pragma Interrupt_State (10, System);
-   pragma Interrupt_State (11, System);
-
-   --  On Windows, it would also expand the wildcards of the command line.
+   --  A library has to leave its host alone (see Optimization_C_Loading). On
+   --  Windows, GNAT's runtime would expand the wildcards of the command line
+   --  when it starts.
    Do_Argv_Expansion : constant Interfaces.C.int := 0
    with
      Export, Convention => C, External_Name => "__gnat_do_argv_expansion";

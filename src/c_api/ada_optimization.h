@@ -16,8 +16,7 @@
  * array of the length given here, which is aligned for its type, does not
  * overlap the workspace, and is not changed by anyone else during a call.
  *
- * Loading the library installs no signal handler. (On macOS, it gives the
- * thread that loads it another alternate signal stack, so do not unload it.)
+ * Loading the library starts no thread and changes nothing about signals.
  *
  * Matrices are dense and stored by rows. Indexes start at 0.
  *

@@ -10,8 +10,8 @@ library project Optimization_C is
    for Library_Name use "adaoptimization";
    for Library_Kind use "dynamic";
    for Library_Standalone use "encapsulated";
-   for Library_Interface use ("Optimization_C");
-   for Library_Auto_Init use "true";
+   for Library_Interface use ("Optimization_C", "Optimization_C_Loading");
+   for Library_Auto_Init use "false";  --  Optimization_C_Loading does it.
 
    package Compiler is
       for Local_Configuration_Pragmas use "contracts.adc";
