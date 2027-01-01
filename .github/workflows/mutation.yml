@@ -1,0 +1,207 @@
+name: Mutation
+
+on:
+  schedule:
+    - cron: '0 18 * * 6' # Saturday 18:00 UTC (Sunday 03:00 JST)
+  # The lines that a pull request changes
+  pull_request:
+    paths:
+      - 'src/**.ad[bs]'
+      - 'adamutant.toml'
+      - '.github/workflows/mutation.yml'
+  # Run by hand, it can take the files to mutate; by default it mutates every
+  # file, as every week.
+  workflow_dispatch:
+    inputs:
+      files:
+        description: Files to mutate, separated by spaces (all when empty)
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# A run by hand and the weekly run do not cancel each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  ADAMUTANT_COMMIT: 4489d69bbcae5553470cb6d5ecdf9a3d4f27ebb9
+  # Set for a pull request only: where its changes start
+  SINCE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
+  FILES: ${{ inputs.files }}
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: plan
+        run: |
+          options=(${SINCE:+--since "$SINCE"})
+          for file in $FILES; do options+=(--mutate "$file"); done
+          shards=$(python3 tests/mutation_shards.py "${options[@]}" --plan)
+          echo "$shards"
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+
+  # AdaMutant's build with Libadalang takes about 20 minutes: it happens once
+  # for all the shards, and the executable is kept.
+  adamutant:
+    name: Build AdaMutant
+    needs: plan
+    if: needs.plan.outputs.shards != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/adamutant
+          key: adamutant-${{ runner.os }}-${{ runner.arch }}-${{ env.ADAMUTANT_COMMIT }}-alr-v1
+      - name: Build AdaMutant
+        run: bash .github/scripts/install-adamutant.sh "$HOME/adamutant" "$ADAMUTANT_COMMIT"
+
+  # The proof of each mutant takes the goals it does not change from
+  # GNATprove's proof cache, which this fills. With the cache of an earlier
+  # proof of the same sources, it takes a few minutes.
+  prove:
+    name: Proof
+    needs: plan
+    if: needs.plan.outputs.shards != '[]'
+    uses: ./.github/workflows/proof.yml
+
+  mutate:
+    name: Mutants (${{ matrix.shard }})
+    needs: [plan, adamutant, prove]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/ada-prover
+          key: ada-${{ runner.os }}-${{ runner.arch }}-alr2.1.1-gnat16.1.0-gprbuild26.0.1-gnatprove16.1.0-v1
+      - name: Install Ada toolchain and GNATprove
+        run: >
+          bash .github/scripts/install-ada.sh "$HOME/ada-prover"
+          gnat_native=16.1.0 gprbuild=26.0.1 gnatprove=16.1.0
+      # From the cache that the job above filled
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/adamutant
+          key: adamutant-${{ runner.os }}-${{ runner.arch }}-${{ env.ADAMUTANT_COMMIT }}-alr-v1
+      - name: Install AdaMutant
+        run: bash .github/scripts/install-adamutant.sh "$HOME/adamutant" "$ADAMUTANT_COMMIT"
+      # What the four jobs of the proof saved in this run; without it, every
+      # mutant's proof would start cold.
+      - name: Restore the proof cache (1/4)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: proof-cache-1.tar
+          key: proof-cache-1-gnatprove16.1.0-${{ github.sha }}-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: Restore the proof cache (2/4)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: proof-cache-2.tar
+          key: proof-cache-2-gnatprove16.1.0-${{ github.sha }}-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: Restore the proof cache (3/4)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: proof-cache-3.tar
+          key: proof-cache-3-gnatprove16.1.0-${{ github.sha }}-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: Restore the proof cache (4/4)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: proof-cache-4.tar
+          key: proof-cache-4-gnatprove16.1.0-${{ github.sha }}-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: Unpack the proof cache
+        run: |
+          for shard in 1 2 3 4; do
+            tar -xf proof-cache-$shard.tar
+            rm proof-cache-$shard.tar
+          done
+          find proof-cache -type f | wc -l
+      # The report of the last run for the same pull request: the mutants on
+      # lines that have not changed since and that were detected then do not
+      # run again. Every other run starts afresh.
+      - name: Restore the last report
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .adamutant/last
+          key: mutation-report-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: mutation-report-${{ github.ref }}-
+      # A shard stopped by the time limit reports what it has rather than
+      # failing; an AdaMutant error fails it in the Report step.
+      - name: Mutate
+        timeout-minutes: 320
+        continue-on-error: true
+        env:
+          PROOF_CACHE: ${{ github.workspace }}/proof-cache
+        run: |
+          options=(${SINCE:+--since "$SINCE"})
+          for file in $FILES; do options+=(--mutate "$file"); done
+          last=.adamutant/last/mutation-report.json
+          python3 tests/mutation_shards.py "${options[@]}" ${{ matrix.shard }} \
+            --concurrency 4 $([ -f "$last" ] && echo "--baseline $last")
+      # The job below adds up the reports of all the shards.
+      - name: Report
+        if: ${{ !cancelled() }}
+        run: env -u GITHUB_STEP_SUMMARY python3 tests/mutation_survivors.py
+      - name: Keep the report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-shard-${{ strategy.job-index }}
+          path: |
+            .adamutant/reports/
+            .adamutant/console.txt
+            .adamutant/status
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+  report:
+    name: Report
+    needs: [plan, mutate]
+    if: ${{ !cancelled() && needs.mutate.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutation-shard-*
+          path: shards
+      - name: Report
+        run: python3 tests/mutation_survivors.py --merge .adamutant/last shards/*
+      - name: Keep the report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-report
+          path: .adamutant/last/
+          include-hidden-files: true
+          if-no-files-found: ignore
+      - name: Save the report for the next run
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .adamutant/last
+          key: mutation-report-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}

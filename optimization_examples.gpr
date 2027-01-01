@@ -1,0 +1,17 @@
+with "optimization.gpr";
+
+project Optimization_Examples is
+   for Languages use ("Ada");
+   for Source_Dirs use ("examples");
+   for Object_Dir use "build/example-obj";
+   for Exec_Dir use "build/bin";
+   for Main use
+     ("vision_head_assignment.adb", "cutting_stock_1d.adb",
+      "actuator_mpc_step.adb", "benchmark.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-O2", "-gnat2022", "-gnatW8", "-gnata", "-gnatwa",
+         "-ffp-contract=off");
+   end Compiler;
+end Optimization_Examples;

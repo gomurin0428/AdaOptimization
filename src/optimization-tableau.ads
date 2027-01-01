@@ -1,0 +1,447 @@
+pragma Ada_2022;  --  A caller's project may be Ada 2012.
+
+with Optimization.Types;
+
+--  The dictionary of the simplex method, for the solvers of linear and of
+--  quadratic programs, and the simplex method itself.
+--
+--  Nothing here is proved to find an optimum. What is proved is that every
+--  step ends, stays within its arrays and overflows nothing; the answers are
+--  for Optimization.Certificates to check.
+private package Optimization.Tableau
+  with SPARK_Mode, Always_Terminates
+is
+   use Optimization.Types;
+
+   -------------
+   -- Numbers --
+   -------------
+
+   --  Every number of the dictionary. Results are clamped to this range, so
+   --  that no operation can overflow; a clamped number is wrong, which the
+   --  check of the answer finds.
+   Limit : constant := 1.0E100;
+   subtype Number is Long_Float range -Limit .. Limit;
+
+   type Number_Matrix is
+     array (Positive range <>, Positive range <>) of Number;
+   type Number_Vector is array (Positive range <>) of Number;
+
+   --  Powers of two, so that scaling does not round
+   subtype Scale_Factor is Long_Float range 2.0 ** (-70) .. 2.0 ** 70;
+   type Scale_Vector is array (Positive range <>) of Scale_Factor;
+
+   --  A scaled bound of this size is no bound.
+   No_Bound : constant := Limit;
+
+   --  Smaller pivots would magnify rounding errors too much.
+   Pivot_Floor : constant := 1.0E-9;
+
+   --  After this many pivots T is computed from A again.
+   Refresh_Interval : constant := 100;
+
+   --  How long the objective may stand still before the search for the next
+   --  pivot changes to Bland's rule, which cannot cycle
+   Patience : constant := 30;
+
+   function Clamp (X : Long_Float) return Number is
+     (if X > Limit then Limit elsif X < -Limit then -Limit else X)
+   with Global => null;
+
+   function Plus_Product (S, A, B : Number) return Number is
+     (Clamp (S + A * B))
+   with Global => null;
+
+   --  A tolerance
+   subtype Slack_Size is Long_Float range 0.0 .. 1.0;
+
+   --  What a multiplier, and a reduced cost, are at least if they are more
+   --  than rounding errors, relative to the sizes of the terms of their sums.
+   --  The second one leaves room below the tolerance of the certificates.
+   Row_Noise : constant := 1.0E-14;
+   Col_Noise : constant := 1.0E-12;
+
+   function Has_Low (Low : Number) return Boolean is (Low > -No_Bound);
+   function Has_High (High : Number) return Boolean is (High < No_Bound);
+
+   --  How far a value may be beyond Bound and count as within it
+   function Margin (Bound : Number; Slack : Slack_Size) return Number is
+     (Slack * Long_Float'Max (1.0, abs Bound))
+   with Global => null;
+
+   --  How far a value may be beyond its bound in each of the passes that a
+   --  solver makes until an answer proves right. The last pass allows nearly
+   --  as much as the check of the answer.
+   function Pass_Slack (Pass : Positive; Slack : Tolerances) return Slack_Size
+   is
+     (case Pass is
+         when 1 | 2  => Long_Float'Min (1.0E-9, 0.1 * Slack.Primal),
+         when 3      => Long_Float'Min (1.0E-11, 0.01 * Slack.Primal),
+         when others => 0.9 * Slack.Primal)
+   with Global => null;
+
+   --  The power of two (between 2 ** (-31) and 2 ** 31) that brings the
+   --  geometric mean of two sizes closest to one, or 1.0 if one of them is
+   --  zero
+   function Balance (Least, Greatest : Number) return Scale_Factor
+   with
+     Global => null,
+     Post   => Balance'Result in 2.0 ** (-31) .. 2.0 ** 31;
+
+   --------------------
+   -- The dictionary --
+   --------------------
+
+   --  1 .. Num_Vars are the variables X; the rest are the rows A * X.
+   subtype Variable is Positive range 1 .. 2 * Max_Dimension;
+   type Variable_Vector is array (Positive range <>) of Variable;
+
+   --  A variable outside the basis is at one of its bounds, at zero if it has
+   --  none, or anywhere: only a quadratic objective needs Between.
+   type Place is (Basic, At_Lower, At_Upper, At_Zero, Between);
+   type Place_Vector is array (Positive range <>) of Place;
+
+   --  Each basic variable as a sum over the others,
+   --    B_Value (I) = sum of T (I, J) * N_Value (J).
+   --  There is no constant term, since the rows are variables with bounds of
+   --  their own. T thus depends on A and on the basis only, which is what
+   --  solving again with other bounds or costs relies on.
+   type Dictionary (Num_Vars : Index; Num_Rows : Dimension) is record
+      T : Number_Matrix (1 .. Num_Rows, 1 .. Num_Vars) :=
+        [others => [others => 0.0]];
+
+      --  The variable of each row and each column of T
+      B_Var : Variable_Vector (1 .. Num_Rows) := [others => 1];
+      N_Var : Variable_Vector (1 .. Num_Vars) := [others => 1];
+
+      --  Where the variables X and the rows are
+      Col_Place : Place_Vector (1 .. Num_Vars) := [others => At_Zero];
+      Row_Place : Place_Vector (1 .. Num_Rows) := [others => At_Zero];
+
+      --  The values that Keep_Values found the last time
+      Col_Value : Number_Vector (1 .. Num_Vars) := [others => 0.0];
+      Row_Value : Number_Vector (1 .. Num_Rows) := [others => 0.0];
+
+      B_Value, B_Low, B_High : Number_Vector (1 .. Num_Rows) :=
+        [others => 0.0];
+      N_Value, N_Low, N_High : Number_Vector (1 .. Num_Vars) :=
+        [others => 0.0];
+
+      --  The costs of the variables X, and the sizes of the terms that these
+      --  are sums of; the costs of the basic variables in the phase at hand,
+      --  and what a unit of each of the others adds to the cost if the basic
+      --  ones follow it
+      Cost, Cost_Size : Number_Vector (1 .. Num_Vars) := [others => 0.0];
+      B_Cost          : Number_Vector (1 .. Num_Rows) := [others => 0.0];
+      Price           : Number_Vector (1 .. Num_Vars) := [others => 0.0];
+
+      --  The same from A itself, in place of T, when the method comes to its
+      --  end: the multipliers of the rows, what they leave of the costs of
+      --  the variables X, and the sizes of the terms of these sums
+      Row_Price           : Number_Vector (1 .. Num_Rows) := [others => 0.0];
+      Col_Price, Col_Size : Number_Vector (1 .. Num_Vars) := [others => 0.0];
+      Noise               : Number_Vector (1 .. Num_Vars) := [others => 0.0];
+
+      --  The way that the values go next
+      B_Way : Number_Vector (1 .. Num_Rows) := [others => 0.0];
+      N_Way : Number_Vector (1 .. Num_Vars) := [others => 0.0];
+
+      --  X (J) = Col_Scale (J) * its scaled value; the scaled value of row I
+      --  is Row_Scale (I) * its value.
+      Col_Scale  : Scale_Vector (1 .. Num_Vars) := [others => 1.0];
+      Row_Scale  : Scale_Vector (1 .. Num_Rows) := [others => 1.0];
+      Cost_Scale : Scale_Factor := 1.0;
+
+      --  Pivots since T was last computed from A; T is a dictionary only if
+      --  Is_Loaded.
+      Pivots    : Natural := 0;
+      Is_Loaded : Boolean := False;
+   end record;
+
+   --  Every variable of the dictionary exists.
+   function Is_Dictionary (D : Dictionary) return Boolean is
+     ((for all I in 1 .. D.Num_Rows =>
+         D.B_Var (I) <= D.Num_Vars + D.Num_Rows)
+      and then
+      (for all J in 1 .. D.Num_Vars =>
+         D.N_Var (J) <= D.Num_Vars + D.Num_Rows))
+   with Global => null;
+
+   function Is_Row (D : Dictionary; V : Variable) return Boolean is
+     (V > D.Num_Vars)
+   with Global => null;
+
+   function Same_Size (Model : Dense_Problem; D : Dictionary) return Boolean
+   is
+     (D.Num_Vars = Model.Num_Vars and then D.Num_Rows = Model.Num_Rows)
+   with Global => null;
+
+   function Place_Of (D : Dictionary; V : Variable) return Place is
+     (if Is_Row (D, V) then D.Row_Place (V - D.Num_Vars)
+      else D.Col_Place (V))
+   with
+     Global => null,
+     Pre    => V <= D.Num_Vars + D.Num_Rows;
+
+   procedure Put (D : in out Dictionary; V : Variable; Where : Place)
+   with
+     Global => null,
+     Pre    => V <= D.Num_Vars + D.Num_Rows and then Is_Dictionary (D),
+     Post   => Is_Dictionary (D);
+
+   --  These bring the elements of each row, those of column J, or the
+   --  largest cost close to one.
+
+   procedure Scale_Rows (Model : Dense_Problem; D : in out Dictionary)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D);
+
+   procedure Scale_Column
+     (Model : Dense_Problem; D : in out Dictionary; J : Index)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D) and then J <= D.Num_Vars;
+
+   procedure Scale_Costs (Model : Dense_Problem; D : in out Dictionary)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D);
+
+   --  All of these, for a linear program
+   procedure Set_Scales (Model : Dense_Problem; D : in out Dictionary)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D);
+
+   --  The costs of Model for minimization
+   procedure Set_Costs (Model : Dense_Problem; D : in out Dictionary)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D) and then Is_Dictionary (D),
+     Post   => Is_Dictionary (D);
+
+   --  The basis of the rows, for Set_Bounds with every variable X at its
+   --  lower bound
+   procedure Start (Model : Dense_Problem; D : in out Dictionary)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D),
+     Post   => Is_Dictionary (D);
+
+   --  Exchanges the variables of row R and column Q in T and, as a further
+   --  row, in Price.
+   procedure Exchange (D : in out Dictionary; R, Q : Index)
+   with
+     Global => null,
+     Pre    => R <= D.Num_Rows and then Q <= D.Num_Vars
+       and then abs D.T (R, Q) >= Pivot_Floor
+       and then Is_Dictionary (D),
+     Post   => Is_Dictionary (D);
+
+   --  Computes T from A again for the same basis. A variable that would need
+   --  too small a pivot stays out of it; Set_Bounds then finds a place for it.
+   procedure Refactor (Model : Dense_Problem; D : in out Dictionary)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D),
+     Post   => Is_Dictionary (D);
+
+   --  The values of the variables outside the basis, for Set_Bounds after a
+   --  Refactor
+   procedure Keep_Values (D : in out Dictionary)
+   with
+     Global => null,
+     Pre    => Is_Dictionary (D),
+     Post   => Is_Dictionary (D);
+
+   --  Puts every variable outside the basis at one of its bounds, the one it
+   --  was at if that still exists, or as close to its kept value as its
+   --  bounds allow if it is Between them. The others become Basic.
+   procedure Set_Bounds (Model : Dense_Problem; D : in out Dictionary)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D) and then Is_Dictionary (D),
+     Post   => Is_Dictionary (D);
+
+   procedure Set_Values (D : in out Dictionary)
+   with
+     Global => null,
+     Pre    => Is_Dictionary (D),
+     Post   => Is_Dictionary (D);
+
+   --  Phase one is the way to a feasible point: its cost is the sum of the
+   --  distances of the basic variables from their bounds.
+   procedure Set_Phase
+     (D : in out Dictionary; Slack : Slack_Size; Phase_One : out Boolean)
+   with
+     Global => null,
+     Pre    => Is_Dictionary (D),
+     Post   => Is_Dictionary (D);
+
+   --  The costs of the basic variables in phase two
+   procedure Set_Basic_Costs (D : in out Dictionary)
+   with
+     Global => null,
+     Pre    => Is_Dictionary (D),
+     Post   => Is_Dictionary (D);
+
+   --  The prices for the costs of the basic variables
+   procedure Set_Prices (D : in out Dictionary; Phase_One : Boolean)
+   with
+     Global => null,
+     Pre    => Is_Dictionary (D),
+     Post   => Is_Dictionary (D);
+
+   --  Row_Price for the costs of the phase at hand, from Price. Corrections
+   --  make up for the error of T: they bring the reduced costs of the basic
+   --  variables back to zero. What is no more than a rounding error becomes
+   --  zero.
+   procedure Set_Row_Prices
+     (Model : Dense_Problem; D : in out Dictionary; Phase_One : Boolean)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D) and then Is_Dictionary (D),
+     Post   => Is_Dictionary (D);
+
+   --  Price from Row_Price and A, with the same treatment of rounding errors
+   procedure Set_True_Prices
+     (Model : Dense_Problem; D : in out Dictionary; Phase_One : Boolean)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D) and then Is_Dictionary (D),
+     Post   => Is_Dictionary (D);
+
+   -----------------------
+   -- Steps and answers --
+   -----------------------
+
+   --  The column whose change lowers the cost fastest per unit, or with
+   --  Bland's rule the first variable that lowers it at all; 0 if none does.
+   procedure Choose_Column
+     (D     : Dictionary;
+      Bland : Boolean;
+      Slack : Slack_Size;
+      Q     : out Dimension;
+      Rises : out Boolean)
+   with
+     Global => null,
+     Pre    => Is_Dictionary (D),
+     Post   => Q <= D.Num_Vars;
+
+   --  What stops the way of the values first: the variable of row R or that
+   --  of column K at its bound Stop (the other one is 0), or nothing if both
+   --  are 0. Among the rows that stop it at almost the same step, the one
+   --  that moves fastest is taken (Harris), or the first variable with
+   --  Bland's rule; a column comes before any row.
+   procedure Choose_Stop
+     (D     : Dictionary;
+      Bland : Boolean;
+      Slack : Slack_Size;
+      R, K  : out Dimension;
+      Stop  : out Number;
+      Step  : out Number)
+   with
+     Global => null,
+     Pre    => Is_Dictionary (D),
+     Post   => R <= D.Num_Rows and then K <= D.Num_Vars
+       and then (if R /= 0 then abs D.B_Way (R) >= Pivot_Floor);
+
+   --  The way of the basic variables that follows from that of the others
+   procedure Set_Basic_Way (D : in out Dictionary)
+   with
+     Global => null,
+     Pre    => Is_Dictionary (D),
+     Post   => Is_Dictionary (D);
+
+   --  Moves all values by Step along their way.
+   procedure Advance (D : in out Dictionary; Step : Number)
+   with
+     Global => null,
+     Pre    => Is_Dictionary (D),
+     Post   => Is_Dictionary (D) and then D.T = D.T'Old;
+
+   --  Column K stays at its bound Stop.
+   procedure Stop_Column (D : in out Dictionary; K : Index; Stop : Number)
+   with
+     Global => null,
+     Pre    => K <= D.Num_Vars and then Is_Dictionary (D),
+     Post   => Is_Dictionary (D);
+
+   --  The variable of row R stays at its bound Stop, outside the basis; that
+   --  of column Q takes its place.
+   procedure Swap (D : in out Dictionary; R, Q : Index; Stop : Number)
+   with
+     Global => null,
+     Pre    => R <= D.Num_Rows and then Q <= D.Num_Vars
+       and then abs D.T (R, Q) >= Pivot_Floor
+       and then Is_Dictionary (D),
+     Post   => Is_Dictionary (D);
+
+   type Outcome is (Optimal, Infeasible, Unbounded, Stopped, Failed);
+
+   --  The simplex method: pivots until the basis is optimal for Cost or
+   --  proves something else, or until Count is Max_Iterations. If the end is
+   --  Unbounded, the way of the values is the one that has no end.
+   procedure Run
+     (Model          : Dense_Problem;
+      D              : in out Dictionary;
+      Slack          : Slack_Size;
+      Max_Iterations : Natural;
+      Count          : in out Natural;
+      Ending         : out Outcome)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D) and then Is_Dictionary (D)
+       and then Count <= Max_Iterations,
+     Post   => Is_Dictionary (D) and then Count <= Max_Iterations;
+
+   --  S + A * B, clamped to the range of an answer
+   function Plus_Wide (S, A, B : Finite_Float) return Finite_Float is
+     (Long_Float'Max
+        (Finite_Float'First, Long_Float'Min (Finite_Float'Last, S + A * B)))
+   with Global => null;
+
+   --  An answer without any numbers, set part by part: an aggregate of this
+   --  size would need memory of its own.
+   procedure Clear
+     (Answer     : out Solution;
+      Status     : Solve_Status;
+      Iterations : Natural)
+   with
+     Global => null,
+     Post   => Answer.Status = Status and then Answer.Iterations = Iterations;
+
+   --  X from the values of the dictionary. The variables outside the basis
+   --  are exactly at their bounds. Corrections of the others make up for the
+   --  error of T: they bring each row outside the basis back to its value.
+   --  Uses Price for them.
+   procedure Get_Point
+     (Model : Dense_Problem; D : in out Dictionary; X : in out Vector)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D) and then Is_Dictionary (D)
+       and then X'First = 1 and then X'Last = Model.Num_Vars,
+     Post   => Is_Dictionary (D);
+
+   --  The multipliers of the rows, Row_Price, in the units of the problem and
+   --  times Factor
+   procedure Get_Multipliers
+     (D : Dictionary; Factor : Number; Y : out Vector)
+   with
+     Global => null,
+     Pre    => Y'First = 1 and then Y'Last = D.Num_Rows;
+
+   --  The way of the values as one of the variables X. Corrections make up
+   --  for the error of T: they keep the rows outside the basis in place.
+   --  What is no more than a rounding error, or would leave a bound, becomes
+   --  zero. Uses Price and Noise.
+   procedure Get_Ray
+     (Model : Dense_Problem; D : in out Dictionary; Ray : in out Vector)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, D) and then Is_Dictionary (D)
+       and then Ray'First = 1 and then Ray'Last = Model.Num_Vars,
+     Post   => Is_Dictionary (D);
+
+end Optimization.Tableau;

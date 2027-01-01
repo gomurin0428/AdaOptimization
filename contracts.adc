@@ -1,0 +1,26 @@
+--  The run-time checks of the library build (ADAOPT_CONTRACT_CHECKS=proved,
+--  the default). The preconditions of the packages that callers use are
+--  checked in every build: Assertion_Policy pragmas in those packages say so,
+--  and guard the core against its callers. Everything else (internal
+--  preconditions, postconditions, ghost code, loop invariants, assertions)
+--  is proved by GNATprove and ignored here. No ghost code runs, and with it
+--  nothing of Ada.Numerics.Big_Numbers, which allocates memory: a program
+--  contains that package, since the specifications name it, but does not call
+--  it.
+--
+--  -XADAOPT_CONTRACT_CHECKS=all, and the test build, check every contract but
+--  those that the source itself marks as never run.
+pragma Assertion_Policy
+  (Pre => Ignore,
+   Pre'Class => Ignore,
+   Post => Ignore,
+   Post'Class => Ignore,
+   Refined_Post => Ignore,
+   Contract_Cases => Ignore,
+   Assert => Ignore,
+   Assert_And_Cut => Ignore,
+   Assume => Ignore,
+   Loop_Invariant => Ignore,
+   Loop_Variant => Ignore,
+   Subprogram_Variant => Ignore,
+   Ghost => Ignore);

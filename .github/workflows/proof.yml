@@ -1,0 +1,113 @@
+name: Proof
+
+on:
+  # On main too, so that main's proof cache, the one a new pull request starts
+  # from, follows main: a pull request can read only its own caches and
+  # main's. With the cache, this proves only what a change affects.
+  push:
+    branches: [main]
+    paths:
+      - 'src/*'
+      - 'proof.gpr'
+      - 'Makefile'
+      - 'tests/proof/*'
+      - 'tests/proof_*'
+      - 'tests/prove_singly.py'
+      - 'tests/mutant_prove.py'
+      - 'tests/*_subprogram*.py'
+      - 'tests/mutation_units.py'
+      - '.github/workflows/proof.yml'
+  pull_request:
+    paths:
+      - 'src/*'
+      - 'proof.gpr'
+      - 'Makefile'
+      - 'tests/proof/*'
+      - 'tests/proof_*'
+      - 'tests/prove_singly.py'
+      - 'tests/mutant_prove.py'
+      - 'tests/*_subprogram*.py'
+      - 'tests/mutation_units.py'
+      - '.github/workflows/proof.yml'
+  schedule:
+    - cron: '0 18 * * 0' # Sunday 18:00 UTC (Monday 03:00 JST)
+  workflow_dispatch:
+  # As the first part of the workflow Mutation
+  workflow_call:
+
+permissions:
+  contents: read
+
+# A running proof after a merge is not cancelled by the next merge, so it
+# saves main's cache; GitHub still keeps only one waiting run, and other runs
+# cancel as before.
+concurrency:
+  group: proof-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+jobs:
+  prove:
+    name: GNATprove (${{ matrix.shard }}/4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      PACKED: proof-cache-${{ matrix.shard }}.tar
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/ada-prover
+          key: ada-${{ runner.os }}-${{ runner.arch }}-alr2.1.1-gnat16.1.0-gprbuild26.0.1-gnatprove16.1.0-v1
+      - name: Install Ada toolchain and GNATprove
+        run: >
+          bash .github/scripts/install-ada.sh "$HOME/ada-prover"
+          gnat_native=16.1.0 gprbuild=26.0.1 gnatprove=16.1.0
+      # GNATprove's proof cache: the results of proof goals that have not
+      # changed come from it instead of the provers. A branch reads the
+      # newest cache of its own or of main, and saves a new one, even after
+      # a failed proof, whose finished goals are still worth keeping. It is
+      # packed into one file, because it has a file for each result: the
+      # action saves nothing, with only a warning, once a folder has more
+      # than about 120,000 files.
+      - name: Restore the proof cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: proof-cache-${{ matrix.shard }}.tar
+          key: proof-cache-${{ matrix.shard }}-gnatprove16.1.0-${{ github.sha }}-${{ github.run_id }}
+          restore-keys: proof-cache-${{ matrix.shard }}-gnatprove16.1.0-
+      - name: Unpack the proof cache
+        run: |
+          mkdir -p proof-cache
+          if [ -f "$PACKED" ]; then tar -xf "$PACKED"; fi
+          find proof-cache -type f | wc -l
+      - name: Prove
+        id: prove
+        run: |
+          units=$(python3 tests/proof_shards.py ${{ matrix.shard }}/4)
+          echo "$units"
+          time make prove PROOF_CACHE=proof-cache PROOF_UNITS="$units"
+          echo "units=$units" >> "$GITHUB_OUTPUT"
+      # With the limits of tests/proof_limits.txt: the workflow Mutation needs
+      # them to suffice, and finds the results in the cache.
+      - name: Prove each subprogram alone
+        run: >
+          time make prove-singly PROOF_CACHE=proof-cache
+          PROOF_UNITS="${{ steps.prove.outputs.units }}"
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: python3 tests/proof_steps.py >> "$GITHUB_STEP_SUMMARY"
+      # Not when cancelled or timed out: a prover stopped while writing
+      # leaves an entry cut short, which stops GNATprove when read.
+      - name: Pack the proof cache
+        if: ${{ !cancelled() }}
+        run: tar -cf "$PACKED" proof-cache
+      - name: Save the proof cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: proof-cache-${{ matrix.shard }}.tar
+          key: proof-cache-${{ matrix.shard }}-gnatprove16.1.0-${{ github.sha }}-${{ github.run_id }}

@@ -1,0 +1,9 @@
+<Project>
+
+  <!-- Everything that is built goes to build/, like the rest. -->
+  <PropertyGroup>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)../../build/csharp/bin/</BaseOutputPath>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)../../build/csharp/obj/</BaseIntermediateOutputPath>
+  </PropertyGroup>
+
+</Project>

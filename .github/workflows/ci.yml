@@ -1,0 +1,221 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE-*']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE-*']
+  # Every week, with random problems that no run before had
+  schedule:
+    - cron: '0 16 * * 0' # Sunday 16:00 UTC (Monday 01:00 JST)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ADA_TOOLCHAIN: gnat_native=16.1.0 gprbuild=26.0.1
+  TOOLCHAIN_KEY: alr2.1.1-gnat16.1.0-gprbuild26.0.1-v1
+  # The random problems for the comparison with HiGHS: the same ones for every
+  # change, and others in the weekly run, whose log says how to repeat one.
+  DIFF_SEED: ${{ github.event_name == 'schedule' && github.run_number || 1 }}
+  DIFF_COUNT: ${{ github.event_name == 'schedule' && 2000 || 300 }}
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/ada-toolchain
+          key: ada-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN_KEY }}
+      - name: Install Ada toolchain
+        run: bash .github/scripts/install-ada.sh "$HOME/ada-toolchain" $ADA_TOOLCHAIN
+      - name: Strict builds, source, stack and heap checks
+        run: make check
+      - name: Tests
+        run: make -j6 --output-sync test
+      - name: Tests of the C API from C and C#
+        run: make c-test csharp-test
+      - name: Examples
+        run: make example
+      - name: Install HiGHS
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --disable-pip-version-check -r tests/differential/requirements.txt
+      - name: Comparison with HiGHS
+        timeout-minutes: 10
+        run: make diff-test PYTHON=.venv/bin/python
+
+  # The oldest compiler that alire.toml allows
+  linux-gnat-14:
+    name: Linux (GNAT 14)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/ada-toolchain-14
+          key: ada-${{ runner.os }}-${{ runner.arch }}-alr2.1.1-gnat14.2.1-gprbuild25.0.1-v1
+      - name: Install Ada toolchain
+        run: bash .github/scripts/install-ada.sh "$HOME/ada-toolchain-14" gnat_native=14.2.1 gprbuild=25.0.1
+      - name: Strict builds
+        run: |
+          for project in optimization.gpr optimization_c.gpr optimization_tests.gpr optimization_examples.gpr; do
+            gprbuild -p -P "$project" -cargs:Ada -gnatwe
+          done
+          gprbuild -p -P optimization_tests.gpr -XADAOPT_CONTRACT_CHECKS=proved -cargs:Ada -gnatwe
+      - name: Tests
+        run: make -j6 --output-sync test
+      - name: Tests of the C API from C
+        run: make c-test
+
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/ada-toolchain
+          key: ada-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN_KEY }}
+      - name: Install Ada toolchain
+        run: bash .github/scripts/install-ada.sh "$HOME/ada-toolchain" $ADA_TOOLCHAIN
+      # The commands of "make check"; the runner's make would use cmd.exe.
+      - name: Strict builds, source, stack and heap checks
+        run: |
+          gprbuild -p -P optimization.gpr --subdirs=embedded -cargs:Ada -gnatwe -fcallgraph-info=su -gnatec="$(cygpath -m "$PWD")/tests/embedded.adc"
+          python tests/check_footprint.py build/obj/embedded
+          python tests/check_sources.py
+          gprbuild -p -P optimization.gpr -XADAOPT_CONTRACT_CHECKS=all --subdirs=ada2012 -cargs:Ada -gnatwe -gnat2012
+          for project in optimization_c.gpr optimization_tests.gpr optimization_examples.gpr optimization_c_tests.gpr; do
+            gprbuild -p -P "$project" -cargs:Ada -gnatwe
+          done
+          gprbuild -p -P optimization_tests.gpr -XADAOPT_CONTRACT_CHECKS=proved -cargs:Ada -gnatwe
+      - name: Tests
+        run: |
+          pids=()
+          for group in contracts certificates flow lp mip qp c_api; do
+            ./build/bin/test_suite.exe "$group" & pids+=($!)
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          ./build/bin/test_suite_fast.exe
+      - name: Tests of the C API from C and C#
+        run: |
+          export PATH="$PWD/build/c-lib:$PATH"
+          ./build/bin/test_c_api.exe
+          dotnet run --project tests/csharp/test_csharp.csproj -c Release
+      - name: Examples
+        run: |
+          ./build/bin/vision_head_assignment.exe
+          ./build/bin/cutting_stock_1d.exe
+          ./build/bin/actuator_mpc_step.exe
+          ./build/bin/benchmark.exe
+      - name: Install HiGHS
+        run: |
+          python -m venv .venv
+          .venv/Scripts/python -m pip install --disable-pip-version-check -r tests/differential/requirements.txt
+      - name: Comparison with HiGHS
+        timeout-minutes: 10
+        run: .venv/Scripts/python tests/differential/run_highs_oracle.py --count "$DIFF_COUNT" --seed "$DIFF_SEED" --jobs 4
+
+  macos:
+    name: macOS
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/ada-toolchain
+          key: ada-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN_KEY }}
+      - name: Install Ada toolchain
+        run: bash .github/scripts/install-ada.sh "$HOME/ada-toolchain" $ADA_TOOLCHAIN
+      - name: Strict builds, source, stack and heap checks
+        run: make check
+      - name: Tests
+        run: make -j3 test
+      - name: Tests of the C API from C and C#
+        run: make c-test csharp-test
+      - name: Examples
+        run: make example
+      - name: Install HiGHS
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --disable-pip-version-check -r tests/differential/requirements.txt
+      - name: Comparison with HiGHS
+        timeout-minutes: 10
+        run: make diff-test PYTHON=.venv/bin/python DIFF_JOBS=3
+
+  # The library as its Alire users get it (alire.toml): a new project, with
+  # the defaults of Alire and GNAT, uses the crate. The validation profile has
+  # warnings as errors and checks assertions, so the compiler also reads the
+  # contracts without contracts.adc.
+  alire:
+    name: Alire crate (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, macos-15, macos-15-intel]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # With the newest GNAT and GPRbuild of Alire's index
+      - name: Install Alire
+        run: |
+          alr=$(bash .github/scripts/fetch-alr.sh "$(mktemp -d)")
+          "$alr" -n settings --global --set msys2.do_not_install true
+          "$alr" -n toolchain --select gnat_native gprbuild
+          bin=$(dirname "$alr")
+          if command -v cygpath > /dev/null; then bin=$(cygpath -w "$bin"); fi
+          echo "$bin" >> "$GITHUB_PATH"
+      - name: Build and run an example in a new project
+        run: |
+          cd "$RUNNER_TEMP"
+          alr -n init --bin vision_head_assignment
+          cd vision_head_assignment
+          cp "$GITHUB_WORKSPACE/examples/vision_head_assignment.adb" src/
+          alr -n with optimization --use="$GITHUB_WORKSPACE"
+          alr -n build --validation
+          ./bin/vision_head_assignment | tee output.txt
+          grep -q '^proved bound : 4333428 um' output.txt
+      # A unit that needs what only optimization.gpr sets, and does not say so
+      # itself, stops here. Each one has a program of its own, since a pragma
+      # in one unit can stand in for another's. GPRbuild leaves out a file
+      # that it takes for no source, so the last lines look for the results.
+      - name: Compile a program with each public unit there
+        run: |
+          cd "$RUNNER_TEMP/vision_head_assignment"
+          for spec in "$GITHUB_WORKSPACE"/src/*.ads; do
+            if grep -q '^private package' "$spec"; then continue; fi
+            unit=$(basename "$spec" .ads)
+            name=with_${unit//-/_}
+            printf '%s\n' 'pragma Warnings (Off, "*referenced*");' \
+              'pragma Style_Checks (Off);' "with ${unit//-/.};" \
+              "procedure $name is begin null; end $name;" > "src/$name.adb"
+          done
+          alr -n exec -- gprbuild -p -c -u -j0 -P vision_head_assignment.gpr
+          for program in src/with_*.adb; do
+            test -f "obj/validation/$(basename "$program" .adb).ali"
+          done
+      # The jobs above run the tests on the other platforms.
+      - name: Tests
+        if: matrix.os == 'ubuntu-24.04-arm' || matrix.os == 'macos-15-intel'
+        run: alr -n exec -- make -j4 test

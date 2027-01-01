@@ -1,0 +1,44 @@
+name = "optimization"
+description = "Optimization solvers proved in SPARK: flow, LP, MILP, QP; no heap, C API"
+version = "0.1.0"
+long-description = """
+AdaOptimization solves optimization problems in pure Ada 2022: assignments,
+minimum-cost flows and transportation (exact, in 64-bit integers), linear
+programs, mixed-integer linear programs and convex quadratic programs. It is
+made for devices and controllers: no heap, no secondary stack and no
+recursion; every buffer has a size that the caller chooses, about 2 KiB
+of stack is used, and every solver stops after a number of steps that the
+caller sets.
+
+An answer comes with a certificate that a separate checker has accepted:
+dual prices for the exact solvers, a dual solution for linear and quadratic
+programs, a Farkas proof for "infeasible", and a ray for "unbounded". The
+checker bounds its own rounding errors, so that what it accepts holds in
+exact real arithmetic.
+
+All of this is SPARK. GNATprove proves, without any assumption, that no
+run-time error can happen, that every loop ends, that "Optimal_Verified" and
+the other verified statuses are returned only with a certificate that holds,
+and theorems about what these certificates mean: that no feasible point is
+better by more than the tolerance, or that there is none.
+
+The C API (src/c_api/ada_optimization.h) comes as a shared library that needs
+no Ada runtime beside it. The library uses only the GNAT runtime. Its tests
+compare thousands of random problems with HiGHS.
+
+It is meant for small and medium dense problems, up to some hundreds of
+variables. It is not a replacement for a large-scale solver such as HiGHS.
+"""
+authors = ["Go Komura"]
+maintainers = ["Go Komura <contact@comcomponent.com>"]
+maintainers-logins = ["gomurin0428"]
+licenses = "MIT OR Apache-2.0"
+website = "https://comcomponent.com/en/blog/adaoptimization-verified-solvers-ada-spark/"
+tags = ["optimization", "solver", "simplex", "lp", "milp", "qp", "network-flow", "assignment", "spark", "embedded"]
+project-files = ["optimization.gpr"]
+
+[[depends-on]]
+gnat = ">=14"
+
+[configuration]
+disabled = true
