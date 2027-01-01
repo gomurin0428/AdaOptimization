@@ -1,4 +1,5 @@
-# A temporary experiment: which versions of HiGHS get the two examples wrong?
+# A temporary experiment: does the change of HiGHS pull request 3276 repair the
+# wrong answers of the HiGHS that SciPy 1.17 and 1.18 bundle?
 name: HiGHS check
 
 on:
@@ -8,28 +9,63 @@ on:
 permissions:
   contents: read
 
+env:
+  BUNDLED: 4f96ee8f40b2d3a46e00d6137d5eb31044680776
+
 jobs:
   solve:
-    name: HiGHS ${{ matrix.ref }}
+    name: Problems, ${{ matrix.version }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        ref: [v1.15.1, v1.16.0, v1.16.1]
+        version: [as bundled, with the change]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Source
+        run: |
+          git init -q highs
+          git -C highs fetch -q --depth 1 https://github.com/scipy/HiGHs "$BUNDLED"
+          git -C highs checkout -q FETCH_HEAD
+      - name: The change
+        if: matrix.version == 'with the change'
+        run: |
+          python3 scipy_repair.py highs/highs/presolve/HPresolve.cpp
+          git -C highs diff --stat
+      - name: Build the Python package
+        run: |
+          python3 -m venv venv
+          CMAKE_BUILD_PARALLEL_LEVEL=4 venv/bin/python -m pip install --disable-pip-version-check ./highs > pip.log 2>&1 || { tail -40 pip.log; exit 1; }
+      - name: Known problems
+        run: venv/bin/python scipy_check.py known 2>&1 | grep -v tmpSolver
+      - name: Random problems
+        run: |
+          for part in 0 1 2 3; do venv/bin/python scipy_check.py 808 $((part * 25000)) 25000 > part_$part.txt 2>&1 & done
+          wait
+          grep -h "WRONG\|^problems\|Error" part_?.txt
+
+  tests:
+    name: Tests of HiGHS, ${{ matrix.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [as bundled, with the change]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Source
+        run: |
+          git init -q highs
+          git -C highs fetch -q --depth 1 https://github.com/scipy/HiGHs "$BUNDLED"
+          git -C highs checkout -q FETCH_HEAD
+      - name: The change
+        if: matrix.version == 'with the change'
+        run: python3 scipy_repair.py highs/highs/presolve/HPresolve.cpp
       - name: Build
         run: |
-          mkdir highs build
-          curl -sSfL "https://github.com/ERGO-Code/HiGHS/archive/${{ matrix.ref }}.tar.gz" | tar -xz -C highs --strip-components=1
-          cmake -S highs -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF > cmake.log 2>&1 || { tail -30 cmake.log; exit 1; }
+          cmake -S highs -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DALL_TESTS=ON > cmake.log 2>&1 || { tail -30 cmake.log; exit 1; }
           cmake --build build --parallel 4 > build.log 2>&1 || { tail -30 build.log; exit 1; }
-      - name: The examples
-        run: |
-          HIGHS=$(find build -name highs -type f -perm -u+x | head -1)
-          "$HIGHS" --version
-          for model in mip/false_infeasible_01.lp mip/false_infeasible.mps; do
-            echo "== $model"
-            "$HIGHS" $model | grep -E 'Presolve|Status|Primal bound'
-          done
+      - name: Tests
+        run: ctest --test-dir build --parallel 4 --timeout 1500 --output-on-failure > ctest.log 2>&1 || true; tail -25 ctest.log
