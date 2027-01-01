@@ -1,5 +1,5 @@
-# A temporary experiment: do the wrong answers that the comparison found in
-# HiGHS 1.16.1 still occur with the newest state of its branch "latest"?
+# A temporary experiment: where does the wrong "Infeasible" of HiGHS for
+# mip/false_infeasible.mps come from, and does a small change repair it?
 name: HiGHS check
 
 on:
@@ -18,8 +18,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: 1.16.1, ref: v1.16.1 }
-          - { name: latest of 2026-12-31, ref: de342aaa351f708fc9d3f6b3e15173ecf8ac3944 }
+          - { name: 1.15.1, ref: v1.15.1, repair: no }
+          - { name: latest of 2026-12-31, ref: de342aaa351f708fc9d3f6b3e15173ecf8ac3944, repair: yes }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Get the sources
@@ -30,6 +30,11 @@ jobs:
         run: |
           cmake -S highs -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF > cmake.log 2>&1 || { tail -30 cmake.log; exit 1; }
           cmake --build build --parallel 4 > build.log 2>&1 || { tail -30 build.log; exit 1; }
-          find build -name highs -type f
-      - name: Solve the cases
-        run: python3 run.py "$(find build -name highs -type f -perm -u+x | head -1)"
+      - name: As it is
+        run: bash solve.sh
+      - name: With the repair
+        if: matrix.repair == 'yes'
+        run: |
+          python3 repair.py highs/highs/mip/HighsCliqueTable.cpp
+          cmake --build build --parallel 4 > build.log 2>&1 || { tail -30 build.log; exit 1; }
+          bash solve.sh
