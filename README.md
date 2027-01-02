@@ -8,7 +8,7 @@
 Optimization solvers in pure Ada 2022, for programs that have to trust the answer: assignments and network flows, linear programs, mixed-integer linear programs and convex quadratic programs.
 
 - **No wrong "optimal".** Every verified answer comes with a certificate, such as dual prices or a Farkas proof, that a separate checker has accepted. GNATprove proves that the checker is right in exact real arithmetic, rounding errors included. If a variable lacks a bound, what it proves is true of your problem, or of one whose coefficients differ from yours by at most [one part in 10¹¹](docs/formulations.md#an-optimal-answer).
-- **Proved free of run-time errors.** The solvers are SPARK, and GNATprove proves the code that runs: no overflow, no index out of range, no NaN, and an end after a number of steps that you set. There is no `pragma Assume` and no justified message.
+- **Proved free of run-time errors.** The solvers are SPARK, and GNATprove proves the code that runs: no overflow, no index out of range, no NaN, and no loop without an end. There is no `pragma Assume` and no justified message.
 - **Made to be stopped.** A solver can go on where the last call ended, so that your program can look at [a clock or a flag](#time-limits) in between. At the deadline, you have a point that satisfies the constraints, or know that there is none yet.
 - **Made for devices.** No heap, no recursion, less than 4 KiB of stack for any problem size. You declare all memory, and an unlucky problem ends with a status, not with an exception.
 - **No dependencies** but the GNAT runtime. A C API comes as a shared library.

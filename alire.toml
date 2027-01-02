@@ -7,8 +7,9 @@ minimum-cost flows and transportation (exact, in 64-bit integers), linear
 programs, mixed-integer linear programs and convex quadratic programs. It is
 made for devices and controllers: no heap, no secondary stack and no
 recursion; every buffer has a size that the caller chooses, less than
-4 KiB of stack is used, and every solver stops after a number of steps that
-the caller sets.
+4 KiB of stack is used, and every loop ends. All solvers but the one for
+assignments stop after a number of steps that the caller sets, and can go on
+from there.
 
 An answer comes with a certificate that a separate checker has accepted:
 dual prices for the exact solvers, a dual solution for linear and quadratic
