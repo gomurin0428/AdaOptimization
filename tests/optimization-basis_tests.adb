@@ -134,11 +134,11 @@ package body Optimization.Basis_Tests is
              Name & ": a basis that is none");
       Check ((for all K in 1 .. C.F.Num_Pivots =>
                 (for all E in 1 .. C.F.Line_End (K) =>
-                   C.F.Line_Value (C.F.Order (K), E) /= 0.0)),
+                   C.F.Line_Value (K, E) /= 0.0)),
              Name & ": a zero among the entries");
       Check ((for all K in 1 .. C.F.Num_Pivots =>
                 (for all E in 1 .. C.F.Low_End (K) =>
-                   abs C.F.Line_Value (C.F.Order (K), E) <= 10.0 + 1.0E-9)),
+                   abs C.F.Line_Value (K, E) <= 10.0 + 1.0E-9)),
              Name & ": a multiple that is too large");
 
       --  What has left depends on what has stayed: it needs none of the
@@ -212,6 +212,7 @@ package body Optimization.Basis_Tests is
       Old_Cols := C.Col_Place;
       Old_Rows := C.Row_Place;
       Load (C.Model, C.F);
+      Load_Values (C.Model, C.F);
       Factorize (C.Model, C.F, C.Col_Place, C.Row_Place, C.B_Var);
       Check_Factors (C, Old_Cols, Old_Rows, Name);
       Check_Solutions (C, Name);
@@ -266,6 +267,7 @@ package body Optimization.Basis_Tests is
       C.Model.A := [[1.0, 1.0], [1.0, 1.0 + More]];
       C.Col_Place := [others => Basic];
       Load (C.Model, C.F);
+      Load_Values (C.Model, C.F);
       Factorize (C.Model, C.F, C.Col_Place, C.Row_Place, C.B_Var);
       Check ((C.Col_Place = [Basic, Basic]) = Stays
              and then (C.Row_Place = [At_Lower, At_Lower]) = Stays,
@@ -273,8 +275,8 @@ package body Optimization.Basis_Tests is
    end Test_Dependent;
 
    --  The numbers from 1 to Size in any order
-   function Any_Order (Size : Index) return Basis.Index_Vector is
-      List  : Basis.Index_Vector (1 .. Size) := [for K in 1 .. Size => K];
+   function Any_Order (Size : Index) return Index_Vector is
+      List  : Index_Vector (1 .. Size) := [for K in 1 .. Size => K];
       Other : Index;
       Kept  : Index;
    begin
@@ -309,8 +311,8 @@ package body Optimization.Basis_Tests is
       Density : Natural;
       Entries : out Natural)
    is
-      Row_At   : constant Basis.Index_Vector := Any_Order (C.M);
-      Col_At   : constant Basis.Index_Vector := Any_Order (C.N);
+      Row_At   : constant Index_Vector := Any_Order (C.M);
+      Col_At   : constant Index_Vector := Any_Order (C.N);
       Is_Dense : Boolean;
    begin
       Entries := 0;
@@ -358,9 +360,11 @@ package body Optimization.Basis_Tests is
       begin
          Set_Stairs (C, S, Density, Entries);
          Load (C.Model, C.F);
+         Load_Values (C.Model, C.F);
          Factorize (C.Model, C.F, C.Col_Place, C.Row_Place, C.B_Var);
-         Check (C.F.Num_Pivots = S.Size, Name & ": a column left");
-         Check (C.F.First_Low > S.Cols,
+         Check (C.F.Num_Pivots = C.M and then C.F.Num_Slacks = New_Rows,
+                Name & ": a column left");
+         Check (C.F.First_Low > C.F.Num_Slacks + S.Cols,
                 Name & ": the columns with one entry did not come first");
          Check (Entries_Of (C.F) <= Entries,
                 Name & ":" & Entries_Of (C.F)'Image
@@ -369,9 +373,10 @@ package body Optimization.Basis_Tests is
          --  The part without a zero comes last. Its rows have the same number
          --  of entries, so that the largest one of a column is its pivot.
          if S.Size > S.Cols + S.Rows + 1 then
-            Check ((for all K in S.Cols + S.Rows + 1 .. C.F.Num_Pivots =>
+            Check ((for all K in C.F.Num_Slacks + S.Cols + S.Rows + 1
+                      .. C.F.Num_Pivots =>
                       (for all E in 1 .. C.F.Low_End (K) =>
-                         abs C.F.Line_Value (C.F.Order (K), E) <= 1.0)),
+                         abs C.F.Line_Value (K, E) <= 1.0)),
                    Name & ": a pivot that is too small");
          end if;
          Check_Solutions (C, Name);
@@ -382,8 +387,8 @@ package body Optimization.Basis_Tests is
    --  others one entry on the diagonal as well. To take the full column first
    --  would fill everything.
    procedure Test_Arrow (Size : Index) is
-      Row_At : constant Basis.Index_Vector := Any_Order (Size);
-      Col_At : constant Basis.Index_Vector := Any_Order (Size);
+      Row_At : constant Index_Vector := Any_Order (Size);
+      Col_At : constant Index_Vector := Any_Order (Size);
       C      : Test_Case (Size, Size);
    begin
       for K in 1 .. Size loop
@@ -393,6 +398,7 @@ package body Optimization.Basis_Tests is
       end loop;
       C.Col_Place := [others => Basic];
       Load (C.Model, C.F);
+      Load_Values (C.Model, C.F);
       Factorize (C.Model, C.F, C.Col_Place, C.Row_Place, C.B_Var);
       Check (Entries_Of (C.F) = 2 * (Size - 1),
              "an arrow:" & Entries_Of (C.F)'Image & " entries");
