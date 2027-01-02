@@ -281,7 +281,10 @@ is
    procedure Refactor (Model : Dense_Problem; S : in out State) is
       V : Variable;
    begin
-      --  The weights belong to the variables, whose positions change.
+      --  The weights belong to the variables, whose positions change. One that
+      --  was not in the basis begins with 1.0.
+      S.Other := [others => 1.0];
+      S.Saved := [others => 1.0];
       for I in 1 .. S.Num_Rows loop
          V := Basic_At (S, I);
          if V > S.Num_Vars then
@@ -296,9 +299,6 @@ is
          S.Weight (I) :=
            (if V > S.Num_Vars then S.Other (V - S.Num_Vars)
             else S.Saved (V));
-         if S.Weight (I) <= 0.0 then
-            S.Weight (I) := 1.0;
-         end if;
       end loop;
    end Refactor;
 

@@ -631,9 +631,10 @@ package body Optimization.Simplex_Tests is
              Name & ": a direction beyond a bound");
    end Check_Ray;
 
-   --  New factors change the order of the basis, and nothing else.
+   --  New factors change the order of the basis, and nothing else. A slack
+   --  that has to take the place of another variable begins with the weight 1.
    procedure Check_Refactor (C : in out Test_Case; Name : String) is
-      Weight : Number_Vector (1 .. C.Total) := [others => 0.0];
+      Weight : Number_Vector (1 .. C.Total) := [others => 1.0];
    begin
       for I in 1 .. C.M loop
          Weight (C.S.B_Var (I)) := C.S.Weight (I);
@@ -871,6 +872,11 @@ package body Optimization.Simplex_Tests is
                   Damage (C);
                   if Chance (30) then
                      Make_Dependent (C);
+                     declare
+                        Copy : Test_Case := C;
+                     begin
+                        Check_Refactor (Copy, Place);
+                     end;
                   end if;
                end if;
             end if;
