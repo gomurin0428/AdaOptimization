@@ -41,8 +41,9 @@ is
          pragma Loop_Invariant (Count <= Max_Iterations);
          Run
            (Model, Work.Core, Pass_Tolerance (Tightness, Tolerance),
-            Use_Dual => Tightness <= 2, Max_Iterations => Max_Iterations,
-            Count => Count, Ending => Ending);
+            Gap => Tolerance.Gap, Use_Dual => Tightness <= 2,
+            Max_Iterations => Max_Iterations, Count => Count,
+            Ending => Ending);
          Clear (Result, Numerical_Difficulties, Count);
          case Ending is
             when Optimal =>

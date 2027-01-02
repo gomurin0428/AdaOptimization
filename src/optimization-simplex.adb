@@ -294,14 +294,22 @@ is
       end loop;
    end Set_Values;
 
+   --  What a unit of V costs in the phase at hand. Set_Phase adds what it
+   --  costs in phase one to be beyond a bound.
+   function Cost_Of
+     (S : State; V : Variable; Phase_One : Boolean) return Number
+   is
+     (if V > S.Num_Vars then 0.0
+      elsif Phase_One then S.Shift (V)
+      else Plus (S.Cost (V), S.Shift (V)))
+   with Global => null, Pre => V <= Num_All (S);
+
    procedure Set_Basic_Costs (S : in out State)
    with Global => null
    is
-      V : Variable;
    begin
       for I in 1 .. S.Num_Rows loop
-         V := Basic_At (S, I);
-         S.B_Cost (I) := (if V > S.Num_Vars then 0.0 else S.Cost (V));
+         S.B_Cost (I) := Cost_Of (S, Basic_At (S, I), Phase_One => False);
       end loop;
    end Set_Basic_Costs;
 
@@ -313,16 +321,15 @@ is
    begin
       S.Row_Price := S.B_Cost;
       Solve_Transposed (S.F, S.Row_Price);
-      if Phase_One then
-         S.Col_Price := [others => 0.0];
-      else
-         S.Col_Price := S.Cost;
-      end if;
+      for J in 1 .. S.Num_Vars loop
+         S.Col_Price (J) := Cost_Of (S, J, Phase_One);
+      end loop;
       Add_Rows (Model, S.F, -1.0, S.Row_Price, S.Col_Price);
    end Set_Prices;
 
-   --  Col_Price, what the multipliers in Row_Price leave of the costs, and in
-   --  Saved the sizes of the terms of these sums
+   --  Col_Price, what the multipliers in Row_Price leave of the costs, in
+   --  Saved the sizes of the terms of these sums, and in Sums those of the
+   --  products and of the partial sums
    procedure Set_Column_Prices
      (Model : Dense_Problem; S : in out State; Phase_One : Boolean)
    with Global => null, Pre => Same_Size (Model, S)
@@ -331,9 +338,13 @@ is
       J            : Index;
       Factor, Term : Number;
    begin
+      for J in 1 .. S.Num_Vars loop
+         S.Col_Price (J) := Cost_Of (S, J, Phase_One);
+         S.Saved (J) :=
+           (if Phase_One then abs S.Shift (J) else S.Cost_Size (J));
+      end loop;
+      S.Sums := [others => 0.0];
       if Phase_One then
-         S.Col_Price := [others => 0.0];
-         S.Saved := [others => 0.0];
          for I in 1 .. S.Num_Rows loop
             V := Basic_At (S, I);
             if V <= S.Num_Vars then
@@ -341,9 +352,6 @@ is
                S.Saved (V) := abs S.B_Cost (I);
             end if;
          end loop;
-      else
-         S.Col_Price := S.Cost;
-         S.Saved := S.Cost_Size;
       end if;
       for I in 1 .. S.Num_Rows loop
          if S.Row_Price (I) /= 0.0 then
@@ -353,22 +361,27 @@ is
                Term := Clamp (Factor * (Model.A (I, J) * S.F.Col_Scale (J)));
                S.Col_Price (J) := Plus (S.Col_Price (J), -Term);
                S.Saved (J) := Plus (S.Saved (J), abs Term);
+               S.Sums (J) := Plus
+                 (S.Sums (J), Plus (abs Term, abs S.Col_Price (J)));
             end loop;
          end if;
       end loop;
    end Set_Column_Prices;
 
    --  The prices from A itself. Two corrections make up for the errors of the
-   --  factors: they bring the prices of the basic variables back to zero.
-   --  What is no more than a rounding error becomes zero.
+   --  factors: they bring the prices of the basic variables back to zero, or
+   --  close to it relative to their terms. What is no more than a rounding
+   --  error becomes zero.
    procedure Set_True_Prices
      (Model : Dense_Problem; S : in out State; Phase_One : Boolean)
    with Global => null, Pre => Same_Size (Model, S)
    is
+      Passes  : constant := 2;
       V       : Variable;
+      Size    : Number;
       Largest : Number;
    begin
-      for Pass in 1 .. 2 loop
+      for Pass in 1 .. Passes loop
          Set_Column_Prices (Model, S, Phase_One);
          Largest := 0.0;
          for I in 1 .. S.Num_Rows loop
@@ -379,7 +392,14 @@ is
                   - S.Row_Price (V - S.Num_Vars));
             else
                S.Row (I) := S.Col_Price (V);
-               Largest := Larger (Largest, S.Saved (V));
+               Size := S.Saved (V);
+               if Pass = Passes and then abs S.Row (I) <= Col_Noise * Size then
+                  --  Just a rounding error of its own terms, but it may be
+                  --  more than all the terms of another variable.
+                  S.Row (I) := 0.0;
+                  Size := 0.0;
+               end if;
+               Largest := Larger (Largest, Size);
             end if;
          end loop;
          Solve_Transposed (S.F, S.Row);
@@ -401,6 +421,106 @@ is
          end if;
       end loop;
    end Set_True_Prices;
+
+   --  The reduced cost of the variable X (V) for the costs of the problem
+   function Own_Price (S : State; V : Index) return Number is
+     (Clamp (S.Col_Price (V) - S.Shift (V)))
+   with
+     Global => null,
+     Pre    => V <= S.Num_Vars;
+
+   --  What the proof loses on the variable X (V) with the value X
+   function Loss_Of (S : State; V : Index; X : Number) return Number is
+     (Loss (Own_Price (S, V), Price_Error (S.Sums (V)), X, S.Col_Low (V),
+            S.Col_High (V)))
+   with
+     Global => null,
+     Pre    => V <= S.Num_Vars;
+
+   procedure Set_Shift
+     (S          : in out State;
+      V          : Index;
+      X, Most    : Number;
+      Is_Changed : in out Boolean)
+   with
+     Global => null,
+     Pre    => V <= S.Num_Vars
+   is
+      Shift : constant Number := Shift_For
+        (S.Shift (V), Own_Price (S, V), Price_Error (S.Sums (V)),
+         Col_Noise * S.Saved (V), X, S.Col_Low (V), S.Col_High (V), Most);
+   begin
+      if Shift /= S.Shift (V) then
+         S.Shift (V) := Shift;
+         Is_Changed := True;
+      end if;
+   end Set_Shift;
+
+   --  As Set_Shifts in Optimization.Tableau. Uses what Set_True_Prices leaves.
+   procedure Set_Shifts
+     (S          : in out State;
+      Phase_One  : Boolean;
+      Gap        : Tolerance_Value;
+      Is_Changed : out Boolean)
+   with Global => null
+   is
+      --  In phase one, the reduced cost of a basic variable that is beyond a
+      --  bound is one in the proof. That of the others is zero but for
+      --  rounding errors.
+      function Is_Loose (I : Index) return Boolean is
+        (Basic_At (S, I) <= S.Num_Vars
+         and then not (Phase_One and then abs S.B_Cost (I) > 0.5))
+      with Pre => I <= S.Num_Rows;
+
+      V         : Variable;
+      Objective : Number := 0.0;
+      Missing   : Number := 0.0;
+      Lost      : Number := 0.0;
+      Allowed   : Number;
+      Most      : Number;
+   begin
+      for I in 1 .. S.Num_Rows loop
+         V := Basic_At (S, I);
+         Missing := Plus
+           (Missing, Excess (S.B_Value (I), S.B_Low (I), S.B_High (I)));
+         if V <= S.Num_Vars then
+            Objective := Plus_Product (Objective, S.Cost (V), S.B_Value (I));
+         end if;
+         if Is_Loose (I) then
+            Lost := Plus (Lost, Loss_Of (S, V, S.B_Value (I)));
+         end if;
+      end loop;
+      for J in 1 .. S.Num_Vars loop
+         if S.Col_Place (J) /= Basic then
+            Objective :=
+              Plus_Product (Objective, S.Cost (J), Held_Value (S, J));
+            Lost := Plus (Lost, Loss_Of (S, J, Held_Value (S, J)));
+         end if;
+      end loop;
+
+      --  In phase one the proof shows that the bounds are missed by Missing in
+      --  all. Half of what it can lose is for the tolerances and for the
+      --  rounding errors that are not counted here.
+      Allowed := 0.5 *
+        (if Phase_One then Missing
+         else Gap * Long_Float'Max (S.Cost_Scale, abs Objective));
+      Is_Changed := False;
+      if Lost > Allowed then
+         --  The variables that lose no more than Most lose half of it at most
+         --  in all.
+         Most := 0.5 * Allowed / Long_Float (S.Num_Vars);
+         for I in 1 .. S.Num_Rows loop
+            if Is_Loose (I) then
+               Set_Shift (S, Basic_At (S, I), S.B_Value (I), Most, Is_Changed);
+            end if;
+         end loop;
+         for J in 1 .. S.Num_Vars loop
+            if S.Col_Place (J) /= Basic then
+               Set_Shift (S, J, Held_Value (S, J), Most, Is_Changed);
+            end if;
+         end loop;
+      end if;
+   end Set_Shifts;
 
    --  Column: the sum over the columns of the basis that is that of V
    procedure Set_Column (Model : Dense_Problem; S : in out State; V : Variable)
@@ -881,6 +1001,7 @@ is
      (S : in out State; Tolerance : Small_Number; Phase_One : out Boolean)
    with Global => null
    is
+      Way : Number;
    begin
       S.Other := S.B_Cost;
       Phase_One := False;
@@ -889,17 +1010,17 @@ is
            and then S.B_Value (I)
                       < S.B_Low (I) - Margin (S.B_Low (I), Tolerance)
          then
-            S.B_Cost (I) := -1.0;
-            Phase_One := True;
+            Way := -1.0;
          elsif Has_High (S.B_High (I))
            and then S.B_Value (I)
                       > S.B_High (I) + Margin (S.B_High (I), Tolerance)
          then
-            S.B_Cost (I) := 1.0;
-            Phase_One := True;
+            Way := 1.0;
          else
-            S.B_Cost (I) := 0.0;
+            Way := 0.0;
          end if;
+         S.B_Cost (I) := Plus (Way, Cost_Of (S, Basic_At (S, I), True));
+         Phase_One := Phase_One or else Way /= 0.0;
       end loop;
       if not Phase_One then
          Set_Basic_Costs (S);
@@ -1106,6 +1227,7 @@ is
      (Model          : Dense_Problem;
       S              : in out State;
       Tolerance      : Small_Number;
+      Gap            : Tolerance_Value;
       Max_Iterations : Natural;
       Count          : in out Natural;
       Starts_Fresh   : Boolean;
@@ -1124,6 +1246,9 @@ is
       Is_Priced  : Boolean := False;
       Is_Exact   : Boolean := False;
 
+      Has_Shifts : Boolean := False;
+      Is_Changed : Boolean;
+
       Rises      : Boolean;
       Turns      : Boolean;
       Q          : Natural;
@@ -1141,11 +1266,20 @@ is
       Returns    : Natural := 10;
    begin
       Reset_Weights (S);
+      S.Shift := [others => 0.0];
       loop
          pragma Loop_Invariant (Count <= Max_Iterations);
-         pragma Loop_Variant (Increases => Count, Increases => Is_Fresh);
+         pragma Loop_Variant
+           (Increases => Count, Decreases => Chances, Increases => Is_Fresh);
 
          Set_Phase (S, Tolerance, Phase_One);
+         if Has_Shifts and then Phase_One /= Was_One then
+            --  They were made for the costs of the other phase.
+            S.Shift := [others => 0.0];
+            Has_Shifts := False;
+            Is_Priced := False;
+            Set_Phase (S, Tolerance, Phase_One);
+         end if;
          if Phase_One and then not Was_One then
             if Returns = 0 then
                Ending := Failed;
@@ -1167,15 +1301,23 @@ is
             Is_Exact := True;
             Choose_Column (S, Idle > Patience, Floor, Q, Rises);
          end if;
+         Is_Changed := False;
          if Q = 0 and then Is_Fresh then
             Set_True_Prices (Model, S, Phase_One);
             if Chances > 0 then
                Chances := Chances - 1;
                Choose_Column (S, Idle > Patience, 0.0, Q, Rises);
+               if Q = 0 then
+                  Set_Shifts (S, Phase_One, Gap, Is_Changed);
+               end if;
             end if;
          end if;
 
-         if Q = 0 then
+         if Is_Changed then
+            --  Once more, with these costs
+            Has_Shifts := True;
+            Is_Priced := False;
+         elsif Q = 0 then
             --  Nothing improves the objective; true only if the values are,
             --  too.
             if Is_Fresh then
@@ -1231,9 +1373,7 @@ is
                Swap
                  (S, R, Q, Clamp (Value + (if Rises then Step else -Step)),
                   (if Stop = S.B_Low (R) then At_Lower else At_Upper));
-               S.B_Cost (R) :=
-                 (if Phase_One or else Q > S.Num_Vars then 0.0
-                  else S.Cost (Q));
+               S.B_Cost (R) := Cost_Of (S, Q, Phase_One);
                if Is_Full (S.F) or else not Is_Sure then
                   Refactor (Model, S);
                   Set_Bounds (Model, S);
@@ -1250,6 +1390,7 @@ is
      (Model          : Dense_Problem;
       S              : in out State;
       Tolerance      : Small_Number;
+      Gap            : Tolerance_Value;
       Use_Dual       : Boolean;
       Max_Iterations : Natural;
       Count          : in out Natural;
@@ -1259,6 +1400,7 @@ is
       Is_Dual    : Boolean := False;
       Is_Shifted : Boolean := False;
    begin
+      S.Shift := [others => 0.0];
       Set_Bounds (Model, S);
       if Use_Dual then
          Set_Basic_Costs (S);
@@ -1279,7 +1421,7 @@ is
          return;
       end if;
       Run_Primal
-        (Model, S, Tolerance, Max_Iterations, Count,
+        (Model, S, Tolerance, Gap, Max_Iterations, Count,
          Starts_Fresh => Count = Before, Ending => Ending);
    end Run;
 

@@ -281,6 +281,54 @@ package body QP_Tests is
       end;
    end Try_Nearly_Flat;
 
+   --  A little curvature in all directions, as it is often added to a
+   --  singular Q: the best point is the only one then. Here it stays where it
+   --  was.
+   procedure Try_Small_Curve (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (2, 9);
+         M      : constant Dimension := Int (0, 2);
+         Curve  : constant Long_Float := 10.0 ** Int (-9, -3);
+         Model  : Quadratic_Problem (N, M);
+         Answer : Solution (N, M);
+      begin
+         Set_Planted (Model, Answer, Rank => Int (0, N - 1));
+         for J in 1 .. N loop
+            Model.Q (J, J) := Model.Q (J, J) + Curve;
+            Model.Linear.Cost (J) :=
+              Model.Linear.Cost (J) - Curve * Answer.X (J);
+         end loop;
+         Expect ("QP" & Number'Image & ", a small curvature", Model,
+                 Optimal_Verified, Value (Model, Answer.X));
+      end;
+   end Try_Small_Curve;
+
+   --  A far bound must not keep an answer from being proved. It does in a few
+   --  problems with a variable that has no bound, no cost, and no price in
+   --  any of its rows.
+   procedure Try_Far (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, 8);
+         M      : constant Dimension := Int (0, 6);
+         Model  : Quadratic_Problem (N, M);
+         Answer : Solution (N, M);
+         Best   : Long_Float;
+      begin
+         Set_Planted (Model, Answer, Rank => Int (0, N));
+         Best := Value (Model, Answer.X);
+         Turn_Around (Model);
+         if not Runs_Away (Model) then
+            Set_Far_Bounds (Model.Linear);
+            Expect ("QP" & Number'Image & ", far bounds", Model,
+                    Optimal_Verified, Best, Is_Hard => True);
+         end if;
+      end;
+   end Try_Far;
+
    --  Whether Q curves down along a direction of small whole numbers
    function Has_Bend (Q : Matrix) return Boolean is
       Most : constant := 2.0;
@@ -492,6 +540,8 @@ package body QP_Tests is
       Try_Hard (Number);
       Try_Any (Number);
       Try_Nearly_Flat (Number);
+      Try_Far (Number);
+      Try_Small_Curve (Number);
       Try_Bent (Number);
       Try_Limit (Number);
       Try_Fine (Number);
@@ -517,9 +567,10 @@ package body QP_Tests is
          --  Here a number would go below the range of the dictionary. In some
          --  of those before, one would go above it.
          Try_Extreme (33_302);
-         Check (Steps <= 865_700, "a slower method:" & Steps'Image & " steps");
-         Check (Unsolved <= 20 and then Unsolved_Fine <= 75
-                and then Unsolved_Flat <= 2_912,
+         Check (Steps <= 1_051_000,
+                "a slower method:" & Steps'Image & " steps");
+         Check (Unsolved <= 20 and then Unsolved_Fine <= 62
+                and then Unsolved_Flat <= 2_895,
                 "problems without an answer:" & Unsolved'Image
                 & Unsolved_Fine'Image & Unsolved_Flat'Image);
       end if;

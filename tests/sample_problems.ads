@@ -52,6 +52,24 @@ package Sample_Problems is
    procedure Change_Units (Model : in out Dense_Problem);
    procedure Change_Units (Model : in out Quadratic_Problem);
 
+   --  The same problem with the opposites of some variables, each with a
+   --  chance of one half, in their place
+   procedure Turn_Around (Model : in out Dense_Problem);
+   procedure Turn_Around (Model : in out Quadratic_Problem);
+
+   --  Each variable and each row that has one bound gets another one that is
+   --  far away. This changes nothing unless the problem is unbounded.
+   procedure Set_Far_Bounds (Model : in out Dense_Problem);
+
+   --  Whether there is a direction towards such a bound in which the value
+   --  of a best point stays what it is, however far one goes. Then the last
+   --  digits of the coefficients decide what the value at the bound is, and
+   --  there may be no proof. If Is_Empty, a direction in which the sides of
+   --  all constraints stay what they are, whatever the value does.
+   function Runs_Away
+     (Model : Dense_Problem; Is_Empty : Boolean := False) return Boolean;
+   function Runs_Away (Model : Quadratic_Problem) return Boolean;
+
    --  Problems with pivots that lead back to where they started, round and
    --  round. The way out is Bland's rule. Without it, the first of them
    --  (J. A. J. Hall and K. I. M. McKinnon, 2004) has no end; the second, if

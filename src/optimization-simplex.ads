@@ -36,7 +36,10 @@ is
         [others => 0.0];
       Weight : Number_Vector (1 .. Num_Rows) := [others => 1.0];
 
+      --  The costs of the variables X, and what those in use have more than
+      --  these (Set_Shifts)
       Cost, Cost_Size : Number_Vector (1 .. Num_Vars) := [others => 0.0];
+      Shift           : Number_Vector (1 .. Num_Vars) := [others => 0.0];
       Cost_Scale      : Scale_Factor := 1.0;
 
       --  The multipliers of the rows, and what they leave of the costs
@@ -54,6 +57,7 @@ is
       Other  : Number_Vector (1 .. Num_Rows) := [others => 0.0];
       Line   : Number_Vector (1 .. Num_Vars) := [others => 0.0];
       Saved  : Number_Vector (1 .. Num_Vars) := [others => 0.0];
+      Sums   : Number_Vector (1 .. Num_Vars) := [others => 0.0];
 
       --  A list of variables, in two parts
       List_One : Variable_Vector (1 .. Num_Vars) := [others => 1];
@@ -87,6 +91,7 @@ is
      (Model          : Dense_Problem;
       S              : in out State;
       Tolerance      : Small_Number;
+      Gap            : Tolerance_Value;
       Use_Dual       : Boolean;
       Max_Iterations : Natural;
       Count          : in out Natural;

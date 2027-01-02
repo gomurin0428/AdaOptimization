@@ -249,6 +249,43 @@ package body MIP_Tests is
                       Gap => (if Is_Wide then 1.0E-2 else 1.0E-7));
    end Try_Row;
 
+   --  Variables without a whole value, and rows, with far bounds
+   procedure Try_Far (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (2, 5);
+         M      : constant Index := Int (1, 3);
+         Name   : constant String := "MIP" & Number'Image & ", far bounds";
+         Model  : Mixed_Problem (N, M);
+         Work   : MIP.Workspace (N, M, Max_Nodes => 20);
+         Result : Mixed_Solution (N);
+         Right  : Truth;
+      begin
+         Set_Random (Model.Linear);
+         Turn_Around (Model.Linear);
+         for J in 1 .. N loop
+            Model.Is_Integer (J) := Chance (50);
+            if Model.Is_Integer (J) then
+               Model.Linear.Lower (J) := Long_Float (Int (-2, 0));
+               Model.Linear.Upper (J) := Long_Float (Int (0, 2));
+            end if;
+         end loop;
+         Right := Try_All (Model);
+         if Right.Status /= Unbounded_Verified
+           and then not Runs_Away (Model.Linear, Is_Empty => True)
+         then
+            Set_Far_Bounds (Model.Linear);
+            MIP.Solve (Model, Work, Result);
+            Check (Result.Status = Right.Status,
+                   Name & ": " & Result.Status'Image & ", not "
+                   & Right.Status'Image);
+            Check_Answer (Name, Model, Result, Right);
+            Add_Up (Result);
+         end if;
+      end;
+   end Try_Far;
+
    --  A row of whole numbers that are so large that the tolerance for the
    --  size of its bound is more than one. It must hold exactly, and there is
    --  often a sum that misses the bound by one.
@@ -868,6 +905,7 @@ package body MIP_Tests is
    begin
       Try_Any (Number);
       Try_Row (Number);
+      Try_Far (Number);
       Try_Heavy (Number);
       Try_Hard (Number);
       Try_Extreme (Number);
@@ -1029,7 +1067,7 @@ package body MIP_Tests is
          for Number in 1 .. 10_000 loop
             Try (Number);
          end loop;
-         Check (Nodes <= 171_500 and then Pivots <= 191_200,
+         Check (Nodes <= 176_500 and then Pivots <= 197_400,
                 "a slower search:" & Nodes'Image & " nodes," & Pivots'Image
                 & " pivots");
          Check (Unsolved <= 2,

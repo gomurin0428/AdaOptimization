@@ -1,6 +1,6 @@
 pragma Ada_2022;
 
-with Optimization;
+with Optimization.LP;
 with Test_Support;
 
 package body Sample_Problems is
@@ -426,6 +426,132 @@ package body Sample_Problems is
          end loop;
       end loop;
    end Change_Units;
+
+   -----------------
+   -- Turn_Around --
+   -----------------
+
+   procedure Turn_Around (Model : in out Dense_Problem; Signs : out Vector) is
+      Low : Bound_Float;
+   begin
+      for J in Signs'Range loop
+         Signs (J) := (if Chance (50) then 1.0 else -1.0);
+         if Signs (J) < 0.0 then
+            Model.Cost (J) := -Model.Cost (J);
+            Low := Model.Lower (J);
+            Model.Lower (J) := -Model.Upper (J);
+            Model.Upper (J) := -Low;
+            for I in 1 .. Model.Num_Rows loop
+               Model.A (I, J) := -Model.A (I, J);
+            end loop;
+         end if;
+      end loop;
+   end Turn_Around;
+
+   procedure Turn_Around (Model : in out Dense_Problem) is
+      Unused_Signs : Vector (1 .. Model.Num_Vars);
+   begin
+      Turn_Around (Model, Unused_Signs);
+   end Turn_Around;
+
+   procedure Turn_Around (Model : in out Quadratic_Problem) is
+      Signs : Vector (1 .. Model.Num_Vars);
+   begin
+      Turn_Around (Model.Linear, Signs);
+      for I in Signs'Range loop
+         for J in Signs'Range loop
+            Model.Q (I, J) := Model.Q (I, J) * Signs (I) * Signs (J);
+         end loop;
+      end loop;
+   end Turn_Around;
+
+   --------------------
+   -- Set_Far_Bounds --
+   --------------------
+
+   procedure Set_Far_Bounds (Model : in out Dense_Problem) is
+      procedure Set_Other (Low, High : in out Bound_Float) is
+      begin
+         if Has_Lower (Low) and then not Has_Upper (High) then
+            High := 10.0 ** Int (6, 19);
+         elsif Has_Upper (High) and then not Has_Lower (Low) then
+            Low := -(10.0 ** Int (6, 19));
+         end if;
+      end Set_Other;
+   begin
+      for J in 1 .. Model.Num_Vars loop
+         Set_Other (Model.Lower (J), Model.Upper (J));
+      end loop;
+      for I in 1 .. Model.Num_Rows loop
+         Set_Other (Model.Row_Min (I), Model.Row_Max (I));
+      end loop;
+   end Set_Far_Bounds;
+
+   ---------------
+   -- Runs_Away --
+   ---------------
+
+   function Runs_Away
+     (Model : Dense_Problem; Q : Matrix; Is_Empty : Boolean) return Boolean
+   is
+      N    : constant Index := Model.Num_Vars;
+      M    : constant Dimension := Model.Num_Rows;
+      Ways : Dense_Problem (N, M + 1 + N);
+      Work : LP.Workspace (N, M + 1 + N);
+      Best : LP.Solve_Result (N, M + 1 + N);
+
+      --  1.0 or -1.0 if only the other side has a bound
+      function Side (Low, High : Bound_Float) return Long_Float is
+        (if Has_Lower (Low) = Has_Upper (High) then 0.0
+         elsif Has_Lower (Low) then 1.0
+         else -1.0);
+
+      procedure Keep (Low, High : Bound_Float; I : Index) is
+      begin
+         Ways.Row_Min (I) := (if Has_Lower (Low) then 0.0 else -No_Bound);
+         Ways.Row_Max (I) := (if Has_Upper (High) then 0.0 else No_Bound);
+      end Keep;
+   begin
+      --  The direction that leads farthest to such sides, with steps of at
+      --  most one
+      Ways.Sense := Maximize;
+      for J in 1 .. N loop
+         Ways.Lower (J) := (if Has_Lower (Model.Lower (J)) then 0.0 else -1.0);
+         Ways.Upper (J) := (if Has_Upper (Model.Upper (J)) then 0.0 else 1.0);
+         Ways.Cost (J) := Side (Model.Lower (J), Model.Upper (J));
+         for I in 1 .. M loop
+            Ways.A (I, J) := Model.A (I, J);
+            Ways.Cost (J) := Ways.Cost (J)
+              + Side (Model.Row_Min (I), Model.Row_Max (I)) * Model.A (I, J);
+         end loop;
+         Ways.A (M + 1, J) := (if Is_Empty then 0.0 else Model.Cost (J));
+         for I in 1 .. N loop
+            Ways.A (M + 1 + I, J) := Q (I, J);
+         end loop;
+      end loop;
+      for I in 1 .. M loop
+         Keep (Model.Row_Min (I), Model.Row_Max (I), I);
+      end loop;
+      for I in M + 1 .. M + 1 + N loop
+         Keep (0.0, 0.0, I);
+      end loop;
+      LP.Solve (Ways, Work, Best);
+      Check (Best.Status = Optimal_Verified,
+             "no answer about the directions: " & Best.Status'Image);
+      return Best.Objective > 1.0E-6;
+   end Runs_Away;
+
+   function Runs_Away
+     (Model : Dense_Problem; Is_Empty : Boolean := False) return Boolean
+   is
+      Zero : constant Matrix (1 .. Model.Num_Vars, 1 .. Model.Num_Vars) :=
+        [others => [others => 0.0]];
+   begin
+      return Runs_Away (Model, Zero, Is_Empty);
+   end Runs_Away;
+
+   function Runs_Away (Model : Quadratic_Problem) return Boolean is
+     (Runs_Away (Model.Linear, Model.Q, Is_Empty => False));
 
    --------------------
    -- Set_Infeasible --

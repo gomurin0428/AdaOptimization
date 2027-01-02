@@ -6,10 +6,20 @@ is
    use Optimization.Tableau;
 
    --  A free variable adds curvature if more than this part of its own is
-   --  left without that of the free variables before it. Less can be a
-   --  rounding error, and the pivot counts as zero.
-   Least_Share : constant := 1.0E-8;
-   Least_Pivot : constant := 1.0E-14;
+   --  left without that of the free variables before it. The rounding errors
+   --  in what is left are about 1.0E-14 of its own, so that more than this is
+   --  right to three digits: a step to the lowest point then leaves a
+   --  thousandth of the way, or less.
+   Least_Share : constant := 1.0E-11;
+
+   --  Its own curvature is a sum with elements of the scaled Q, which are
+   --  close to one before Cost_Scale. Less than this part of that can be a
+   --  rounding error of the sum.
+   Least_Curvature : constant := 1.0E-14;
+
+   --  A variable that adds no curvature has the pivot zero. All others are
+   --  larger than this, since Cost_Scale is at least 2.0 ** (-70).
+   Pivot_Limit : constant := 1.0E-40;
 
    --  The curvature of the scaled objective is close to one. If more than
    --  this curves down, that is no rounding error.
@@ -390,7 +400,7 @@ is
          Rest := Own;
          for K in 1 .. I - 1 loop
             Sum := 0.0;
-            if Work.Pivot (K) >= Least_Pivot then
+            if Work.Pivot (K) >= Pivot_Limit then
                Sum := Work.H (A, Work.Free (K));
                for J in 1 .. K - 1 loop
                   Sum := Plus_Product (Sum, -Work.L (I, J), Work.L (K, J));
@@ -399,14 +409,15 @@ is
             Work.L (I, K) := Sum;
          end loop;
          for K in 1 .. I - 1 loop
-            if Work.Pivot (K) >= Least_Pivot then
+            if Work.Pivot (K) >= Pivot_Limit then
                Sum := Work.L (I, K);
                Work.L (I, K) := Clamp (Sum / Work.Pivot (K));
                Rest := Plus_Product (Rest, -Sum, Work.L (I, K));
             end if;
          end loop;
          Work.Pivot (I) :=
-           (if Rest >= Least_Pivot and then Rest > Least_Share * Own
+           (if Rest >= Least_Curvature * Work.Core.Cost_Scale
+              and then Rest > Least_Share * Own
             then Rest else 0.0);
       end loop;
       Work.Num_Factored := Work.Num_Free;
@@ -459,24 +470,31 @@ is
      Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
      Post   => Is_Workspace (Work)
    is
-      Part_Of_All      : constant := 1.0E-13;
-      Sum, Sizes, Term : Finite_Float;
-      Factor           : Number;
-      Size             : Number := 0.0;
+      Part_Of_All : constant := 1.0E-13;
+      Sum, Term   : Finite_Float;
+      Sizes, Sums : Finite_Float;
+      Factor      : Number;
+      Size        : Number := 0.0;
    begin
       Get_Point (Model.Linear, Work.Core, Work.X);
       Drop_Dust (Model, Work);
       for I in 1 .. Work.Num_Vars loop
          Sum := Model.Linear.Cost (I);
          Sizes := abs Sum;
+         Sums := 0.0;
          for J in 1 .. Work.Num_Vars loop
             Term := Plus_Wide (0.0, Model.Q (I, J), Work.X (J));
-            Sum := Plus_Wide (Sum, Term, 1.0);
-            Sizes := Plus_Wide (Sizes, abs Term, 1.0);
+            if Term /= 0.0 then
+               Sum := Plus_Wide (Sum, Term, 1.0);
+               Sizes := Plus_Wide (Sizes, abs Term, 1.0);
+               Sums := Plus_Wide (Sums, abs Term, 1.0);
+               Sums := Plus_Wide (Sums, abs Sum, 1.0);
+            end if;
          end loop;
          Factor := Work.Core.Col_Scale (I) * Work.Core.Cost_Scale;
          Work.Core.Cost (I) := Clamp (Sum * Factor);
          Work.Core.Cost_Size (I) := Clamp (Sizes * Factor);
+         Work.Core.Cost_Sums (I) := Clamp (Sums * Factor);
          Size := Long_Float'Max (Size, Work.Core.Cost_Size (I));
          pragma Loop_Invariant (Size >= 0.0);
       end loop;
@@ -494,6 +512,52 @@ is
    with
      Global => null,
      Pre    => Is_Workspace (Work);
+
+   --  The slopes of the free variables from the prices that Set_True_Prices
+   --  leaves, without the rounding errors among these: each is judged by the
+   --  sizes of its own terms. The noise of the largest costs can hide how far
+   --  a variable with small costs is from its best value.
+   procedure Set_Own_Slopes (Work : in out Workspace)
+   with
+     Global => null,
+     Pre    => Is_Workspace (Work),
+     Post   => Is_Workspace (Work)
+       and then Work.Num_Free = Work.Num_Free'Old
+       and then Work.Num_Factored = Work.Num_Factored'Old
+   is
+      --  The known bound for the rounding error of a sum with a term for each
+      --  row and each variable, relative to the sizes of its terms
+      Sum_Noise : constant Small_Number := 2.0
+        * Long_Float'Model_Epsilon
+        * Long_Float (Work.Num_Vars + Work.Num_Rows + 2);
+
+      --  The price of the variable V unless it is a rounding error
+      function Own_Price (V : Variable) return Number is
+        (if Is_Row (Work.Core, V)
+           or else abs Work.Core.Col_Price (V)
+                     <= Sum_Noise * Work.Core.Col_Size (V)
+         then 0.0
+         else Work.Core.Col_Price (V))
+      with Pre => V <= Work.Num_Vars + Work.Num_Rows;
+
+      J     : Index;
+      Price : Number;
+   begin
+      for K in 1 .. Work.Num_Free loop
+         J := Work.Free (K);
+         Work.Core.Price (J) := Own_Price (Work.Core.N_Var (J));
+      end loop;
+      for I in 1 .. Work.Num_Rows loop
+         Price := Own_Price (Work.Core.B_Var (I));
+         if Price /= 0.0 then
+            for K in 1 .. Work.Num_Free loop
+               J := Work.Free (K);
+               Work.Core.Price (J) := Plus_Product
+                 (Work.Core.Price (J), Price, Work.Core.T (I, J));
+            end loop;
+         end if;
+      end loop;
+   end Set_Own_Slopes;
 
    --  The way of the free variables to the point where the objective is
    --  lowest if no bound stops them, which is at the step Reach. Is_Flat: the
@@ -523,7 +587,7 @@ is
             Sum := Plus_Product (Sum, -Work.L (I, K), Work.Part (K));
          end loop;
          Work.Part (I) := Sum;
-         if Work.Pivot (I) < Least_Pivot and then abs Sum > Size then
+         if Work.Pivot (I) = 0.0 and then abs Sum > Size then
             Flat := I;
             Size := abs Sum;
          end if;
@@ -536,7 +600,7 @@ is
               (if I /= Flat then 0.0
                elsif Work.Part (I) > 0.0 then 1.0
                else -1.0);
-         elsif Work.Pivot (I) >= Least_Pivot then
+         elsif Work.Pivot (I) >= Pivot_Limit then
             Work.Part (I) := Clamp (Work.Part (I) / Work.Pivot (I));
          else
             Work.Part (I) := 0.0;
@@ -754,8 +818,10 @@ is
       Set_Values (Work.Core);
       Set_Slopes (Model, Work, Noise);
       Factor_Free (Work);
-      Set_Direction
-        (Work, Long_Float'Max (Work.Least_Slope, Noise), Is_Flat, Reach);
+      Set_Row_Prices (Model.Linear, Work.Core, Phase_One => False);
+      Set_True_Prices (Model.Linear, Work.Core, Phase_One => False);
+      Set_Own_Slopes (Work);
+      Set_Direction (Work, 0.0, Is_Flat, Reach);
       Set_Basic_Way (Work.Core);
       Choose_Stop
         (Work.Core, False, Tolerance, Unused_R, Unused_K, Unused_Stop, Step);
@@ -764,6 +830,12 @@ is
          Set_Slopes (Model, Work, Noise);
       end if;
    end Polish;
+
+   --  What the method does next: it ends, looks at the prices again, computes
+   --  values and prices anew, or goes along a way that lowers the objective.
+   type Action is (Stop, Look_Again, Polish_Values, Go);
+
+   subtype Correction_Count is Natural range 0 .. 2;
 
    --  Frees the column outside the basis that improves the objective most;
    --  Is_Done if there is none.
@@ -789,6 +861,54 @@ is
          Join (Work, Q);
       end if;
    end Free_Best_Column;
+
+   --  Looks at the prices from Q and A themselves when nothing lowers the
+   --  objective any more. Next is Stop if they say the same; then Row_Price
+   --  are the multipliers. It is Look_Again after Set_Shifts has changed the
+   --  costs, and Go if there is a way down after all. Corrections counts the
+   --  ways that only the free variables need; what two of them have left is a
+   --  rounding error.
+   procedure Look_Closely
+     (Model       : Quadratic_Problem;
+      Work        : in out Workspace;
+      Gap         : Tolerance_Value;
+      Zero        : Small_Number;
+      Bland       : Boolean;
+      Corrections : in out Correction_Count;
+      Next        : out Action)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
+     Post   => Is_Workspace (Work)
+   is
+      Is_Changed : Boolean;
+      Is_Done    : Boolean;
+   begin
+      Set_Row_Prices (Model.Linear, Work.Core, Phase_One => False);
+      Set_True_Prices (Model.Linear, Work.Core, Phase_One => False);
+      Set_Shifts
+        (Work.Core, False, Gap,
+         Clamp (Certificates.Objective_Of (Model, Work.X)
+                * Work.Core.Cost_Scale),
+         Zero, Is_Changed);
+      if Is_Changed then
+         Set_Basic_Costs (Work.Core);
+         Set_Prices (Work.Core, Phase_One => False);
+         Next := Look_Again;
+         return;
+      end if;
+      Set_Own_Slopes (Work);
+      if Corrections < Correction_Count'Last
+        and then not Is_Settled (Work, 0.0)
+      then
+         Corrections := Corrections + 1;
+         Next := Go;
+      else
+         Corrections := 0;
+         Free_Best_Column (Work, Bland, 0.0, Is_Done);
+         Next := (if Is_Done then Stop else Go);
+      end if;
+   end Look_Closely;
 
    --  Ends a step at the bound Stop of column K or of the variable of row R:
    --  this column is not free any more, or a free one takes the place of the
@@ -821,7 +941,7 @@ is
          Swap (Work.Core, R, Q, Stop);
          Exchange_Hessian (Work, R, Q);
          Drop (Work, Q);
-         if Work.Core.Pivots >= Refresh_Interval then
+         if Work.Core.Pivots >= Refresh_Interval (Work.Core) then
             Keep_Values (Work.Core);
             Refactor (Model.Linear, Work.Core);
             Set_Bounds (Model.Linear, Work.Core);
@@ -834,13 +954,15 @@ is
    --  Goes to a feasible point with the simplex method, and from there to the
    --  lowest point that the free variables can reach, again and again: a
    --  variable that comes to a bound on the way stays there, and one that
-   --  would lower the objective by leaving its bound becomes free. If the end
-   --  is Optimal, X is the point, and the prices are right for it. If it is
-   --  Unbounded, the way of the values is the one that has no end.
+   --  would lower the objective by leaving its bound becomes free. Gap is the
+   --  one of the proof (Set_Shifts). If the end is Optimal, X is the point,
+   --  and Row_Price are the multipliers for it. If it is Unbounded, the way of
+   --  the values is the one that has no end.
    procedure Run
      (Model          : Quadratic_Problem;
       Work           : in out Workspace;
       Tolerance      : Small_Number;
+      Gap            : Tolerance_Value;
       Max_Iterations : Natural;
       Count          : in out Natural;
       Ending         : out Outcome)
@@ -851,25 +973,36 @@ is
      Post   => Is_Workspace (Work) and then Count <= Max_Iterations
    is
       --  After this many full steps in a row, what is left of the slopes of
-      --  the free variables is a rounding error.
+      --  the free variables is a rounding error. Settled counts the free
+      --  variables that they have settled: all of them in a step to the lowest
+      --  point, and one in a step along a way that Is_Flat.
       Enough : constant := 3;
+
+      --  How often Look_Closely may still find another way
+      Chances     : Natural := Work.Num_Vars + Work.Num_Rows;
+      Corrections : Correction_Count := 0;
 
       Noise      : Small_Number;
       Here       : Small_Number;
-      Full_Steps : Natural range 0 .. Enough := 0;
+      Settled    : Natural range 0 .. (Enough + 1) * Index'Last := 0;
       Idle       : Natural := 0;
       Is_Fresh   : Boolean := True;
       Is_Done    : Boolean;
       Is_Flat    : Boolean;
       Is_Outside : Boolean;
       Is_Stuck   : Boolean;
+      Next       : Action;
       R, K       : Dimension;
       Reach      : Number;
-      Stop, Step : Number;
+      Bound      : Number;
+      Step       : Number;
    begin
       Work.Core.Cost := [others => 0.0];
+      Work.Core.Cost_Size := [others => 0.0];
+      Work.Core.Cost_Sums := [others => 0.0];
       Tableau.Run
-        (Model.Linear, Work.Core, Tolerance, Max_Iterations, Count, Ending);
+        (Model.Linear, Work.Core, Tolerance, Gap, Max_Iterations, Count,
+         Ending);
       if Ending /= Optimal then
          return;
       end if;
@@ -878,31 +1011,44 @@ is
       loop
          pragma Loop_Invariant (Is_Workspace (Work));
          pragma Loop_Invariant (Count <= Max_Iterations);
-         pragma Loop_Variant (Increases => Count, Increases => Is_Fresh);
+         pragma Loop_Variant
+           (Increases => Count, Decreases => Chances, Increases => Is_Fresh);
 
          Here := Long_Float'Max (Work.Least_Slope, Noise);
-         Is_Done := False;
-         if Full_Steps = Enough or else Is_Settled (Work, Here) then
-            Full_Steps := 0;
+         Next := Go;
+         if Settled >= Enough * Work.Num_Free or else Is_Settled (Work, Here)
+         then
+            Settled := 0;
             Free_Best_Column (Work, Idle > Patience, Here, Is_Done);
+            if Is_Done then
+               Next := (if Is_Fresh then Stop else Polish_Values);
+            end if;
+         end if;
+         if Next = Stop and then Chances > 0 then
+            Chances := Chances - 1;
+            Look_Closely
+              (Model, Work, Gap, Here, Idle > Patience, Corrections, Next);
+            Here := 0.0;
+         elsif Next = Stop then
+            Set_Row_Prices (Model.Linear, Work.Core, Phase_One => False);
          end if;
 
-         if Is_Done and then Is_Fresh then
+         if Next = Stop then
             Ending := Optimal;
             return;
-         elsif Is_Done then
+         elsif Next = Polish_Values then
             Polish (Model, Work, Tolerance, Noise);
             Set_Phase (Work.Core, Tolerance, Is_Outside);
             if Is_Outside then
                Ending := Failed;
                return;
             end if;
-            Full_Steps := Enough;
+            Settled := Enough * Work.Num_Free;
             Is_Fresh := True;
-         elsif Count = Max_Iterations then
+         elsif Next = Go and then Count = Max_Iterations then
             Ending := Stopped;
             return;
-         else
+         elsif Next = Go then
             Improve_Basis (Work);
             Factor_Free (Work);
             Set_Direction (Work, Here, Is_Flat, Reach);
@@ -911,25 +1057,25 @@ is
                Set_Reach (Model, Work, Reach);
             end if;
             Choose_Stop
-              (Work.Core, Idle > Patience, Tolerance, R, K, Stop, Step);
+              (Work.Core, Idle > Patience, Tolerance, R, K, Bound, Step);
             Count := Count + 1;
             Is_Fresh := False;
             if Reach < Limit and then Reach <= Step then
                Step := Reach;
                R := 0;
                K := 0;
-               Full_Steps := Full_Steps + 1;
+               Settled := Settled + (if Is_Flat then 1 else Work.Num_Free);
             elsif R = 0 and then K = 0 then
                Ending := Unbounded;
                return;
             else
-               Full_Steps := 0;
+               Settled := 0;
             end if;
             Idle :=
               (if Step > 1.0E-12 then 0
                else Natural'Min (Idle, Patience) + 1);
             Take_Step (Work, Step);
-            End_Step (Model, Work, R, K, Stop, Noise, Is_Stuck);
+            End_Step (Model, Work, R, K, Bound, Noise, Is_Stuck);
             if Is_Stuck then
                Ending := Failed;
                return;
@@ -980,14 +1126,13 @@ is
          Work.Least_Slope :=
            (if Tightness = 1 then Pass_Tolerance (1, Tolerance) else 0.0);
          Run
-           (Model, Work, Pass_Tolerance (Tightness, Tolerance), Max_Iterations,
-            Count, Ending);
+           (Model, Work, Pass_Tolerance (Tightness, Tolerance), Tolerance.Gap,
+            Max_Iterations, Count, Ending);
          Keep_Values (Work.Core);
          Clear (Result, Numerical_Difficulties, Count);
          case Ending is
             when Optimal =>
                Result.X := Work.X;
-               Set_Row_Prices (Model.Linear, Work.Core, Phase_One => False);
                Get_Multipliers
                  (Work.Core, 1.0 / Work.Core.Cost_Scale, Result.Row_Dual);
                Certificates.Certify (Model, Result, Tolerance);

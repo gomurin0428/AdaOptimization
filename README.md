@@ -179,8 +179,8 @@ Linear programs use sparse factors of the basis, so that a step takes much less 
 
 - Dense matrices: memory is about 8 bytes for each pair of a row and a variable, a few times over, and 2 KB for each row of a linear program. `Optimization.Sparse` reads compressed columns, but makes them dense.
 - The certificates of the floating-point solvers have tolerances. A point may violate a constraint by one part in 10⁷. If a variable has no bound, an answer is exact for your problem or for one that differs from it by at most one part in 10¹¹ in the coefficients. Badly scaled problems, with coefficients from 1.0E-6 to 1.0E+6 for example, can end with `Numerical_Difficulties`.
-- Give a variable the bounds that it really has, or none. From about 1.0E9 in a linear program and 1.0E7 in a quadratic one, a bound that only means "none" makes the rounding errors in the proof so large that answers cannot be verified. 1.0E20 or more counts as no bound.
-- `Optimization.QP` relies on you for a positive semidefinite `Q`. It notices most others, but not all. If `Q` is almost flat in some direction, with second derivatives of 1.0E-8 or less, and the variables lack bounds, it can end with `Numerical_Difficulties`.
+- Give a variable the bounds that it really has, or none. A bound that only means "none" does no harm if the other bound is near and the solutions do not reach that far. Otherwise, from about 1.0E6, the rounding errors in the proof can become so large that an answer cannot be verified. 1.0E20 or more counts as no bound.
+- `Optimization.QP` relies on you for a positive semidefinite `Q`. It notices most others, but not all. If `Q` is almost flat in some direction and the variables lack bounds, the best point can lie very far out, with values of 1.0E7 and more. Such an answer often cannot be verified, and the status is `Numerical_Difficulties`.
 - The search tree of `Optimization.MIP` can become large, as in any such solver. Set `Max_Solves`, and use the best point and the bound that you get.
 - The API can change before version 1.0.
 
