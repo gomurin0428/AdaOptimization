@@ -5,7 +5,7 @@ Usage: mutation_shards.py [--since REF] [--mutate FILE]... --plan
        mutation_shards.py [--since REF] [--mutate FILE]... K/N [OPTION]...
 
 The first form prints the shards to run, as a JSON list of "K/N": a job for
-about 400 lines, but no more than 40. It needs git only, not AdaMutant.
+about 250 lines, but no more than 80. It needs git only, not AdaMutant.
 
 The second form runs AdaMutant (tests/adamutant_run.sh, with the OPTIONs) on
 the mutants of shard K of N, out of those that "adamutant list" reports. The
@@ -40,8 +40,8 @@ from mutant_prove import to_prove
 from mutation_units import mutated_units
 
 ROOT = Path(__file__).resolve().parents[1]
-MOST_SHARDS = 40
-LINES_PER_SHARD = 400
+MOST_SHARDS = 80
+LINES_PER_SHARD = 250
 # "#12 src/optimization-qp.adb:82:27 ArithmeticOperator + -> -"; mutants that
 # AdaMutant ignores end with "(ignored)" and do not run.
 MUTANT = re.compile(r"^#\d+ (\S+):(\d+):\d+ (\w+)\b(?!.*\(ignored\)$)", re.M)
