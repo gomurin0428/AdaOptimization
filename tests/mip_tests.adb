@@ -151,6 +151,10 @@ package body MIP_Tests is
       function Most_Nodes return Natural is
         (if Is_Long then 1000 else Int (0, Size));
    begin
+      Check (not MIP.Is_Stopped (Work),
+             Name & ": stopped with a new workspace");
+      MIP.Continue (Model, Work, Part, Tolerance => Tolerance);
+      Check (Part = Whole, Name & ": Continue with a new workspace");
       MIP.Solve
         (Model, Work, Part, Most_Nodes, Int (0, 3 * Size), Tolerance);
       while MIP.Is_Stopped (Work) loop
@@ -600,11 +604,13 @@ package body MIP_Tests is
    end Test_Few_Pivots;
 
    --  A search goes on only with the problem and the tolerances that it began
-   --  with. With any others, it starts again.
+   --  with. With any others, it starts again. Solve always does.
    procedure Test_Other_Problem is
       Work   : MIP.Workspace (3, 2, Max_Nodes => 10);
+      Used   : MIP.Workspace (3, 2, Max_Nodes => 10);
       Fresh  : MIP.Workspace (3, 2, Max_Nodes => 10);
       Result : Mixed_Solution (3);
+      Again  : Mixed_Solution (3);
       First  : Mixed_Solution (3);
       Right  : Mixed_Solution (3);
    begin
@@ -621,6 +627,7 @@ package body MIP_Tests is
                Linear.A := [[1.0, 1.0, 2.0], [2.0, 0.0, 3.0]];
                Linear.Row_Max := [8.5, 11.5];
                MIP.Solve (Model, Fresh, First);
+               MIP.Solve (Model, Used, Result, Max_Iterations => Limit);
                MIP.Solve (Model, Work, Result, Max_Iterations => Limit);
                Check (MIP.Is_Stopped (Work)
                       and then Result.Iterations <= Limit
@@ -640,6 +647,12 @@ package body MIP_Tests is
                   when others => Tolerance.Gap := 1.0E-6;
                end case;
                MIP.Solve (Model, Fresh, Right, Tolerance => Tolerance);
+               MIP.Solve (Model, Used, Again, Tolerance => Tolerance);
+               Check (Again = Right,
+                      "Solve after a search that stopped, change"
+                      & Change'Image & ": " & Again.Status'Image
+                      & Again.Objective'Image & ", not"
+                      & Right.Objective'Image);
                MIP.Continue (Model, Work, Result, Tolerance => Tolerance);
                if Change = 0 then
                   Check (Result.Status = Optimal_Verified
@@ -657,6 +670,12 @@ package body MIP_Tests is
                          & Result.Objective'Image & ", not"
                          & Right.Objective'Image);
                end if;
+               MIP.Solve (Model, Used, Again, Max_Iterations => 0);
+               Linear.Lower (2) := 11.0;
+               MIP.Solve (Model, Used, Again);
+               Check (Again.Status = Invalid_Model
+                      and then not MIP.Is_Stopped (Used),
+                      "a search goes on with a problem that is none");
             end;
          end loop;
       end loop;

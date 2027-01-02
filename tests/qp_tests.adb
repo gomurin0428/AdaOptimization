@@ -587,6 +587,9 @@ package body QP_Tests is
          QP.Solve (Other, Memory, Again);
          QP.Solve (Model, Memory, Again);
          Check (Again = Result, Name & ": Solve after another problem");
+         QP.Solve (Other, Memory, Again, Max_Iterations => Int (0, 3));
+         QP.Solve (Model, Memory, Again);
+         Check (Again = Result, Name & ": Solve after another one stopped");
          Needed := Result.Iterations;
          QP.Solve (Model, Work, Result, Max_Iterations => Needed);
          Check (Result.Status = Optimal_Verified,
@@ -638,6 +641,10 @@ package body QP_Tests is
             Turn_Around (Model);
          end if;
          QP.Solve (Model, Work, Whole);
+         Check (not QP.Is_Stopped (Memory),
+                Name & ": stopped with a new workspace");
+         QP.Continue (Model, Memory, Part);
+         Check (Part = Whole, Name & ": Continue with a new workspace");
          Fill (Part);
          QP.Solve (Model, Memory, Part, Max_Iterations => Int (0, Size));
          while QP.Is_Stopped (Memory) loop

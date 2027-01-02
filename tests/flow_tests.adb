@@ -256,6 +256,10 @@ package body Flow_Tests is
       Limit : Natural := Int (0, Size);
       Sum   : Natural := 0;
    begin
+      Check (not Flow.Is_Stopped (Work),
+             Name & ": stopped with a new workspace");
+      Flow.Continue (Net, Work, Part);
+      Check (Part = Whole, Name & ": Continue with a new workspace");
       Part.Flow := [others => 7];
       Flow.Solve (Net, Work, Part, Max_Augmentations => Limit);
       while Flow.Is_Stopped (Work) loop

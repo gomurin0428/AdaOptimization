@@ -537,6 +537,9 @@ package body LP_Tests is
          LP.Solve (Other, Memory, Again);
          LP.Solve (Model, Memory, Again);
          Check (Again = Result, Name & ": Solve after another problem");
+         LP.Solve (Other, Memory, Again, Max_Iterations => Int (0, 3));
+         LP.Solve (Model, Memory, Again);
+         Check (Again = Result, Name & ": Solve after another one stopped");
          Needed := Result.Iterations;
          LP.Solve (Model, Work, Result, Max_Iterations => Needed);
          Check (Result.Status = Optimal_Verified,
@@ -584,6 +587,10 @@ package body LP_Tests is
             Turn_Around (Model);
          end if;
          LP.Solve (Model, Work, Whole);
+         Check (not LP.Is_Stopped (Memory),
+                Name & ": stopped with a new workspace");
+         LP.Continue (Model, Memory, Part);
+         Check (Part = Whole, Name & ": Continue with a new workspace");
          Fill (Part);
          LP.Solve (Model, Memory, Part, Max_Iterations => Int (0, Size));
          while LP.Is_Stopped (Memory) loop

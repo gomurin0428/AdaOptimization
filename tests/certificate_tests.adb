@@ -512,6 +512,7 @@ package body Certificate_Tests is
    --  should be. One that would need an absent bound is taken for zero.
    procedure Test_Noise is
       Model  : Dense_Problem (2, 2);
+      Bowl   : Quadratic_Problem (2, 2);
       Answer : Solution (2, 2);
       Sign   : Long_Float;
    begin
@@ -535,6 +536,23 @@ package body Certificate_Tests is
                    "a multiplier that is almost zero, " & Sense'Image
                    & Is_Least'Image);
          end loop;
+      end loop;
+
+      --  The lowest point of a bowl with X (1) + X (2) >= 2, and such a row
+      Bowl.Q := [[1.0, 0.0], [0.0, 1.0]];
+      Bowl.Linear.A := [[1.0, 1.0], [1.0, 0.0]];
+      Bowl.Linear.Row_Min (1) := 2.0;
+      Answer.X := [1.0, 1.0];
+      for Is_Least in Boolean loop
+         Bowl.Linear.Row_Min (2) := (if Is_Least then -5.0 else -No_Bound);
+         Bowl.Linear.Row_Max (2) := (if Is_Least then No_Bound else 5.0);
+         Answer.Row_Dual :=
+           [1.0, (if Is_Least then -1.0E-20 else 1.0E-20)];
+         Certify (Bowl, Answer);
+         Check (Answer.Status = Optimal_Verified
+                and then Answer.Row_Dual = [1.0, 0.0],
+                "a multiplier that is almost zero in a bowl, "
+                & Is_Least'Image);
       end loop;
    end Test_Noise;
 
