@@ -745,7 +745,9 @@ is
             Best := 0.0;
             for K in Turned + 1 .. Last loop
                Rate := S.Rate (K);
-               if S.Left (K) <= Longest * Rate then
+               --  Not Left <= Longest * Rate: where prices are large, that can
+               --  be false for all of them because of rounding.
+               if Ratio (S.Left (K), Rate) <= Longest then
                   V := Variable'Min (S.Candidate (K), N + M);
                   Rest := (if Width_Of (S, V) < Limit
                            then Clamp (Rest - Rate * Width_Of (S, V))
