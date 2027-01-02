@@ -41,6 +41,24 @@ package Sample_Problems is
    procedure Set_Hard (Model : out Quadratic_Problem; Answer : out Solution)
    with Pre => Same_Shape (Model.Linear, Answer);
 
+   --  A system in steps of three variables: its two states X (K), and then
+   --  its input U (K). The two rows of each step say how the system goes on:
+   --  X (K) = A * X (K - 1) + B * U (K).
+   function Has_Steps (Model : Quadratic_Problem) return Boolean is
+     (Model.Num_Vars mod 3 = 0 and then Model.Num_Rows mod 2 = 0
+      and then Model.Num_Vars / 3 = Model.Num_Rows / 2);
+
+   --  Brings a system back to zero. Its states become smaller with each step,
+   --  and after some of them smaller than the rounding errors of the first.
+   procedure Set_Control (Model : out Quadratic_Problem)
+   with Pre => Has_Steps (Model);
+
+   --  The way of a point, its places and speeds, from measured places. The
+   --  last speed and the last input change none of these: the input must be
+   --  zero, and a price that makes it so, too.
+   procedure Set_Track (Model : out Quadratic_Problem)
+   with Pre => Has_Steps (Model);
+
    --  Numbers from the smallest to the largest that a problem may have. Most
    --  of these problems are too hard; no number on the way may overflow.
    procedure Set_Extreme (Model : out Dense_Problem);

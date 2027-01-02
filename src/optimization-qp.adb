@@ -532,18 +532,20 @@ is
    -- Steps --
    -----------
 
-   --  Rounding errors in X become zero. Otherwise they could be all that a
-   --  slope consists of, and its sign would mean nothing. In the scaled
-   --  problem, where the curvature is close to one, the numbers of X are as
-   --  large as the costs if nothing else makes them larger. If the best point
-   --  is the origin, rounding errors are all that there is of X. They become
-   --  smaller with each step, and zero once they are below Least_X.
-   procedure Drop_Dust
-     (Model : Quadratic_Problem; Work : in out Workspace)
+   --  How large a number of X can be, in the units of the scaled problem, and
+   --  still be nothing but a rounding error. With a curvature close to one,
+   --  the numbers are as large as the costs there if nothing else makes them
+   --  larger. If the best point is the origin, rounding errors are all that
+   --  there is of X: they become smaller with each step, and are zero once
+   --  they are below Least_X. Values that were right before they moved by
+   --  Moved have only the rounding errors of this way: far smaller numbers can
+   --  be right, too.
+   function Dust_Size
+     (Model : Quadratic_Problem; Work : Workspace; Moved : Number)
+      return Number
    with
      Global => null,
-     Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
-     Post   => Is_Workspace (Work)
+     Pre    => Same_Size (Model, Work) and then Is_Workspace (Work)
    is
       Least_X : constant := 1.0E-25;
       Largest : Number := 0.0;
@@ -555,10 +557,24 @@ is
               (Clamp (abs Work.X (V) / Work.Core.Col_Scale (V)),
                abs Model.Linear.Cost (V) * Work.Core.Col_Scale (V)));
       end loop;
+      return
+        Clamp (if Moved < Largest then Work.Dust * Moved
+               else Long_Float'Max (Least_X, Work.Dust * Largest));
+   end Dust_Size;
+
+   --  Rounding errors in X become zero. Otherwise they could be all that a
+   --  slope consists of, and its sign would mean nothing.
+   procedure Drop_Dust
+     (Model : Quadratic_Problem; Work : in out Workspace; Moved : Number)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
+     Post   => Is_Workspace (Work)
+   is
+      Least : constant Number := Dust_Size (Model, Work, Moved);
+   begin
       for V in 1 .. Work.Num_Vars loop
-         if Clamp (abs Work.X (V) / Work.Core.Col_Scale (V))
-              <= Long_Float'Max (Least_X, Work.Dust * Largest)
-         then
+         if Clamp (abs Work.X (V) / Work.Core.Col_Scale (V)) <= Least then
             Work.X (V) := 0.0;
          end if;
       end loop;
@@ -622,10 +638,14 @@ is
    end Set_Costs;
 
    --  The point that the values make, and the slopes of the objective there.
-   --  Noise is how large the rounding errors of these can be.
+   --  What is small next to Moved counts as a rounding error (Drop_Dust): it
+   --  is the length of the last step, or Limit for values that have just been
+   --  computed anew, or zero if all of them are to stay as they are. Noise is
+   --  how large the rounding errors of the slopes can be.
    procedure Set_Slopes
      (Model : Quadratic_Problem;
       Work  : in out Workspace;
+      Moved : Number;
       Noise : out Small_Number)
    with
      Global => null,
@@ -636,7 +656,7 @@ is
       Size        : Number;
    begin
       Get_Point (Model.Linear, Work.Core, Work.X);
-      Drop_Dust (Model, Work);
+      Drop_Dust (Model, Work, Moved);
       Set_Costs (Model, Work.X, Work.Core, Size);
       Set_Basic_Costs (Work.Core);
       Set_Prices (Work.Core);
@@ -759,6 +779,42 @@ is
       end loop;
    end Solve_Factored;
 
+   --  Way: that of the free variables, by Part each, in units of the largest
+   --  one, which is Size. Ways of up to Least of these units are zero, and all
+   --  of them are if Size is.
+   procedure Set_Way
+     (Free     : Index_Vector;
+      Num_Free : Dimension;
+      Part     : Number_Vector;
+      Least    : Small_Number;
+      Way      : out Number_Vector;
+      Size     : out Number)
+   with
+     Global => null,
+     Pre    => Free'First = 1 and then Num_Free <= Free'Last
+       and then Part'First = 1 and then Num_Free <= Part'Last
+       and then Way'First = 1
+       and then (for all K in 1 .. Num_Free => Free (K) <= Way'Last)
+   is
+      Sum : Number;
+   begin
+      Way := [others => 0.0];
+      Size := 0.0;
+      for K in 1 .. Num_Free loop
+         Size := Long_Float'Max (Size, abs Part (K));
+      end loop;
+      if Size < 1.0E-100 then
+         Size := 0.0;
+         return;
+      end if;
+      for K in 1 .. Num_Free loop
+         Sum := Clamp (Part (K) / Size);
+         if abs Sum > Least then
+            Way (Free (K)) := Sum;
+         end if;
+      end loop;
+   end Set_Way;
+
    --  The way of the free variables to the point where the objective is
    --  lowest if no bound stops them, which is at the step Reach. Is_Flat: the
    --  objective falls along the way, but has no curvature there, or almost
@@ -775,29 +831,17 @@ is
        and then Work.Num_Factored = Work.Num_Free,
      Post   => Is_Workspace (Work)
    is
-      Size : Number := 0.0;
-      Sum  : Number;
    begin
       for I in 1 .. Work.Num_Free loop
          Work.Part (I) := -Work.Core.Price (Work.Free (I));
       end loop;
       Solve_Factored
         (Work.L, Work.Pivot, Work.Num_Free, Tolerance, Work.Part, Is_Flat);
-      for I in 1 .. Work.Num_Free loop
-         Size := Long_Float'Max (Size, abs Work.Part (I));
-      end loop;
-      Work.Core.N_Way := [others => 0.0];
-      if Size >= 1.0E-100 then
-         for I in 1 .. Work.Num_Free loop
-            Sum := Clamp (Work.Part (I) / Size);
-            if not Is_Flat or else abs Sum > Work.Dust then
-               Work.Core.N_Way (Work.Free (I)) := Sum;
-            end if;
-         end loop;
-         Reach := Size;
-      else
-         Reach := 0.0;
-      end if;
+      Set_Way
+        (Work.Free, Work.Num_Free, Work.Part,
+         Least => (if Is_Flat then Work.Dust else 0.0),
+         Way   => Work.Core.N_Way,
+         Size  => Reach);
    end Set_Direction;
 
    --  How fast the objective falls along the way of the free variables
@@ -815,11 +859,8 @@ is
       return Fall;
    end Fall_Of;
 
-   --  The curvature along the way, which is Fall_Of (Work) / Reach, could be a
-   --  rounding error of H. It is a sum with elements of the scaled Q, which
-   --  are close to one before Cost_Scale, times the ways of two of the
-   --  variables X each.
-   function Is_Nearly_Flat (Work : Workspace; Reach : Number) return Boolean
+   --  The sizes of the ways of all variables X together
+   function Way_Sizes (Work : Workspace) return Number
    with
      Global => null,
      Pre    => Is_Workspace (Work)
@@ -836,10 +877,22 @@ is
             Sizes := Clamp (Sizes + abs Work.Core.B_Way (I));
          end if;
       end loop;
-      return Fall_Of (Work) < Clamp
+      return Sizes;
+   end Way_Sizes;
+
+   --  The curvature along the way, which is Fall_Of (Work) / Reach, could be a
+   --  rounding error of H. It is a sum with elements of the scaled Q, which
+   --  are close to one before Cost_Scale, times the ways of two of the
+   --  variables X each.
+   function Is_Nearly_Flat (Work : Workspace; Reach : Number) return Boolean
+   is
+     (Fall_Of (Work) < Clamp
         (Reach
-         * Clamp (Least_Curvature * Work.Core.Cost_Scale * Sizes * Sizes));
-   end Is_Nearly_Flat;
+         * Clamp (Least_Curvature * Work.Core.Cost_Scale
+                  * Way_Sizes (Work) * Way_Sizes (Work))))
+   with
+     Global => null,
+     Pre    => Is_Workspace (Work);
 
    --  Reach for a way that Is_Flat: what little curvature there may be comes
    --  from Q itself here, with far smaller errors than that of a pivot. A way
@@ -944,9 +997,56 @@ is
       end loop;
    end Choose_Partner;
 
+   --  What has a single value, such as an equation, is never free, and has no
+   --  place in the basis once a free variable can take it. There it would stop
+   --  every step that moves it, and so make each change of the basis a step of
+   --  length zero.
+   procedure Fix_Rows (Work : in out Workspace)
+   with
+     Global => null,
+     Pre    => Is_Workspace (Work),
+     Post   => Is_Workspace (Work)
+   is
+      Q : Dimension;
+   begin
+      for R in 1 .. Work.Num_Rows loop
+         pragma Loop_Invariant (Is_Workspace (Work));
+         if Work.Core.B_Low (R) = Work.Core.B_High (R) then
+            Choose_Partner (Work, R, Q);
+            if Q /= 0 then
+               Swap (Work.Core, R, Q, Work.Core.B_Low (R));
+               Exchange_Hessian (Work, R, Q);
+               Drop (Work, Q);
+            end if;
+         end if;
+      end loop;
+   end Fix_Rows;
+
+   --  The largest element that row R has in a free column other than Q
+   function Largest_Beside (Work : Workspace; R, Q : Index) return Number
+   with
+     Global => null,
+     Pre    => Is_Workspace (Work)
+       and then R <= Work.Num_Rows and then Q <= Work.Num_Vars
+   is
+      Largest : Number := 0.0;
+   begin
+      for K in 1 .. Work.Num_Free loop
+         if Work.Free (K) /= Q then
+            Largest := Long_Float'Max
+              (Largest, abs Work.Core.T (R, Work.Free (K)));
+         end if;
+      end loop;
+      return Largest;
+   end Largest_Beside;
+
    --  Where a small step of a free variable moves another one far, and so
-   --  every rounding error does, the two change places.
-   procedure Improve_Basis (Work : in out Workspace)
+   --  every rounding error does, the two change places. The element that they
+   --  meet in is the largest of its column, so the exchange changes those of
+   --  another free column by no more than the largest one of its row. Change
+   --  is the most of all exchanges. An element keeps the rounding error of
+   --  what it was, also if it is small afterwards.
+   procedure Improve_Basis (Work : in out Workspace; Change : out Number)
    with
      Global => null,
      Pre    => Is_Workspace (Work),
@@ -957,6 +1057,7 @@ is
       R       : Dimension;
       Size    : Number;
    begin
+      Change := 0.0;
       for K in 1 .. Work.Num_Free loop
          pragma Loop_Invariant (Is_Workspace (Work));
          Q := Work.Free (K);
@@ -973,6 +1074,7 @@ is
               (if R /= 0 then abs Work.Core.T (R, Q) >= Largest);
          end loop;
          if R /= 0 then
+            Change := Long_Float'Max (Change, Largest_Beside (Work, R, Q));
             Swap (Work.Core, R, Q, Work.Core.B_Value (R));
             Put (Work.Core, Work.Core.N_Var (Q), Between);
             Exchange_Hessian (Work, R, Q);
@@ -995,30 +1097,72 @@ is
      Post   => Is_Workspace (Work)
    is
    begin
-      Set_Slopes (Model, Work, Noise);
+      Set_Slopes (Model, Work, Limit, Noise);
       Set_Hessian (Model, Work);
       Set_Free (Work);
    end Load;
 
-   --  Computes the values and the slopes anew, and takes back what rounding
-   --  errors have left of the slopes of the free variables.
-   procedure Polish
-     (Model     : Quadratic_Problem;
-      Work      : in out Workspace;
-      Tolerance : Small_Number;
-      Noise     : out Small_Number)
+   --  The same for the basis at hand, from the problem itself
+   procedure Renew
+     (Model : Quadratic_Problem;
+      Work  : in out Workspace;
+      P     : in out Progress)
    with
      Global => null,
      Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
-     Post   => Is_Workspace (Work)
+     Post   => Is_Workspace (Work) and then P.Stage = P.Stage'Old
+   is
+   begin
+      Keep_Values (Work.Core);
+      Refactor (Model.Linear, Work.Core);
+      Set_Bounds (Model.Linear, Work.Core);
+      Set_Values (Work.Core);
+      Load (Model, Work, P.Noise);
+   end Renew;
+
+   --  Makes the basis fit for a step. What changes T changes H by its square.
+   --  If this can have cost H more than about six digits, both are computed
+   --  anew.
+   procedure Prepare_Basis
+     (Model : Quadratic_Problem;
+      Work  : in out Workspace;
+      P     : in out Progress)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
+     Post   => Is_Workspace (Work) and then P.Stage = P.Stage'Old
+   is
+      Most   : constant := 1.0E3;
+      Change : Number;
+   begin
+      Fix_Rows (Work);
+      Improve_Basis (Work, Change);
+      if Change > Most then
+         Renew (Model, Work, P);
+      end if;
+   end Prepare_Basis;
+
+   --  Computes the slopes anew, and takes back what rounding errors have left
+   --  of those of the free variables. The values stay as the steps have made
+   --  them: new ones from the dictionary would have the rounding errors of the
+   --  largest of them again, which are more than all of a small one.
+   procedure Polish
+     (Model     : Quadratic_Problem;
+      Work      : in out Workspace;
+      P         : in out Progress;
+      Tolerance : Small_Number)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
+     Post   => Is_Workspace (Work) and then P.Stage = P.Stage'Old
+       and then P.Chances = P.Chances'Old
    is
       Is_Flat            : Boolean;
       Unused_R, Unused_K : Dimension;
       Unused_Stop        : Number;
       Reach, Step        : Number;
    begin
-      Set_Values (Work.Core);
-      Set_Slopes (Model, Work, Noise);
+      Set_Slopes (Model, Work, 0.0, P.Noise);
       Factor_Free (Work);
       Set_Row_Prices (Model.Linear, Work.Core);
       Set_True_Prices (Model.Linear, Work.Core);
@@ -1031,7 +1175,7 @@ is
         (Work.Core, False, Tolerance, Unused_R, Unused_K, Unused_Stop, Step);
       if not Is_Flat and then Reach <= Step then
          Take_Step (Work, Reach);
-         Set_Slopes (Model, Work, Noise);
+         Set_Slopes (Model, Work, Clamp (Reach * Way_Sizes (Work)), P.Noise);
       end if;
    end Polish;
 
@@ -1068,7 +1212,7 @@ is
    --  objective any more. Next is Stop if they say the same; then Row_Price
    --  are the multipliers. It is Look_Again after Set_Shifts has changed the
    --  costs, and Go if there is a way down after all. Corrections counts the
-   --  ways that only the free variables need; what two of them have left is a
+   --  ways that only the free variables need; what four of them have left is a
    --  rounding error. Gap is how much the proof of an optimum may lose,
    --  relative to the objective.
    procedure Look_Closely
@@ -1120,15 +1264,15 @@ is
    procedure End_Step
      (Model    : Quadratic_Problem;
       Work     : in out Workspace;
+      P        : in out Progress;
       R, K     : Dimension;
       Stop     : Number;
-      Noise    : in out Small_Number;
       Is_Stuck : out Boolean)
    with
      Global => null,
      Pre    => Same_Size (Model, Work) and then Is_Workspace (Work)
        and then R <= Work.Num_Rows and then K <= Work.Num_Vars,
-     Post   => Is_Workspace (Work)
+     Post   => Is_Workspace (Work) and then P.Stage = P.Stage'Old
    is
       Q : Dimension;
    begin
@@ -1146,18 +1290,15 @@ is
          Exchange_Hessian (Work, R, Q);
          Drop (Work, Q);
          if Work.Core.Pivots >= Refresh_Interval (Work.Core) then
-            Keep_Values (Work.Core);
-            Refactor (Model.Linear, Work.Core);
-            Set_Bounds (Model.Linear, Work.Core);
-            Set_Values (Work.Core);
-            Load (Model, Work, Noise);
+            Renew (Model, Work, P);
          end if;
       end if;
    end End_Step;
 
    --  Chooses what comes next: a step, in which case P.Here says which slopes
    --  count as zero in it, or one of the other actions. If it is Stop,
-   --  Row_Price are the multipliers for the point X.
+   --  Row_Price are the multipliers for the point X; with no chance left to
+   --  look closely, they are those that Polish has found.
    procedure Look_Around
      (Model : Quadratic_Problem;
       Work  : in out Workspace;
@@ -1193,11 +1334,39 @@ is
          P.Chances := P.Chances - 1;
          Look_Closely (Model, Work, Gap, P.Here, Bland, P.Corrections, Next);
          P.Here := 0.0;
-      elsif Next = Stop then
-         Set_Row_Prices (Model.Linear, Work.Core);
       end if;
       P.Is_Chosen := Next = Go;
    end Look_Around;
+
+   --  Moves the free variables by Step along their way, and the slopes with
+   --  them. Reach is Limit if a flat way has no end.
+   procedure Move_Along
+     (Model       : Quadratic_Problem;
+      Work        : in out Workspace;
+      P           : in out Progress;
+      Is_Flat     : Boolean;
+      Reach, Step : Number)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
+     Post   => Is_Workspace (Work) and then P.Stage = P.Stage'Old
+   is
+   begin
+      P.Idle :=
+        (if Step > 1.0E-12 then 0 else Natural'Min (P.Idle, Patience) + 1);
+      if not Is_Flat then
+         Take_Step (Work, Step);
+      else
+         --  What H says of the curvature along this way is a rounding error,
+         --  which a long step would turn into a slope. If Q has no curvature
+         --  there either (Set_Reach), the slopes stay the same.
+         Advance (Work.Core, Step);
+         if Reach < Limit then
+            Set_Slopes
+              (Model, Work, Clamp (Step * Way_Sizes (Work)), P.Noise);
+         end if;
+      end if;
+   end Move_Along;
 
    --  A step of the free variables towards their lowest point, as far as the
    --  bounds allow. Ending is Unbounded if it has no end, and Failed if no
@@ -1224,7 +1393,7 @@ is
       P.Is_Chosen := False;
       P.Is_Fresh := False;
       Ending := Stopped;
-      Improve_Basis (Work);
+      Prepare_Basis (Model, Work, P);
       Factor_Free (Work);
       Set_Direction (Work, P.Here, Is_Flat, Reach);
       Set_Basic_Way (Work.Core);
@@ -1246,20 +1415,8 @@ is
       else
          P.Settled := 0;
       end if;
-      P.Idle :=
-        (if Step > 1.0E-12 then 0 else Natural'Min (P.Idle, Patience) + 1);
-      if not Is_Flat then
-         Take_Step (Work, Step);
-      else
-         --  What H says of the curvature along this way is a rounding error,
-         --  which a long step would turn into a slope. If Q has no curvature
-         --  there either (Set_Reach), the slopes stay the same.
-         Advance (Work.Core, Step);
-         if Reach < Limit then
-            Set_Slopes (Model, Work, P.Noise);
-         end if;
-      end if;
-      End_Step (Model, Work, R, K, Bound, P.Noise, Is_Stuck);
+      Move_Along (Model, Work, P, Is_Flat, Reach, Step);
+      End_Step (Model, Work, P, R, K, Bound, Is_Stuck);
       if Is_Stuck then
          Ending := Failed;
       end if;
@@ -1309,7 +1466,7 @@ is
                null;
 
             when Polish_Values =>
-               Polish (Model, Work, Tolerance, P.Noise);
+               Polish (Model, Work, P, Tolerance);
                Set_Distance_Costs (Work.Core, Tolerance, Is_Outside);
                if Is_Outside then
                   Ending := Failed;

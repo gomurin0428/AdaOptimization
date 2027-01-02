@@ -21,6 +21,9 @@ package body QP_Tests is
    Unsolved_Flat  : Natural := 0;
    Unsolved_Again : Natural := 0;
 
+   --  The same for the problems of Try_Steps
+   Steps_In_Steps : Natural := 0;
+
    --  Tolerances not far from the size of rounding errors, and how many hard
    --  problems were left without an answer that is as exact as that
    Fine          : constant Tolerances :=
@@ -390,6 +393,48 @@ package body QP_Tests is
       end;
    end Try_Small_Curve;
 
+   --  The objective falls along Way without end. The factors of Q are nearly
+   --  parallel, and each variable is there twice, tied by a row.
+   procedure Try_Tied (Number : Positive) is
+      Half   : constant := 6;
+      Last   : constant := 2 * Half;
+      Model  : Quadratic_Problem (Last, Half);
+      Way    : Vector (1 .. Half);
+      Factor : Vector (1 .. Last);
+      Small  : Long_Float;
+      Slope  : Long_Float := 0.0;
+   begin
+      Seed (Number);
+      for J in Way'Range loop
+         Way (J) := (if J = Half then 1.0 else Long_Float (Int (-3, 3)));
+         Model.Linear.Cost (J) := Coeff_Float (Int (-5, 5));
+         Slope := Slope + Model.Linear.Cost (J) * Way (J);
+         Model.Linear.A (J, J) := 1.0;
+         Model.Linear.A (J, Half + J) := -1.0;
+      end loop;
+      for K in 1 .. Half - 1 loop
+         Factor (Half) := 0.0;
+         for J in 1 .. Half - 1 loop
+            Small := 2.0 ** (-Int (2, 12));
+            Small := Small * Long_Float (Int (-3, 3));
+            Factor (J) := Small + Long_Float (Int (-3, 3));
+            Factor (Half) := Factor (Half) - Factor (J) * Way (J);
+         end loop;
+         Factor (Half + 1 .. Last) := Factor (1 .. Half);
+         for I in Factor'Range loop
+            for J in Factor'Range loop
+               Model.Q (I, J) := Model.Q (I, J) + Factor (I) * Factor (J);
+            end loop;
+         end loop;
+      end loop;
+      Model.Linear.Lower := [others => -No_Bound];
+      Model.Linear.Row_Min := [others => 0.0];
+      Model.Linear.Row_Max := [others => 0.0];
+      if Slope /= 0.0 then
+         Expect ("tied QP" & Number'Image, Model, Unbounded_Verified);
+      end if;
+   end Try_Tied;
+
    --  A far bound must not keep an answer from being proved. It does in a few
    --  problems with a variable that has no bound, no cost, and no price in
    --  any of its rows.
@@ -646,9 +691,10 @@ package body QP_Tests is
       Set_Planted (Model, Answer, Rank => Int (0, N));
       QP.Solve (Model, Work, Result);
 
-      --  Nothing has changed: the answer is there at once.
+      --  Nothing has changed: the answer is there at once. Some steps can
+      --  correct rounding errors.
       QP.Solve_Again (Model, Work, Result);
-      Check (Result.Status = Optimal_Verified and then Result.Iterations <= 2,
+      Check (Result.Status = Optimal_Verified and then Result.Iterations <= 4,
              Name & ", the same again:" & Result.Iterations'Image & " steps");
       for Round in 1 .. Rounds loop
          J := Int (1, N);
@@ -709,6 +755,33 @@ package body QP_Tests is
       end;
    end Try_Changes;
 
+   --  Numbers that become smaller with each step, and each of them is to be
+   --  right by itself: it is all that some of the prices consist of.
+   procedure Try_Steps (Number : Positive; Length : Index) is
+   begin
+      Seed (Number);
+      for Is_Track in Boolean loop
+         declare
+            Name   : constant String := "QP" & Number'Image
+              & (if Is_Track then ", a track" else ", a control");
+            Model  : Quadratic_Problem (3 * Length, 2 * Length);
+            Work   : QP.Workspace (3 * Length, 2 * Length);
+            Result : QP.Solve_Result (3 * Length, 2 * Length);
+         begin
+            if Is_Track then
+               Set_Track (Model);
+            else
+               Set_Control (Model);
+            end if;
+            QP.Solve (Model, Work, Result);
+            Steps_In_Steps := Steps_In_Steps + Result.Iterations;
+            Check (Result.Status = Optimal_Verified,
+                   Name & ": " & Result.Status'Image & " after"
+                   & Result.Iterations'Image & " steps");
+         end;
+      end loop;
+   end Try_Steps;
+
    --  Too hard for most answers: this is about the numbers on the way, none
    --  of which may overflow. The status passes the check that it has passed
    --  in the solver.
@@ -760,25 +833,37 @@ package body QP_Tests is
          for Number in 1 .. 5 loop
             Try (Number);
          end loop;
+         Try_Tied (1);
+         Try_Steps (1, Length => 6);
       else
          --  More pivots with one tableau than until it is computed again
          Try_Rounds ("many rounds", N => 4, M => 3, Rounds => 200);
          for Number in 1 .. 20_000 loop
             Try (Number);
          end loop;
+         for Number in 1 .. 2_000 loop
+            Try_Tied (Number);
+         end loop;
+         for Number in 1 .. 600 loop
+            Try_Steps (Number, Length => 6);
+            Try_Steps (Number, Length => 30 + Number mod 11);
+         end loop;
+         Check (Steps_In_Steps <= 33_800,
+                "a slower method for problems in steps:"
+                & Steps_In_Steps'Image & " steps");
          --  Here a number would go below the range of the dictionary. In some
          --  of those before, one would go above it.
          Try_Extreme (33_302);
-         Check (Stops >= 100_000 and then Points >= 47_900
+         Check (Stops >= 99_800 and then Points >= 47_700
                 and then Worse = 0,
                 "parts with a limit:" & Stops'Image & ", with a point:"
                 & Points'Image & ", with points that get worse:"
                 & Worse'Image);
-         Check (Steps <= 1_129_000,
+         Check (Steps <= 1_128_700,
                 "a slower method:" & Steps'Image & " steps");
-         Check (Unsolved <= 18 and then Unsolved_Fine <= 60
-                and then Unsolved_Flat <= 2_845
-                and then Unsolved_Again <= 185,
+         Check (Unsolved <= 14 and then Unsolved_Fine <= 25
+                and then Unsolved_Flat <= 2_843
+                and then Unsolved_Again <= 181,
                 "problems without an answer:" & Unsolved'Image
                 & Unsolved_Fine'Image & Unsolved_Flat'Image
                 & Unsolved_Again'Image);

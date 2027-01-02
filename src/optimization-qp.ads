@@ -164,7 +164,7 @@ private
    --  to a feasible point, and the one from there to the best point
    type Stage_Name is (At_Start, To_A_Point, To_The_Best);
 
-   subtype Correction_Count is Natural range 0 .. 2;
+   subtype Correction_Count is Natural range 0 .. 4;
 
    --  What the second part knows besides the rest of the workspace. Run leaves
    --  it there if it stops at its limit, and goes on from there the next time,
