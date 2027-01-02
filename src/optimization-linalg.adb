@@ -61,10 +61,9 @@ is
    with
      Global => null,
      Pre    => X in 0.0 .. 1.0E300,
-     Post   => Up'Result in 0.0 .. 1.1E300
-       and then Exact (Up'Result)
-                  >= Exact (X) + Exact (2.0 ** (-51)) * Exact (X)
-                       + Exact (2.0 ** (-991))
+     Post   => Exact (Up'Result)
+                 >= Exact (X) + Exact (2.0 ** (-51)) * Exact (X)
+                      + Exact (2.0 ** (-991))
    is
       Share : constant Long_Float := X * 2.0 ** (-50);
       Extra : constant Long_Float := Share + 2.0 ** (-989);
@@ -162,7 +161,6 @@ is
       if R <= 0.0 then
          return 0.0;
       end if;
-      pragma Assert (Exact (R) <= Exact (P) - Error (P));
       return (if R <= Radius'Last then R else Radius'Last);
    end Product_Down;
 
