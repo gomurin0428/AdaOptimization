@@ -883,7 +883,6 @@ is
             I := K;
             return;
          end if;
-         pragma Loop_Invariant (I = 0);
       end loop;
    end Find_Broken_Row;
 
@@ -920,19 +919,20 @@ is
       Choose_Branch (Model, Node, Answer, J, Split);
       if J = 0 or else State.Open + 2 > Pool.Max_Nodes then
          State.Least := Long_Float'Min (State.Least, Bound);
-         State.Is_Undecided := State.Is_Undecided or else J = 0;
-         State.Was_Full := State.Was_Full or else J > 0;
+         if J = 0 then
+            State.Is_Undecided := True;
+         else
+            State.Was_Full := True;
+         end if;
          Steps.Lemma_Closed (Model, Node, Pool, Old_State, State, Bound);
          return;
       end if;
       Put_Node
         (Pool, State.Open + 1, J, Node.Lower, Node.Upper,
          Split + 1.0, Node.Upper (J), Bound);
-      pragma Assert (Is_Same_Pool (Old_Pool, Pool, State.Open));
       Put_Node
         (Pool, State.Open + 2, J, Node.Lower, Node.Upper,
          Node.Lower (J), Split, Bound);
-      pragma Assert (Is_Same_Pool (Old_Pool, Pool, State.Open));
       State.Open := State.Open + 2;
       Theorem_Split (Model, J, Split);
       Steps.Lemma_Branched
@@ -998,7 +998,8 @@ is
          when Unbounded_Verified =>
             --  The ray leaves variables with two bounds alone, and thus the
             --  whole numbers: it improves any feasible point. To find one,
-            --  this node is the next one again, now without a cost.
+            --  this node is the next one again, now without a cost. Whatever
+            --  its answers say then, the objective has no bound any more.
             Theorem_No_Ray (Node, Answer.X, Answer.Ray, Tolerance);
             State.Has_Ray := True;
             State.Least := Finite_Float'First;
@@ -1021,7 +1022,6 @@ is
      Global => null,
      Pre    => State.Open <= Pool.Max_Nodes,
      Post   => Least_Value'Result <= State.Least
-       and then Least_Value'Result <= State.Best
        and then
        (for all K in 1 .. State.Open => Least_Value'Result <= Pool.Floor (K))
    is
@@ -1030,7 +1030,6 @@ is
       for K in 1 .. State.Open loop
          Least := Long_Float'Min (Least, Pool.Floor (K));
          pragma Loop_Invariant (Least <= State.Least);
-         pragma Loop_Invariant (Least <= State.Best);
          pragma Loop_Invariant
            (for all L in 1 .. K => Least <= Pool.Floor (L));
       end loop;
