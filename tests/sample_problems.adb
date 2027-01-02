@@ -841,13 +841,18 @@ package body Sample_Problems is
       Answer.Ray := [others => 7.0];
    end Fill;
 
-   function Is_Clear (Answer : Solution) return Boolean is
+   function Is_Clear
+     (Sense : Optimization.Objective_Sense; Answer : Solution)
+      return Boolean
+   is
       function Is_Zero (Values : Vector) return Boolean is
         (for all Value of Values => Value = 0.0);
    begin
       return
         (if Answer.Status = Feasible_Suboptimal
-         then abs Answer.Dual_Bound = Finite_Float'Last
+         then Answer.Dual_Bound
+           = (if Sense = Minimize then Finite_Float'First
+              else Finite_Float'Last)
          else Answer.Status = Optimal_Verified
            or else (Answer.Objective = 0.0 and then Answer.Dual_Bound = 0.0))
         and then (Answer.Status = Optimal_Verified

@@ -51,7 +51,7 @@ package body QP_Tests is
       Fill (Result);
       QP.Solve (Model, Work, Result, Tolerance => Tolerance);
       Steps := Steps + Result.Iterations;
-      Check (Is_Clear (Result),
+      Check (Is_Clear (Model.Linear.Sense, Result),
              Name & ": something that means nothing is not zero");
       if Is_Hard
         and then Result.Status in Iteration_Limit | Numerical_Difficulties
@@ -68,7 +68,8 @@ package body QP_Tests is
       if Status = Invalid_Model then
          Fill (Result);
          QP.Solve_Again (Model, Work, Result);
-         Check (Result.Status = Invalid_Model and then Is_Clear (Result),
+         Check (Result.Status = Invalid_Model
+                and then Is_Clear (Model.Linear.Sense, Result),
                 Name & ", solved again");
       elsif Status = Optimal_Verified then
          Check
@@ -594,7 +595,7 @@ package body QP_Tests is
             Limit := Int (0, Needed - 1);
             QP.Solve (Model, Work, Result, Max_Iterations => Limit);
             Check (QP.Is_Stopped (Work) and then Result.Iterations = Limit
-                   and then Is_Clear (Result),
+                   and then Is_Clear (Model.Linear.Sense, Result),
                    Name & ": " & Result.Status'Image & " after"
                    & Result.Iterations'Image & " steps, not" & Limit'Image);
          end if;
@@ -642,7 +643,7 @@ package body QP_Tests is
          while QP.Is_Stopped (Memory) loop
             Stops := Stops + 1;
             Sum := Sum + Part.Iterations;
-            Check (Is_Clear (Part),
+            Check (Is_Clear (Model.Linear.Sense, Part),
                    Name & ": something that means nothing is not zero");
             if Part.Status = Feasible_Suboptimal then
                Points := Points + 1;

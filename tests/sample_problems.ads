@@ -154,7 +154,10 @@ package Sample_Problems is
    --  Something in each part of the answer that no solver may leave there
    procedure Fill (Answer : out Solution);
 
-   --  The parts that the status of an answer says nothing about are zero.
-   function Is_Clear (Answer : Solution) return Boolean;
+   --  The parts that the status of an answer says nothing about are zero,
+   --  and a bound that is not known is the one that no value is better than.
+   function Is_Clear
+     (Sense : Optimization.Objective_Sense; Answer : Solution)
+      return Boolean;
 
 end Sample_Problems;

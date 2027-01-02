@@ -49,7 +49,7 @@ package body LP_Tests is
       Fill (Result);
       LP.Solve (Model, Work, Result, Tolerance => Tolerance);
       Pivots := Pivots + Result.Iterations;
-      Check (Is_Clear (Result),
+      Check (Is_Clear (Model.Sense, Result),
              Name & ": something that means nothing is not zero");
       if Is_Hard
         and then Result.Status in Iteration_Limit | Numerical_Difficulties
@@ -543,7 +543,7 @@ package body LP_Tests is
             Limit := Int (0, Needed - 1);
             LP.Solve (Model, Work, Result, Max_Iterations => Limit);
             Check (LP.Is_Stopped (Work) and then Result.Iterations = Limit
-                   and then Is_Clear (Result),
+                   and then Is_Clear (Model.Sense, Result),
                    Name & ": " & Result.Status'Image & " after"
                    & Result.Iterations'Image & " pivots, not" & Limit'Image);
          end if;
@@ -587,7 +587,7 @@ package body LP_Tests is
          while LP.Is_Stopped (Memory) loop
             Stops := Stops + 1;
             Sum := Sum + Part.Iterations;
-            Check (Is_Clear (Part),
+            Check (Is_Clear (Model.Sense, Part),
                    Name & ": something that means nothing is not zero");
             if Part.Status = Feasible_Suboptimal then
                --  The primal method improves one feasible point after another,
