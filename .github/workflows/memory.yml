@@ -1,0 +1,87 @@
+name: Mutation memory check
+
+on:
+  push:
+    branches: [claude/mutation-memory-check]
+
+permissions:
+  contents: read
+
+env:
+  ADAMUTANT_COMMIT: 5092dbe77cb61c9c33b6ac25250bdb1ff263872d
+  SINCE: origin/claude/mutation-parts
+
+jobs:
+  adamutant:
+    name: Build AdaMutant
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/adamutant
+          key: adamutant-${{ runner.os }}-${{ runner.arch }}-${{ env.ADAMUTANT_COMMIT }}-alr-v1
+      - name: Build AdaMutant
+        run: bash .github/scripts/install-adamutant.sh "$HOME/adamutant" "$ADAMUTANT_COMMIT"
+
+  check:
+    name: ${{ matrix.kind }}
+    needs: adamutant
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: both, without the proof for warnings
+            options: 2/2
+            warnings: 'no'
+            batch: 0
+          - kind: both, as it is
+            options: 2/2
+            warnings: 'yes'
+            batch: 0
+          - kind: both, 400 mutants in a build
+            options: 2/2
+            warnings: 'no'
+            batch: 400
+          - kind: the specification alone
+            options: --mutate src/optimization-tableau.ads 1/1
+            warnings: 'no'
+            batch: 0
+          - kind: the body alone
+            options: --mutate src/optimization-tableau.adb 1/1
+            warnings: 'no'
+            batch: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/ada-prover
+          key: ada-${{ runner.os }}-${{ runner.arch }}-alr2.1.1-gnat16.1.0-gprbuild26.0.1-gnatprove16.1.0-v1
+      - name: Install Ada toolchain and GNATprove
+        run: >
+          bash .github/scripts/install-ada.sh "$HOME/ada-prover"
+          gnat_native=16.1.0 gprbuild=26.0.1 gnatprove=16.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/adamutant
+          key: adamutant-${{ runner.os }}-${{ runner.arch }}-${{ env.ADAMUTANT_COMMIT }}-alr-v1
+      - name: Install AdaMutant
+        run: bash .github/scripts/install-adamutant.sh "$HOME/adamutant" "$ADAMUTANT_COMMIT"
+      - name: Look for the first mutant
+        timeout-minutes: 120
+        continue-on-error: true
+        env:
+          CHECK_WARNINGS: ${{ matrix.warnings }}
+        run: |
+          if [ "${{ matrix.batch }}" != 0 ]; then
+            sed -i 's/^build_timeout_ms.*/&\nbuild_batch_size = ${{ matrix.batch }}/' adamutant.toml
+          fi
+          grep -n "^build" adamutant.toml
+          nproc; free -m
+          bash .github/scripts/watch.sh &
+          python3 tests/mutation_shards.py --since "$SINCE" ${{ matrix.options }} --concurrency 4 || true
