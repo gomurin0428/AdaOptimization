@@ -16,9 +16,13 @@ exclude = [
   "src/optimization-spec*.adb", "src/optimization-spec*lemmas.ads",
   "src/c_api/optimization_c_loading.adb",
 ]
-build = "gprbuild -q -p -P optimization_tests.gpr -XADAOPT_CONTRACT_CHECKS=proved && gprbuild -q -p -P optimization_tests.gpr"
-# One build holds all mutants of a file. With those of optimization-types.ads,
-# which every unit uses, it takes more than AdaMutant's ten minutes.
+# The compiler expands every call of an expression function, however large it
+# is. With the mutants of a package specification in these functions, and those
+# of its body around the calls, it did not come to an end on GitHub's machines.
+# With -gnatd.8 it decides for each call whether that pays.
+build = "gprbuild -q -p -P optimization_tests.gpr -XADAOPT_CONTRACT_CHECKS=proved -cargs:Ada -gnatd.8 && gprbuild -q -p -P optimization_tests.gpr -cargs:Ada -gnatd.8"
+# One build holds the mutants of all files to mutate. With every file, it can
+# take more than AdaMutant's ten minutes.
 build_timeout_ms = 3600000
 # GNATprove on what the mutant can change, with counterexamples and, when
 # PROOF_CACHE is set, the proof cache (see tests/mutant_prove.py). AdaMutant's
