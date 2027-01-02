@@ -895,7 +895,8 @@ is
      Pre    => Is_Workspace (Work);
 
    --  Reach for a way that Is_Flat: what little curvature there may be comes
-   --  from Q itself here, with far smaller errors than that of a pivot. A way
+   --  from Q itself here, with far smaller errors than that of a pivot. It is
+   --  none if the proof of a way without an end allows it (Col_Noise). A way
    --  that should have none can still get as much as the square of a rounding
    --  error, which Least_Curve is well above. Uses X.
    procedure Set_Reach
@@ -907,7 +908,6 @@ is
      Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
      Post   => Is_Workspace (Work)
    is
-      Part_Of_All             : constant := 1.0E-14;
       Least_Curve             : constant := 1.0E-20;
       Curve, Curves           : Finite_Float := 0.0;
       Term, Sum, Sizes, Along : Finite_Float;
@@ -944,7 +944,8 @@ is
       Curve := Plus_Wide (0.0, Curve, Work.Core.Cost_Scale);
       Curves := Plus_Wide (0.0, Curves, Work.Core.Cost_Scale);
       Reach :=
-        (if Curve > Least_Curve and then Curve > Curves * Part_Of_All
+        (if Curve > Least_Curve
+           and then Curve > Curves * Work.Core.Col_Noise
          then Clamp (Long_Float'Max (0.0, Fall_Of (Work)) / Curve)
          else Limit);
    end Set_Reach;

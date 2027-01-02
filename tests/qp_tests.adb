@@ -214,6 +214,17 @@ package body QP_Tests is
          Expect ("flat along the rows", Tied, Unbounded_Verified);
       end;
 
+      --  The scales can only make so much of the curvature of X (2): next to
+      --  that of X (1) it looks like a rounding error, which it is not. The
+      --  best point is (1, 1.0E18).
+      declare
+         Tiny : Quadratic_Problem (2, 0);
+      begin
+         Tiny.Q := [[1.0, 0.0], [0.0, 1.0E-36]];
+         Tiny.Linear.Cost := [-1.0, -1.0E-18];
+         Expect ("a tiny curvature", Tiny, Optimal_Verified, -1.0);
+      end;
+
       --  Not convex, although each variable by itself is
       Model.Linear.Lower := [0.0, 0.0];
       Model.Linear.Upper := [No_Bound, No_Bound];
@@ -859,10 +870,10 @@ package body QP_Tests is
                 "parts with a limit:" & Stops'Image & ", with a point:"
                 & Points'Image & ", with points that get worse:"
                 & Worse'Image);
-         Check (Steps <= 1_128_700,
+         Check (Steps <= 1_124_700,
                 "a slower method:" & Steps'Image & " steps");
          Check (Unsolved <= 14 and then Unsolved_Fine <= 25
-                and then Unsolved_Flat <= 2_843
+                and then Unsolved_Flat <= 2_307
                 and then Unsolved_Again <= 181,
                 "problems without an answer:" & Unsolved'Image
                 & Unsolved_Fine'Image & Unsolved_Flat'Image
