@@ -29,21 +29,32 @@ jobs:
     name: ${{ matrix.kind }}
     needs: adamutant
     runs-on: ubuntu-24.04
-    timeout-minutes: 200
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - kind: the sources
-            shard: 2/2
-            measure: 'no'
-          - kind: where the memory goes
-            shard: 2/2
-            measure: 'yes'
+          - kind: pull request 11, 2/2
+            ref: 86568de6dab609525430252d5f6d968679daf816
+            since: origin/claude/mutation-parts
+            options: 2/2
+          - kind: pull request 7, 2/3
+            ref: 7b086f77b4e802f0c723a3f949685490118c9ddc
+            since: origin/main
+            options: 2/3
+          - kind: all of types.ads
+            ref: 86568de6dab609525430252d5f6d968679daf816
+            since: ''
+            options: --mutate src/optimization-types.ads 1/1
+          - kind: all of spec.ads
+            ref: 86568de6dab609525430252d5f6d968679daf816
+            since: ''
+            options: --mutate src/optimization-spec.ads 1/1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          ref: ${{ matrix.ref }}
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/ada-prover
@@ -58,21 +69,22 @@ jobs:
           key: adamutant-${{ runner.os }}-${{ runner.arch }}-${{ env.ADAMUTANT_COMMIT }}-alr-v1
       - name: Install AdaMutant
         run: bash .github/scripts/install-adamutant.sh "$HOME/adamutant" "$ADAMUTANT_COMMIT"
-      - name: Find the compilation that takes it
-        timeout-minutes: 180
+      - name: Look for the first mutant
+        timeout-minutes: 75
         continue-on-error: true
         env:
-          CHECK_WARNINGS: 'no'
-          SHARD: ${{ matrix.shard }}
-          MEASURE: ${{ matrix.measure }}
+          SINCE: ${{ matrix.since }}
         run: |
+          git show origin/claude/mutation-memory-check:.github/scripts/watch.sh > /tmp/watch.sh
           python3 - <<'PY'
           import re
           t = open("adamutant.toml").read()
           t = re.sub(r"(?m)^equivalence_build = .*\n", "", t)
           t = re.sub(r"(?m)^prove = .*\n", 'prove = "true"\n', t)
+          t = re.sub(r"(?m)^build = .*\n", 'build = "gprbuild -q -p -P optimization_tests.gpr -XADAOPT_CONTRACT_CHECKS=proved -cargs:Ada -gnatd.8 && gprbuild -q -p -P optimization_tests.gpr -cargs:Ada -gnatd.8"\n', t)
           a, b = t.split("[tests]\n")
           open("adamutant.toml", "w").write(a + '[tests]\nfast_contracts = "build/bin/test_suite_fast --stop contracts"\n')
           PY
-          tail -12 adamutant.toml
-          bash .github/scripts/find.sh
+          grep -n "^build\|^prove" adamutant.toml
+          bash /tmp/watch.sh &
+          time python3 tests/mutation_shards.py ${SINCE:+--since "$SINCE"} ${{ matrix.options }} --concurrency 4 || true
