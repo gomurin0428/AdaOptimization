@@ -38,6 +38,8 @@ OTHER = re.compile(r"(?:type|subtype) (\w+)|(\w+(?:, \w+)*) :(?!=)")
 CONTEXT = re.compile(r"^(?:private )?(?:with|package(?: body)?) "
                      r"(Optimization[\w.]*)", re.M)
 WORD = re.compile(r"\w+")
+# The steps of a proof that takes a few seconds
+FEW_STEPS = 10_000
 # What starts a line in the column of the declarations without being one
 PARTS = {"with", "is", "begin", "end", "record", "exception", "return"}
 
@@ -191,6 +193,22 @@ def region(source: Path, line: int) -> str:
     return f"{source.name}:{line}:{line}"
 
 
+def _turn(d: Declaration, source: Path,
+          steps: dict[tuple[str, str], int]) -> tuple[bool, bool, int]:
+    """What sorts the subprograms that are equally near to a change in this
+    source"""
+    needs = max([steps.get((Path(d.file).stem, name), 0) for name in d.names],
+                default=0)
+    return (
+        # First the small ones beside it: a function that reads X (J) fails at
+        # once if the condition before it no longer says how long X is.
+        d.file != source.name or needs > FEW_STEPS,
+        # Then the theorems, which say what a certificate means, and the
+        # callers, which say what a contract is for
+        "lemmas" not in d.file and "callers" not in d.file,
+        needs)
+
+
 def affected(source: Path, line: int,
              steps: dict[tuple[str, str], int] | None = None
              ) -> list[tuple[str, str, str]]:
@@ -226,12 +244,7 @@ def affected(source: Path, line: int,
                     d, everything):
                 changed |= set(d.names)
             known.add(id(d))
-        # First the theorems, which say what a certificate means, and the
-        # callers, which say what a contract is for
-        order += sorted(near, key=lambda d: (
-            "lemmas" not in d.file and "callers" not in d.file,
-            max([(steps or {}).get((Path(d.file).stem, name), 0)
-                 for name in d.names], default=0)))
+        order += sorted(near, key=lambda d: _turn(d, source, steps or {}))
     result = []
     for d in order:
         if not d.subprogram:
