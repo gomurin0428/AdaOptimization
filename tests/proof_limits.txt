@@ -223,10 +223,8 @@ optimization-mip Keep_Pattern 10000
 optimization-mip Least_Value 10000
 optimization-mip Lemma_Bound 10000
 optimization-mip Lemma_Branched 50000
-optimization-mip Lemma_Choice_Stays 10000
 optimization-mip Lemma_Choices_Stay 50000
 optimization-mip Lemma_Closed 100000
-optimization-mip Lemma_First_Choices 10000
 optimization-mip Lemma_First_Node 10000
 optimization-mip Lemma_New_Point 20000
 optimization-mip Lemma_No_Node 10000

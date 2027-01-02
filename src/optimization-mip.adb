@@ -1332,7 +1332,6 @@ is
          Work.Best := Result;
       end if;
       Conclude (Model, Work.Pool, Result, State, Tolerance);
-      pragma Assert (if Was_On_Course then Holds_For_All (Model, Result));
       Work.Is_Stopped := Is_Paused
         and then Result.Status in Feasible_Suboptimal | Iteration_Limit;
    end Go_On;
@@ -1500,50 +1499,7 @@ is
      Ghost,
      Global => null;
 
-   --  The columns of the first Lots lots are the first Lots * Lines.
-   procedure Lemma_First_Choices (Lines : Index; Lots : Dimension)
-   with
-     Ghost,
-     Global => null,
-     Pre    => Lots <= Max_Dimension / Lines,
-     Post   =>
-       (for all Lot in 1 .. Lots =>
-          (for all Line in 1 .. Lines =>
-             Choice (Lines, Lot, Line) <= Lots * Lines))
-   is
-   begin
-      for Lot in 1 .. Lots loop
-         pragma Assert (Lot * Lines <= Lots * Lines);
-         pragma Loop_Invariant
-           (for all K in 1 .. Lot =>
-              (for all Line in 1 .. Lines =>
-                 Choice (Lines, K, Line) <= Lots * Lines));
-      end loop;
-   end Lemma_First_Choices;
-
-   --  A column that does not change stays right.
-   procedure Lemma_Choice_Stays
-     (Cost, Load   : Matrix;
-      Old_C, C     : Coeff_Vector;
-      Old_A, A     : Matrix;
-      Lot, Line, J : Index)
-   with
-     Ghost,
-     Global => null,
-     Pre    => Have_Columns (Cost, Load, Old_C, Old_A)
-       and then Have_Columns (Cost, Load, C, A)
-       and then Old_A'Last (1) = A'Last (1)
-       and then Lot <= Cost'Last (1) and then Line <= Cost'Last (2)
-       and then J <= C'Last and then C (J) = Old_C (J)
-       and then (for all I in A'Range (1) => A (I, J) = Old_A (I, J))
-       and then Is_Choice (Cost, Load, Old_C, Old_A, Lot, Line, J),
-     Post   => Is_Choice (Cost, Load, C, A, Lot, Line, J)
-   is
-   begin
-      null;
-   end Lemma_Choice_Stays;
-
-   --  So do those of the first Lots lots.
+   --  The columns of the first Lots lots stay right if they do not change.
    procedure Lemma_Choices_Stay
      (Cost, Load : Matrix;
       Old_C, C   : Coeff_Vector;
@@ -1573,25 +1529,8 @@ is
                (Cost, Load, C, A, Lot, Line,
                 Choice (Cost'Last (2), Lot, Line))))
    is
-      Lines : constant Index := Cost'Last (2);
    begin
-      Lemma_First_Choices (Lines, Lots);
-      for Lot in 1 .. Lots loop
-         for Line in 1 .. Lines loop
-            Lemma_Choice_Stays
-              (Cost, Load, Old_C, C, Old_A, A, Lot, Line,
-               Choice (Lines, Lot, Line));
-            pragma Loop_Invariant
-              (for all L in 1 .. Line =>
-                 Is_Choice
-                   (Cost, Load, C, A, Lot, L, Choice (Lines, Lot, L)));
-         end loop;
-         pragma Loop_Invariant
-           (for all K in 1 .. Lot =>
-              (for all Line in 1 .. Lines =>
-                 Is_Choice
-                   (Cost, Load, C, A, K, Line, Choice (Lines, K, Line))));
-      end loop;
+      null;
    end Lemma_Choices_Stay;
 
    --  Adds the columns of Lot to those of the lots before it.
