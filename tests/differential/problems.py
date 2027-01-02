@@ -342,8 +342,44 @@ def least_squares_qp(r):
             "row_max": [r.random() for _ in range(m)]}
 
 
+def control_qp(r):
+    """The inputs that bring a linear system back to zero in a number of
+    steps, and its states on the way. These fall far below the rounding errors
+    of the first ones, and have to be right by themselves."""
+    states, inputs, steps = r.randint(1, 4), r.randint(1, 2), r.randint(5, 20)
+    size = states + inputs
+    n, m = size * steps, states * steps
+    a = [[0] * n for _ in range(m)]
+    effects = [[r.uniform(-1, 1) for _ in range(inputs)]
+               for _ in range(states)]
+    for i in range(states):
+        #  What the next state has of the last ones: 0.9 of them at most
+        shares = [r.uniform(-1, 1) for _ in range(states)]
+        total = max(0.1, sum(map(abs, shares)))
+        shares = [0.6 * share / total + (0.3 if i == j else 0)
+                  for j, share in enumerate(shares)]
+        for step in range(steps):
+            row, first = a[step * states + i], step * size
+            row[first + i] = 1
+            for j, effect in enumerate(effects[i], first + states):
+                row[j] = -effect
+            if step > 0:
+                row[first - size:first - inputs] = [-s for s in shares]
+    price = 10.0 ** r.randint(-3, 1)
+    limit = r.choice([INFINITY, INFINITY, 1.0, 0.3])
+    start = [r.uniform(-1, 1) for _ in range(states)] + [0] * (m - states)
+    q = [[0] * n for _ in range(n)]
+    for j in range(n):
+        q[j][j] = 1 if j % size < states else price
+    highest = ([INFINITY] * states + [limit] * inputs) * steps
+    return {"sense": 0, "q": q, "a": a, "cost": [0] * n,
+            "lower": [-high for high in highest], "upper": highest,
+            "row_min": start, "row_max": start}
+
+
 QUADRATIC = {
     "qp convex": convex_qp,
     "qp random": random_qp,
     "qp least squares": least_squares_qp,
+    "qp control": control_qp,
 }
