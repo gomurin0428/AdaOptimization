@@ -155,6 +155,8 @@ is
        and then Result.Num_Rows = Model.Num_Rows
        and then Is_Point (Model, Other),
      Post   => Result.Iterations <= Max_Iterations
+       and then LP.Is_Stopped (Work)
+                  = (Result.Status in Feasible_Suboptimal | Iteration_Limit)
        and then
        (case Result.Status is
           when Optimal_Verified    =>
@@ -313,6 +315,8 @@ is
        and then Is_Point (Model.Linear, Other)
        and then Step >= 0.0,
      Post   => Result.Iterations <= Max_Iterations
+       and then QP.Is_Stopped (Work)
+                  = (Result.Status in Feasible_Suboptimal | Iteration_Limit)
        and then
        (case Result.Status is
           when Optimal_Verified    =>
@@ -445,6 +449,9 @@ is
        and then Result.Num_Vars = Model.Num_Vars,
      Post   => Result.Nodes <= Max_Solves
        and then Result.Iterations <= Max_Iterations
+       and then
+       (if MIP.Is_Stopped (Work)
+        then Result.Status in Feasible_Suboptimal | Iteration_Limit)
        and then
        (if Has_All_Bounds (Model.Linear)
         then Has_None_Better (Model, Result, Tolerance, Other))
@@ -585,6 +592,8 @@ is
        and then Answer.Num_Nodes = Net.Num_Nodes
        and then Answer.Num_Arcs = Net.Num_Arcs,
      Post   => Answer.Iterations <= Max_Augmentations
+       and then Optimization.Flow.Is_Stopped (Work)
+                  = (Answer.Status = Iteration_Limit)
        and then
        (if Answer.Status not in Iteration_Limit | Invalid_Model
                               | Numerical_Difficulties

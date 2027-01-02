@@ -28,7 +28,7 @@ callers Pieces_Cut 10000
 callers Send 10000
 callers Ship 10000
 callers Show_Small_Give 10000
-callers Solve_LP 20000
+callers Solve_LP 50000
 callers Solve_MIP 100000
 callers Solve_QP 50000
 callers Unpack 10000

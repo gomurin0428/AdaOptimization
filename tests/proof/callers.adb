@@ -95,6 +95,9 @@ is
       for Part in 2 .. Max_Parts loop
          pragma Loop_Invariant (Result.Iterations <= Max_Iterations);
          pragma Loop_Invariant (LP.Is_Proved (Model, Result, Tolerance));
+         pragma Loop_Invariant
+           (LP.Is_Stopped (Work)
+            = (Result.Status in Feasible_Suboptimal | Iteration_Limit));
          exit when not LP.Is_Stopped (Work);
          LP.Continue (Model, Work, Result, Max_Iterations, Tolerance);
       end loop;
@@ -224,6 +227,9 @@ is
       for Part in 2 .. Max_Parts loop
          pragma Loop_Invariant (Result.Iterations <= Max_Iterations);
          pragma Loop_Invariant (QP.Is_Proved (Model, Result, Tolerance));
+         pragma Loop_Invariant
+           (QP.Is_Stopped (Work)
+            = (Result.Status in Feasible_Suboptimal | Iteration_Limit));
          exit when not QP.Is_Stopped (Work);
          QP.Continue (Model, Work, Result, Max_Iterations, Tolerance);
       end loop;
@@ -303,6 +309,9 @@ is
            (if Has_All_Bounds (Model.Linear)
             then Mixed.Holds_For_All (Model, Result)
               and then MIP.Is_Search_Of (Model, Work));
+         pragma Loop_Invariant
+           (if MIP.Is_Stopped (Work)
+            then Result.Status in Feasible_Suboptimal | Iteration_Limit);
          exit when not MIP.Is_Stopped (Work);
          MIP.Continue
            (Model, Work, Result, Max_Solves, Max_Iterations, Tolerance);
@@ -312,6 +321,9 @@ is
         (Result.Nodes <= Max_Solves
          and then Result.Iterations <= Max_Iterations
          and then MIP.Is_Proved (Model, Result, Tolerance)
+         and then (if MIP.Is_Stopped (Work)
+                   then Result.Status in Feasible_Suboptimal
+                                       | Iteration_Limit)
          and then (if Has_All_Bounds (Model.Linear)
                    then Mixed.Holds_For_All (Model, Result)));
       pragma Assert
@@ -398,6 +410,9 @@ is
       for Part in 2 .. Max_Parts loop
          pragma Loop_Invariant (Answer.Iterations <= Max_Augmentations);
          pragma Loop_Invariant (Optimization.Flow.Is_Proved (Net, Answer));
+         pragma Loop_Invariant
+           (Optimization.Flow.Is_Stopped (Work)
+            = (Answer.Status = Iteration_Limit));
          exit when not Optimization.Flow.Is_Stopped (Work);
          Optimization.Flow.Continue (Net, Work, Answer, Max_Augmentations);
       end loop;
