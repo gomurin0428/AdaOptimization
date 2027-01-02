@@ -24,8 +24,7 @@ is
 
    type Index_Matrix is array (Positive range <>, Positive range <>) of Index;
    type Size_Vector is array (Positive range <>) of Dimension;
-   type Index_Vector is array (Positive range <>) of Index;
-   type Step_Vector is array (Positive range <>) of Natural;
+   type Step_Vector is array (Positive range <>) of Positive;
 
    --  How often a column of B may be exchanged before its factors are
    --  computed again
@@ -38,29 +37,40 @@ is
       Row_Scale : Scale_Vector (1 .. Num_Rows) := [others => 1.0];
 
       --  Where A has entries that are not zero: the rows of each column, and
-      --  the columns of each row
-      Col_Size : Size_Vector (1 .. Num_Vars) := [others => 0];
-      Col_Row  : Index_Matrix (1 .. Num_Vars, 1 .. Num_Rows) :=
+      --  the columns of each row with the entries in scaled numbers
+      Col_Size  : Size_Vector (1 .. Num_Vars) := [others => 0];
+      Col_Row   : Index_Matrix (1 .. Num_Vars, 1 .. Num_Rows) :=
         [others => [others => 1]];
-      Row_Size : Size_Vector (1 .. Num_Rows) := [others => 0];
-      Row_Col  : Index_Matrix (1 .. Num_Rows, 1 .. Num_Vars) :=
+      Row_Size  : Size_Vector (1 .. Num_Rows) := [others => 0];
+      Row_Col   : Index_Matrix (1 .. Num_Rows, 1 .. Num_Vars) :=
         [others => [others => 1]];
+      Row_Value : Number_Matrix (1 .. Num_Rows, 1 .. Num_Vars) :=
+        [others => [others => 0.0]];
 
-      --  The factors: step K eliminates column Order (K) of A with the row
-      --  Pivot_Row (K). Line Order (K) has first the multiples of that row
-      --  that the step takes from others, then the entries in the rows that
-      --  were used before, or whose slacks are in the basis.
+      --  The factors: step K eliminates the column of the variable Order (K)
+      --  with the row Pivot_Row (K). Line K has first the multiples of that
+      --  row that the step takes from others, then the entries in the rows
+      --  that were used before. The first Num_Slacks steps are for slacks,
+      --  which have no entries elsewhere.
       Num_Pivots : Dimension := 0;
+      Num_Slacks : Dimension := 0;
       First_Low  : Positive := 1;
-      Order      : Index_Vector (1 .. Num_Rows) := [others => 1];
+      Order      : Variable_Vector (1 .. Num_Rows) := [others => 1];
       Pivot_Row  : Index_Vector (1 .. Num_Rows) := [others => 1];
       Pivot      : Number_Vector (1 .. Num_Rows) := [others => 1.0];
       Low_End    : Size_Vector (1 .. Num_Rows) := [others => 0];
       Line_End   : Size_Vector (1 .. Num_Rows) := [others => 0];
-      Line_Row   : Index_Matrix (1 .. Num_Vars, 1 .. Num_Rows) :=
+      Line_Row   : Index_Matrix (1 .. Num_Rows, 1 .. Num_Rows) :=
         [others => [others => 1]];
-      Line_Value : Number_Matrix (1 .. Num_Vars, 1 .. Num_Rows) :=
+      Line_Value : Number_Matrix (1 .. Num_Rows, 1 .. Num_Rows) :=
         [others => [others => 0.0]];
+
+      --  The same entries by rows, if there is room for them: those in row
+      --  Pivot_Row (K) fill line K from its other end, first the multiples
+      --  (Back_Low), then the others (up to Back_End).
+      Has_Rows   : Boolean := False;
+      Back_Low   : Size_Vector (1 .. Num_Rows) := [others => 0];
+      Back_End   : Size_Vector (1 .. Num_Rows) := [others => 0];
 
       --  The updates since then, as Forrest and Tomlin make them: update K
       --  puts a new column of the upper factor in the place of that of row
@@ -83,9 +93,8 @@ is
         [others => [others => 0.0]];
 
       --  Where the column of each row in the upper factor is now: step K
-      --  above, update K (Num_Rows + K), or nowhere (0) for a slack that is
-      --  in the basis since the factors were computed
-      Step_At      : Step_Vector (1 .. Num_Rows) := [others => 0];
+      --  above, or update K (Num_Rows + K)
+      Step_At      : Step_Vector (1 .. Num_Rows) := [others => 1];
 
       --  Memory for the computation of the factors
       Is_Open   : Flag_Vector (1 .. Num_Rows) := [others => False];
@@ -150,6 +159,12 @@ is
 
    --  Notes where A has entries.
    procedure Load (Model : Dense_Problem; F : in out Factors)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, F);
+
+   --  Notes the entries themselves, once the scales are set.
+   procedure Load_Values (Model : Dense_Problem; F : in out Factors)
    with
      Global => null,
      Pre    => Same_Size (Model, F);
@@ -224,14 +239,13 @@ is
 
    --  Line + Sign * Y * A
    procedure Add_Rows
-     (Model : Dense_Problem;
-      F     : Factors;
-      Sign  : Number;
-      Y     : Number_Vector;
-      Line  : in out Number_Vector)
+     (F    : Factors;
+      Sign : Number;
+      Y    : Number_Vector;
+      Line : in out Number_Vector)
    with
      Global => null,
-     Pre    => Same_Size (Model, F) and then abs Sign <= 1.0
+     Pre    => abs Sign <= 1.0
        and then Y'First = 1 and then Y'Last = F.Num_Rows
        and then Line'First = 1 and then Line'Last = F.Num_Vars;
 

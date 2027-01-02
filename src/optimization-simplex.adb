@@ -48,6 +48,74 @@ is
          Weight))
    with Global => null;
 
+   -------------
+   -- Vectors --
+   -------------
+
+   --  As in Optimization.Basis, the loops that take the most time are in
+   --  procedures Run that get their arrays with sizes that are constants.
+
+   --  List (1 .. Size): where X is not zero
+   procedure List_Entries
+     (X : Number_Vector; List : in out Index_Vector; Size : out Dimension)
+   with
+     Global => null,
+     Pre    => X'First = 1 and then X'Last in Dimension
+       and then List'First = 1 and then List'Last = X'Last,
+     Post   => Size <= X'Last
+   is
+      N : constant Dimension := X'Last;
+      subtype Numbers is Number_Vector (1 .. N);
+      subtype Indexes is Index_Vector (1 .. N);
+
+      procedure Run
+        (X : Numbers; List : in out Indexes; Size : out Dimension)
+      with Inline_Always
+      is
+      begin
+         Size := 0;
+         for I in 1 .. N loop
+            --  Without a branch, which processors often predict wrongly here
+            List (Size + 1) := I;
+            Size := Size + Boolean'Pos (abs X (I) > 0.0);
+            pragma Loop_Invariant (Size <= I);
+         end loop;
+      end Run;
+   begin
+      Run (X, List, Size);
+   end List_Entries;
+
+   --  Y + Factor * X, for an X that is zero but at List (1 .. Size)
+   procedure Add_Listed
+     (X      : Number_Vector;
+      List   : Index_Vector;
+      Size   : Dimension;
+      Factor : Number;
+      Y      : in out Number_Vector)
+   with
+     Global => null,
+     Pre    => X'First = 1 and then X'Last in Dimension
+       and then List'First = 1 and then List'Last = X'Last
+       and then Y'First = 1 and then Y'Last = X'Last
+   is
+      N : constant Dimension := X'Last;
+      subtype Numbers is Number_Vector (1 .. N);
+      subtype Indexes is Index_Vector (1 .. N);
+
+      procedure Run (X : Numbers; List : Indexes; Y : in out Numbers)
+      with Inline_Always
+      is
+         I : Index;
+      begin
+         for E in 1 .. Dimension'Min (Size, N) loop
+            I := Index'Min (List (E), N);
+            Y (I) := Plus_Product (Y (I), Factor, X (I));
+         end loop;
+      end Run;
+   begin
+      Run (X, List, Y);
+   end Add_Listed;
+
    ---------------
    -- Variables --
    ---------------
@@ -179,6 +247,7 @@ is
          Scale_Rows (Model, S.F);
          Scale_Columns (Model, S.F);
       end loop;
+      Load_Values (Model, S.F);
       Largest := Largest_Cost (Model, S.F);
       S.Cost_Scale := Balance (Largest, Largest);
    end Set_Scales;
@@ -318,7 +387,7 @@ is
       else
          S.Col_Price := S.Cost;
       end if;
-      Add_Rows (Model, S.F, -1.0, S.Row_Price, S.Col_Price);
+      Add_Rows (S.F, -1.0, S.Row_Price, S.Col_Price);
    end Set_Prices;
 
    --  Col_Price, what the multipliers in Row_Price leave of the costs, and in
@@ -416,6 +485,7 @@ is
          Add_Column (Model, S.F, V, 1.0, S.Column);
       end if;
       Solve_Entering (S.F, S.Column);
+      List_Entries (S.Column, S.Column_List, S.Column_Size);
    end Set_Column;
 
    --  Row and Line: row R of the inverse of the basis, and its product with A
@@ -426,8 +496,10 @@ is
    is
    begin
       Solve_Row (S.F, R, S.Row);
+      List_Entries (S.Row, S.Row_List, S.Row_Size);
       S.Line := [others => 0.0];
-      Add_Rows (Model, S.F, 1.0, S.Row, S.Line);
+      Add_Rows (S.F, 1.0, S.Row, S.Line);
+      List_Entries (S.Line, S.Line_List, S.Line_Size);
    end Set_Row;
 
    --  How fast V changes the value at that position of the basis
@@ -557,46 +629,74 @@ is
       end loop;
    end Choose_Row;
 
-   --  At this rate, the price comes to have the wrong sign.
-   function Falls (S : State; V : Variable; Rate : Number) return Boolean is
-     (Low_Of (S, V) < High_Of (S, V)
-      and then (case Place_Of (S, V) is
-                   when At_Lower          => Rate > Floor,
-                   when At_Upper          => Rate < -Floor,
-                   when At_Zero | Between => abs Rate > Floor,
-                   when Basic             => False))
-   with Global => null, Pre => V <= Num_All (S);
+   --  At this rate, the price of a variable comes to have the wrong sign.
+   function Falls (Where : Place; Rate : Number) return Boolean is
+     (case Where is
+         when At_Lower          => Rate > Floor,
+         when At_Upper          => Rate < -Floor,
+         when At_Zero | Between => abs Rate > Floor,
+         when Basic             => False)
+   with Global => null;
 
    --  How far the price is from that
-   function Price_Left (S : State; V : Variable) return Number is
-     (case Place_Of (S, V) is
-         when At_Lower => Long_Float'Max (0.0, Price_Of (S, V)),
-         when At_Upper => Long_Float'Max (0.0, -Price_Of (S, V)),
+   function Price_Left (Where : Place; Price : Number) return Number is
+     (case Where is
+         when At_Lower => Larger (0.0, Price),
+         when At_Upper => Larger (0.0, -Price),
          when others   => 0.0)
-   with Global => null, Pre => V <= Num_All (S);
+   with Global => null;
 
-   --  The list of variables in List_One and List_Two, held to those that
-   --  exist
-
-   function Listed (S : State; K : Variable) return Variable is
-     (Variable'Min
-        ((if K > S.Num_Vars then S.List_Two (K - S.Num_Vars)
-          else S.List_One (K)), Num_All (S)))
+   --  The candidates, 1 .. Last: the variables that are not fixed and whose
+   --  prices fall when the variable that leaves moves to its bound
+   procedure List_Candidates
+     (S : in out State; Is_Low : Boolean; Last : out Dimension)
    with
      Global => null,
-     Pre    => K <= Num_All (S),
-     Post   => Listed'Result <= Num_All (S);
-
-   procedure Put_Listed (S : in out State; K, V : Variable)
-   with Global => null, Pre => K <= Num_All (S)
+     Post   => Last <= S.Num_Vars
    is
+      M : constant Dimension := S.Num_Rows;
+      N : constant Index := S.Num_Vars;
+      subtype Sized_State is State (N, M);
+
+      procedure Run (S : in out Sized_State; Last : out Dimension)
+      with Inline_Always
+      is
+         Sign : constant Number := (if Is_Low then -1.0 else 1.0);
+         Rate : Number;
+         I, J : Index;
+      begin
+         Last := 0;
+         for E in 1 .. Dimension'Min (S.Line_Size, N) loop
+            J := Index'Min (S.Line_List (E), N);
+            Rate := Sign * S.Line (J);
+            if Falls (S.Col_Place (J), Rate)
+              and then S.Col_Low (J) < S.Col_High (J) and then Last < N
+            then
+               Last := Last + 1;
+               S.Candidate (Last) := J;
+               S.Rate (Last) := abs Rate;
+               S.Left (Last) := Price_Left (S.Col_Place (J), S.Col_Price (J));
+            end if;
+            pragma Loop_Invariant (Last <= N);
+         end loop;
+         for E in 1 .. Dimension'Min (S.Row_Size, M) loop
+            I := Index'Min (S.Row_List (E), M);
+            Rate := Sign * S.Row (I);
+            if Falls (S.Row_Place (I), Rate)
+              and then S.Row_Low (I) < S.Row_High (I) and then Last < N
+            then
+               Last := Last + 1;
+               S.Candidate (Last) := N + I;
+               S.Rate (Last) := abs Rate;
+               S.Left (Last) :=
+                 Price_Left (S.Row_Place (I), -S.Row_Price (I));
+            end if;
+            pragma Loop_Invariant (Last <= N);
+         end loop;
+      end Run;
    begin
-      if K > S.Num_Vars then
-         S.List_Two (K - S.Num_Vars) := V;
-      else
-         S.List_One (K) := V;
-      end if;
-   end Put_Listed;
+      Run (S, Last);
+   end List_Candidates;
 
    --  The variable Q that enters the basis, or 0. Those before it in the
    --  list, 1 .. Turned, go to their other bounds: their prices change their
@@ -610,60 +710,69 @@ is
       Turned : out Natural)
    with
      Global => null,
-     Post   => Q <= Num_All (S) and then Turned <= Num_All (S)
+     Post   => Q <= Num_All (S) and then Turned <= S.Num_Vars
    is
-      Last    : Natural := 0;
-      First   : Natural := 0;  --  how many were in the groups so far
-      Rest    : Number := Miss;
-      Longest : Number;
-      Best    : Number;
-      Rate    : Number;
-      V, W    : Variable;
-   begin
-      Q := 0;
-      Turned := 0;
-      for V in 1 .. Num_All (S) loop
-         if Falls (S, V, (if Is_Low then -Rate_Of (S, V) else Rate_Of (S, V)))
-         then
-            Last := Last + 1;
-            Put_Listed (S, Last, V);
-         end if;
-         pragma Loop_Invariant (Last <= V);
-      end loop;
-      for Group in 1 .. Last loop
-         pragma Loop_Invariant (First <= Last);
-         pragma Loop_Invariant (Q <= Num_All (S) and then Turned <= Last);
-         exit when First = Last;
-         Longest := Limit;
-         for K in First + 1 .. Last loop
-            V := Listed (S, K);
-            Rate := Larger (Floor, abs Rate_Of (S, V));
-            Longest := Smaller
-              (Longest, Ratio (Plus (Price_Left (S, V), Floor), Rate));
-         end loop;
-         Turned := First;
-         Best := 0.0;
-         for K in Turned + 1 .. Last loop
-            V := Listed (S, K);
-            Rate := Larger (Floor, abs Rate_Of (S, V));
-            if Ratio (Price_Left (S, V), Rate) <= Longest then
-               Rest := (if Width_Of (S, V) < Limit
-                        then Clamp (Rest - Rate * Width_Of (S, V))
-                        else -Limit);
-               if Rate > Best then
-                  Best := Rate;
-                  Q := V;
+      M : constant Dimension := S.Num_Rows;
+      N : constant Index := S.Num_Vars;
+      subtype Sized_State is State (N, M);
+
+      procedure Run
+        (S      : in out Sized_State;
+         Last   : Dimension;
+         Q      : out Natural;
+         Turned : out Natural)
+      with Inline_Always
+      is
+         First   : Dimension := 0;  --  how many were in the groups so far
+         Rest    : Number := Miss;
+         Longest : Number;
+         Best    : Number;
+         Rate    : Number;
+         V       : Variable;
+      begin
+         Q := 0;
+         Turned := 0;
+         for Group in 1 .. Last loop
+            pragma Loop_Invariant (First <= Last);
+            pragma Loop_Invariant (Q <= N + M and then Turned <= Last);
+            exit when First = Last;
+            Longest := Limit;
+            for K in First + 1 .. Last loop
+               Longest := Smaller
+                 (Longest, Ratio (Plus (S.Left (K), Floor), S.Rate (K)));
+            end loop;
+            Turned := First;
+            Best := 0.0;
+            for K in Turned + 1 .. Last loop
+               Rate := S.Rate (K);
+               --  Not Left <= Longest * Rate: where prices are large, that can
+               --  be false for all of them because of rounding.
+               if Ratio (S.Left (K), Rate) <= Longest then
+                  V := Variable'Min (S.Candidate (K), N + M);
+                  Rest := (if Width_Of (S, V) < Limit
+                           then Clamp (Rest - Rate * Width_Of (S, V))
+                           else -Limit);
+                  if Rate > Best then
+                     Best := Rate;
+                     Q := V;
+                  end if;
+                  First := First + 1;
+                  S.Candidate (K) := S.Candidate (First);
+                  S.Rate (K) := S.Rate (First);
+                  S.Left (K) := S.Left (First);
+                  S.Candidate (First) := V;
                end if;
-               First := First + 1;
-               W := Listed (S, First);
-               Put_Listed (S, First, V);
-               Put_Listed (S, K, W);
-            end if;
-            pragma Loop_Invariant (First <= K);
-            pragma Loop_Invariant (Q <= Num_All (S));
+               pragma Loop_Invariant (First <= K);
+               pragma Loop_Invariant (Q <= N + M);
+            end loop;
+            exit when Rest < 0.0;
          end loop;
-         exit when Rest < 0.0;
-      end loop;
+      end Run;
+
+      Last : Dimension;
+   begin
+      List_Candidates (S, Is_Low, Last);
+      Run (S, Last, Q, Turned);
    end Choose_Entering;
 
    --  Moves the first Turned variables of the list to their other bounds.
@@ -671,14 +780,14 @@ is
      (Model : Dense_Problem; S : in out State; Turned : Natural)
    with
      Global => null,
-     Pre    => Same_Size (Model, S) and then Turned <= Num_All (S)
+     Pre    => Same_Size (Model, S) and then Turned <= S.Num_Vars
    is
       V     : Variable;
       Width : Number;
    begin
       S.Other := [others => 0.0];
       for K in 1 .. Turned loop
-         V := Listed (S, K);
+         V := Variable'Min (S.Candidate (K), Num_All (S));
          Width := Width_Of (S, V);
          if Place_Of (S, V) = At_Lower then
             Put (S, V, At_Upper);
@@ -699,21 +808,6 @@ is
       end loop;
    end Turn_Listed;
 
-   function Dot (A, B : Number_Vector) return Number
-   with
-     Global => null,
-     Pre    => A'First = B'First and then A'Last = B'Last
-   is
-      Sum : Number := 0.0;
-   begin
-      for I in A'Range loop
-         if A (I) /= 0.0 then
-            Sum := Plus_Product (Sum, A (I), B (I));
-         end if;
-      end loop;
-      return Sum;
-   end Dot;
-
    --  The prices after a change of that of the variable that leaves the
    --  basis by Fall. The one of Q becomes zero.
    procedure Change_Prices (S : in out State; Q : Variable; Fall : Number)
@@ -721,18 +815,8 @@ is
    is
    begin
       if Fall /= 0.0 then
-         for J in 1 .. S.Num_Vars loop
-            if S.Line (J) /= 0.0 then
-               S.Col_Price (J) :=
-                 Plus_Product (S.Col_Price (J), -Fall, S.Line (J));
-            end if;
-         end loop;
-         for I in 1 .. S.Num_Rows loop
-            if S.Row (I) /= 0.0 then
-               S.Row_Price (I) :=
-                 Plus_Product (S.Row_Price (I), Fall, S.Row (I));
-            end if;
-         end loop;
+         Add_Listed (S.Line, S.Line_List, S.Line_Size, -Fall, S.Col_Price);
+         Add_Listed (S.Row, S.Row_List, S.Row_Size, Fall, S.Row_Price);
       end if;
       if Q > S.Num_Vars then
          S.Row_Price (Q - S.Num_Vars) := 0.0;
@@ -747,21 +831,45 @@ is
      Global => null,
      Pre    => R <= S.Num_Rows and then abs Pivot >= Pivot_Floor
    is
-      Own    : constant Number := Dot (S.Row, S.Row);
-      Factor : Number;
-   begin
-      S.Other := S.Row;
-      Solve (S.F, S.Other);
-      for I in 1 .. S.Num_Rows loop
-         if S.Column (I) /= 0.0 and then I /= R then
+      M : constant Dimension := S.Num_Rows;
+      N : constant Index := S.Num_Vars;
+      subtype Sized_State is State (N, M);
+
+      function Own_Weight (S : Sized_State) return Number
+      with Inline_Always
+      is
+         Sum : Number := 0.0;
+         I   : Index;
+      begin
+         for E in 1 .. Dimension'Min (S.Row_Size, M) loop
+            I := Index'Min (S.Row_List (E), M);
+            Sum := Plus_Product (Sum, S.Row (I), S.Row (I));
+         end loop;
+         return Sum;
+      end Own_Weight;
+
+      procedure Run (S : in out Sized_State; Own : Number)
+      with Inline_Always
+      is
+         Factor : Number;
+         I      : Index;
+      begin
+         for E in 1 .. Dimension'Min (S.Column_Size, M) loop
+            I := Index'Min (S.Column_List (E), M);
             Factor := Ratio (S.Column (I), Pivot);
             S.Weight (I) := Larger
               (Plus_Product
                  (S.Weight (I), Factor,
                   Clamp (Factor * Own - 2.0 * S.Other (I))),
                Least_Weight);
-         end if;
-      end loop;
+         end loop;
+      end Run;
+
+      Own : constant Number := Own_Weight (S);
+   begin
+      S.Other := S.Row;
+      Solve (S.F, S.Other);
+      Run (S, Own);
       S.Weight (R) := Larger (Least_Weight, Over_Square (Own, Pivot));
    end Change_Weights;
 
@@ -845,7 +953,7 @@ is
          else
             Is_Sure := False;
             Count := Count + 1;
-            Fall := (if Price_Left (S, Q) > 0.0
+            Fall := (if Price_Left (Place_Of (S, Q), Price_Of (S, Q)) > 0.0
                      then Ratio (Price_Of (S, Q), Rate) else 0.0);
             Idle := (if abs Fall > 1.0E-12 then 0
                      else Natural'Min (Idle, Idle_Limit) + 1);
@@ -856,12 +964,8 @@ is
             Change_Weights (S, R, Pivot);
             Step := Ratio (Plus (S.B_Value (R), -Stop), Pivot);
             Value := Clamp (Held_Value (S, Q) + Step);
-            for I in 1 .. S.Num_Rows loop
-               if S.Column (I) /= 0.0 then
-                  S.B_Value (I) :=
-                    Plus_Product (S.B_Value (I), -Step, S.Column (I));
-               end if;
-            end loop;
+            Add_Listed
+              (S.Column, S.Column_List, S.Column_Size, -Step, S.B_Value);
             Swap (S, R, Q, Value, (if Is_Low then At_Lower else At_Upper));
             if Is_Full (S.F) then
                Renew (Model, S);
@@ -919,7 +1023,7 @@ is
          for I in 1 .. S.Num_Rows loop
             S.Row_Price (I) := Clamp (S.Row_Price (I) + S.Other (I));
          end loop;
-         Add_Rows (Model, S.F, -1.0, S.Other, S.Col_Price);
+         Add_Rows (S.F, -1.0, S.Other, S.Col_Price);
       end if;
    end Add_Costs;
 
@@ -953,6 +1057,10 @@ is
      Global => null,
      Pre    => R <= S.Num_Rows and then Q <= Num_All (S)
    is
+      M : constant Dimension := S.Num_Rows;
+      N : constant Index := S.Num_Vars;
+      subtype Sized_State is State (N, M);
+
       Most    : constant := 1.0E7;
       Pivot   : constant Number := S.Column (R);
       V       : constant Variable := Basic_At (S, R);
@@ -960,21 +1068,27 @@ is
         (if Q > S.Num_Vars then S.Row_Weight (Q - S.Num_Vars)
          else S.Col_Weight (Q));
       Largest : Number := 0.0;
-   begin
-      for J in 1 .. S.Num_Vars loop
-         if S.Line (J) /= 0.0 then
+
+      procedure Run (S : in out Sized_State; Largest : in out Number)
+      with Inline_Always
+      is
+         I, J : Index;
+      begin
+         for E in 1 .. Dimension'Min (S.Line_Size, N) loop
+            J := Index'Min (S.Line_List (E), N);
             S.Col_Weight (J) := Larger
               (S.Col_Weight (J), Weight_At (S.Line (J), Pivot, Own));
             Largest := Larger (Largest, S.Col_Weight (J));
-         end if;
-      end loop;
-      for I in 1 .. S.Num_Rows loop
-         if S.Row (I) /= 0.0 then
+         end loop;
+         for E in 1 .. Dimension'Min (S.Row_Size, M) loop
+            I := Index'Min (S.Row_List (E), M);
             S.Row_Weight (I) := Larger
               (S.Row_Weight (I), Weight_At (S.Row (I), Pivot, Own));
             Largest := Larger (Largest, S.Row_Weight (I));
-         end if;
-      end loop;
+         end loop;
+      end Run;
+   begin
+      Run (S, Largest);
       if V > S.Num_Vars then
          S.Row_Weight (V - S.Num_Vars) :=
            Larger (1.0, Weight_At (1.0, Pivot, Own));
@@ -1212,12 +1326,8 @@ is
               (if Step > 1.0E-12 then 0
                else Natural'Min (Idle, Patience) + 1);
             Value := Held_Value (S, Q);
-            for I in 1 .. S.Num_Rows loop
-               if S.B_Way (I) /= 0.0 then
-                  S.B_Value (I) :=
-                    Plus_Product (S.B_Value (I), S.B_Way (I), Step);
-               end if;
-            end loop;
+            Add_Listed
+              (S.B_Way, S.Column_List, S.Column_Size, Step, S.B_Value);
             Is_Exact := False;
             if R = 0 then
                Put (S, Q, (if Rises then At_Upper else At_Lower));

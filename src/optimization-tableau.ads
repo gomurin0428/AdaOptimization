@@ -45,7 +45,7 @@ is
    Patience : constant := 30;
 
    function Clamp (X : Long_Float) return Number is
-     (if X > Limit then Limit elsif X < -Limit then -Limit else X)
+     (if X <= Limit then (if X >= -Limit then X else -Limit) else Limit)
    with Global => null;
 
    function Plus_Product (S, A, B : Number) return Number is
