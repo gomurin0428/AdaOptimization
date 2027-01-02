@@ -1,6 +1,8 @@
 pragma Ada_2022;
 
+with Optimization.Basis_Tests;
 with Optimization.LP;
+with Optimization.Simplex_Tests;
 with Optimization.Sparse;
 with Optimization.Types;
 with Sample_Problems;
@@ -781,6 +783,8 @@ package body LP_Tests is
 
    procedure Run is
    begin
+      Basis_Tests.Run;
+      Simplex_Tests.Run;
       Seed (2);
       Test_Example;
       Test_Sparse;
