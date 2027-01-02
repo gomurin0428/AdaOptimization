@@ -3,9 +3,11 @@
 # sources that it compiles, and compiles them again with other switches.
 set +e
 python3 tests/mutation_shards.py --since "$SINCE" $SHARD --concurrency 1 > run.txt 2>&1 &
+run=$!
 unit=""
 for i in $(seq 1 900); do
   sleep 3
+  kill -0 $run 2>/dev/null || { echo "AdaMutant has ended"; cat run.txt | tail -30; exit 1; }
   line=$(ps -eo rss=,etimes=,args= --sort=-rss | grep "[g]nat1 " | head -1)
   set -- $line
   if [ $((i % 7)) = 0 ] && [ -n "$line" ]; then

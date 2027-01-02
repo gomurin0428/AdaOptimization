@@ -69,7 +69,8 @@ jobs:
           python3 - <<'PY'
           import re
           t = open("adamutant.toml").read()
-          t = re.sub(r"(?m)^(prove|equivalence_build) = .*\n", "", t)
+          t = re.sub(r"(?m)^equivalence_build = .*\n", "", t)
+          t = re.sub(r"(?m)^prove = .*\n", 'prove = "true"\n', t)
           a, b = t.split("[tests]\n")
           open("adamutant.toml", "w").write(a + '[tests]\nfast_contracts = "build/bin/test_suite_fast --stop contracts"\n')
           PY
