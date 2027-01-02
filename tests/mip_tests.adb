@@ -688,6 +688,35 @@ package body MIP_Tests is
          "a single point far away: " & Result.Status'Image);
    end Test_Difficulties;
 
+   --  The objective is zero wherever X1 = X2. But the rounding error of a
+   --  reduced cost, times bounds as far away as these, is more than the gap
+   --  may be: no linear program of the search has an answer. The status says
+   --  that a limit was the reason only if the pool was too small once.
+   procedure Test_Undecided is
+      Model  : Mixed_Problem (5, 1);
+      Result : Mixed_Solution (5);
+   begin
+      Model.Is_Integer := [1 | 2 => False, others => True];
+      Model.Linear.Cost := [0.1, -0.1, others => 0.0];
+      Model.Linear.Lower := [1 | 2 => -1.0E12, others => 0.0];
+      Model.Linear.Upper := [1 | 2 => 1.0E12, others => 1.0];
+      Model.Linear.A := [[0.3, -0.3, others => 0.0]];
+      Model.Linear.Row_Min := [0.0];
+      Model.Linear.Row_Max := [0.0];
+      for Max_Nodes in 3 .. 5 loop
+         declare
+            Work : MIP.Workspace (5, 1, Max_Nodes);
+         begin
+            MIP.Solve (Model, Work, Result);
+            Check
+              (Result.Status = (if Max_Nodes = 3 then Iteration_Limit
+                                else Numerical_Difficulties),
+               "bounds of 1.0E12, a pool of" & Max_Nodes'Image & ": "
+               & Result.Status'Image);
+         end;
+      end loop;
+   end Test_Undecided;
+
    --  The terms of the objective are large and cancel out. In a wide range of
    --  x, their rounding errors are larger than the gap may be: no linear
    --  program is solved until the search has halved the range often enough.
@@ -1196,6 +1225,7 @@ package body MIP_Tests is
       Test_Few_Pivots;
       Test_Other_Problem;
       Test_Difficulties;
+      Test_Undecided;
       Test_Halves;
       Test_Search;
       Test_Cutting;

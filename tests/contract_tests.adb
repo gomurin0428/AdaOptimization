@@ -1001,6 +1001,65 @@ package body Contract_Tests is
              "a way without an end that starts at a fraction");
    end Test_Proved;
 
+   --  The objective has to be that of the point, and close to the bound, on
+   --  both sides. Of a feasible point, the other conditions say half of this.
+   --  One that is outside by less than the tolerance shows the rest. Minimize
+   --  1.0E9 * X with X >= 1.
+   procedure Test_Sides is
+      Tolerance : constant Tolerances := Default_Tolerances;
+      Model     : Quadratic_Problem (1, 0);
+
+      procedure Try
+        (Objective : Finite_Float; Is_Right : Boolean; Name : String)
+      is
+         Answer : constant Solution (1, 0) :=
+           (1, 0, Status => Optimal_Verified, X => [1.0 - 0.9E-7],
+            Objective => Objective, Dual_Bound => 1.0E9 - 1.0,
+            others => <>);
+         In_LP  : constant Boolean :=
+           LP.Is_Proved (Model.Linear, Answer, Tolerance);
+         In_QP  : constant Boolean := QP.Is_Proved (Model, Answer, Tolerance);
+      begin
+         Check (In_QP = Is_Right, Name & " of a QP");
+         pragma Assert
+           (Spec.Proves_Optimal (Model, Answer, Tolerance) = Is_Right);
+
+         --  A quadratic program is never one to maximize.
+         if Model.Linear.Sense = Minimize then
+            Check (In_LP = Is_Right, Name & " of an LP");
+            pragma Assert
+              (Spec.Proves_Optimal (Model.Linear, Answer, Tolerance)
+                 = Is_Right);
+         end if;
+      end Try;
+   begin
+      Model.Linear.Cost := [1.0E9];
+      Model.Linear.Lower := [1.0];
+      Try (1.0E9 - 90.0, True, "the value");
+      Try (1.0E9 + 50.0, False, "more than the value");
+      Try (1.0E9 - 150.0, False, "less than the bound");
+      Model.Linear.Sense := Maximize;
+      Try (1.0E9 - 90.0, False, "the largest value");
+
+      Model.Linear.Cost := [-1.0];
+      for Sense in Objective_Sense loop
+         Model.Linear.Sense := Sense;
+         declare
+            Answer : constant Solution (1, 0) :=
+              (1, 0, Status => Unbounded_Verified, X => [1.0], Ray => [1.0],
+               others => <>);
+         begin
+            Check
+              (QP.Is_Proved (Model, Answer, Tolerance) = (Sense = Minimize),
+               "a way without an end, " & Sense'Image);
+            pragma Assert
+              (Spec.Proves_Unbounded
+                 (Model, Answer.X, Answer.Ray, Tolerance)
+                 = (Sense = Minimize));
+         end;
+      end loop;
+   end Test_Sides;
+
    --  What counts as a solution of a mixed-integer program. That an answer is
    --  the best of them all is something to prove, not to run.
    procedure Test_Solutions is
@@ -1095,6 +1154,7 @@ package body Contract_Tests is
       Test_Transportation_Sizes;
       Test_Whole_Numbers;
       Test_Proved;
+      Test_Sides;
       Test_Solutions;
       Test_Matchings;
       Test_Networks;

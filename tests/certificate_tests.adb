@@ -284,6 +284,46 @@ package body Certificate_Tests is
       end;
    end Try_Row;
 
+   --  Variables that lack one bound or both. A row far away is out of reach if
+   --  each of them has the one that counts. Only far away: the leeway for
+   --  rounding errors is that of the largest point, and no bound counts as
+   --  Infinity_Bound there.
+   procedure Try_Open_Row (Number : Positive) is
+      Far : constant := 1.0E19;
+   begin
+      Seed (Number);
+      declare
+         N                   : constant Index := Int (1, 4);
+         Model               : Dense_Problem (N, 1);
+         Has_Least, Has_Most : Boolean := True;
+      begin
+         for J in 1 .. N loop
+            Model.A (1, J) := Long_Float (Int (-2, 2));
+            Model.Lower (J) := Long_Float (Int (-9, 0));
+            Model.Upper (J) := Long_Float (Int (0, 9));
+            if Chance (30) then
+               Model.Lower (J) := -Infinity_Bound;
+               Has_Least := Has_Least and then Model.A (1, J) <= 0.0;
+               Has_Most := Has_Most and then Model.A (1, J) >= 0.0;
+            end if;
+            if Chance (30) then
+               Model.Upper (J) := Infinity_Bound;
+               Has_Least := Has_Least and then Model.A (1, J) >= 0.0;
+               Has_Most := Has_Most and then Model.A (1, J) <= 0.0;
+            end if;
+         end loop;
+         Model.Row_Max := [-Far];
+         Check
+           (Verify_Out_Of_Reach (Model, 1, Default_Tolerances) = Has_Least,
+            "an open row" & Number'Image & ", far below");
+         Model.Row_Min := [Far];
+         Model.Row_Max := [Infinity_Bound];
+         Check
+           (Verify_Out_Of_Reach (Model, 1, Default_Tolerances) = Has_Most,
+            "an open row" & Number'Image & ", far above");
+      end;
+   end Try_Open_Row;
+
    --  Of a point that is the only one left, one of the two is True, whatever
    --  the numbers are.
    procedure Try_Last_Point (Number : Positive) is
@@ -647,6 +687,7 @@ package body Certificate_Tests is
       Try_Infeasible (Number);
       Try_Unbounded (Number);
       Try_Row (Number);
+      Try_Open_Row (Number);
       Try_Last_Point (Number);
    end Try;
 
