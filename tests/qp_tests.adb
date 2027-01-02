@@ -464,6 +464,10 @@ package body QP_Tests is
          Empty  : Quadratic_Problem (N, Rows);
          Reason : Solution (N, Rows);
          Part   : Dense_Problem (N, Rows);
+         Work   : QP.Workspace (N, Rows);
+         Result : QP.Solve_Result (N, Rows);
+         Other  : Quadratic_Problem (N, Rows);
+         Again  : QP.Solve_Result (N, Rows);
       begin
          Set_Planted (Model, Answer, Rank => Int (0, N));
          Best := Value (Model, Answer.X);
@@ -481,6 +485,11 @@ package body QP_Tests is
          if not Runs_Away (Part, Is_Empty => True) then
             Set_Far_Bounds (Empty.Linear);
             Expect (Name & ", infeasible", Empty, Infeasible_Verified);
+            QP.Solve (Empty, Work, Result);
+            Set_Extreme (Other);
+            QP.Solve (Other, Work, Again);
+            QP.Solve (Empty, Work, Again);
+            Check (Again = Result, Name & ": Solve after an extreme problem");
          end if;
       end;
    end Try_Far;
@@ -581,9 +590,14 @@ package body QP_Tests is
          QP.Solve (Model, Work, Result);
          QP.Solve_Again (Model, Memory, Again);
          Check (Again = Result, Name & ": Solve_Again with a new workspace");
-         Set_Random (Other.Linear);
-         Other.Linear.Sense := Minimize;
-         Set_Convex (Other.Q, Rank => Int (0, N));
+         if Chance (50) then
+            Set_Random (Other.Linear);
+            Other.Linear.Sense := Minimize;
+            Set_Convex (Other.Q, Rank => Int (0, N));
+         else
+            --  This leaves the largest and the smallest numbers behind.
+            Set_Extreme (Other);
+         end if;
          QP.Solve (Other, Memory, Again);
          QP.Solve (Model, Memory, Again);
          Check (Again = Result, Name & ": Solve after another problem");

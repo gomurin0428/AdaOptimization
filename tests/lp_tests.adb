@@ -533,7 +533,12 @@ package body LP_Tests is
          LP.Solve (Model, Work, Result);
          LP.Solve_Again (Model, Memory, Again);
          Check (Again = Result, Name & ": Solve_Again with a new workspace");
-         Set_Random (Other);
+         if Chance (50) then
+            Set_Random (Other);
+         else
+            --  This leaves the largest and the smallest numbers behind.
+            Set_Extreme (Other);
+         end if;
          LP.Solve (Other, Memory, Again);
          LP.Solve (Model, Memory, Again);
          Check (Again = Result, Name & ": Solve after another problem");
