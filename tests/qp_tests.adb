@@ -164,6 +164,7 @@ package body QP_Tests is
          Factors  : constant Matrix (1 .. 3, 1 .. 2) :=
            [[3.0, 2.0], [3.0, 2.0 + 2.0 ** (-8)], [0.0, 1.0]];
          Parallel : Quadratic_Problem (3, 0);
+         Twice    : Quadratic_Problem (6, 3);
       begin
          for I in 1 .. 3 loop
             for J in 1 .. 3 loop
@@ -174,6 +175,40 @@ package body QP_Tests is
          Parallel.Linear.Lower := [others => -No_Bound];
          Parallel.Linear.Cost := [1.0, 2.0, 1.0];
          Expect ("almost parallel", Parallel, Unbounded_Verified);
+
+         --  Each variable twice, and a row that keeps both of them equal
+         for I in 1 .. 6 loop
+            for J in 1 .. 6 loop
+               Twice.Q (I, J) :=
+                 Parallel.Q ((I - 1) mod 3 + 1, (J - 1) mod 3 + 1);
+            end loop;
+         end loop;
+         Twice.Linear.Lower := [others => -No_Bound];
+         Twice.Linear.Cost (1 .. 3) := Parallel.Linear.Cost;
+         for I in 1 .. 3 loop
+            Twice.Linear.A (I, I) := -1.0;
+            Twice.Linear.A (I, I + 3) := 1.0;
+         end loop;
+         Twice.Linear.Row_Min := [0.0, 0.0, 0.0];
+         Twice.Linear.Row_Max := [0.0, 0.0, 0.0];
+         Expect ("almost parallel, twice", Twice, Unbounded_Verified);
+      end;
+
+      --  Flat along (9, 5, 1), the only way that the rows leave. The solver
+      --  does not see a curvature of quite zero there, because it has to round
+      --  5 / 9 and 1 / 9.
+      declare
+         Tied : Quadratic_Problem (3, 2);
+      begin
+         Tied.Q :=
+           [[303.0, -540.0, -27.0],
+            [-540.0, 975.0, -15.0],
+            [-27.0, -15.0, 318.0]];
+         Tied.Linear.Cost := [-2.0, -6.0, 7.0];
+         Tied.Linear.A := [[5.0, -9.0, 0.0], [0.0, 1.0, -5.0]];
+         Tied.Linear.Row_Min := [0.0, 0.0];
+         Tied.Linear.Row_Max := [0.0, 0.0];
+         Expect ("flat along the rows", Tied, Unbounded_Verified);
       end;
 
       --  Not convex, although each variable by itself is
