@@ -521,10 +521,10 @@ is
    --  The position whose value is furthest beyond a bound, for its weight; 0
    --  if all are within them
    procedure Choose_Row
-     (S      : State;
-      Slack  : Slack_Size;
-      R      : out Dimension;
-      Is_Low : out Boolean)
+     (S         : State;
+      Tolerance : Small_Number;
+      R         : out Dimension;
+      Is_Low    : out Boolean)
    with
      Global => null,
      Post   => R <= S.Num_Rows
@@ -544,7 +544,7 @@ is
          if Miss > 0.0
            and then Miss > Margin
                              ((if Below then S.B_Low (I) else S.B_High (I)),
-                              Slack)
+                              Tolerance)
          then
             Miss := Worth (Miss, S.Weight (I));
             if Miss > Best then
@@ -784,7 +784,7 @@ is
    procedure Run_Dual
      (Model          : Dense_Problem;
       S              : in out State;
-      Slack          : Slack_Size;
+      Tolerance      : Small_Number;
       Max_Iterations : Natural;
       Count          : in out Natural;
       Ending         : out Outcome)
@@ -809,7 +809,7 @@ is
          pragma Loop_Invariant (Count <= Max_Iterations);
          pragma Loop_Variant (Increases => Count, Increases => Is_Sure);
 
-         Choose_Row (S, Slack, R, Is_Low);
+         Choose_Row (S, Tolerance, R, Is_Low);
          if Idle > Idle_Limit then
             Ending := Failed;
             return;
@@ -878,7 +878,7 @@ is
    --  bounds as long as one of them is beyond one (phase one), and then those
    --  of the problem. Other: how much each of them changes here
    procedure Set_Phase
-     (S : in out State; Slack : Slack_Size; Phase_One : out Boolean)
+     (S : in out State; Tolerance : Small_Number; Phase_One : out Boolean)
    with Global => null
    is
    begin
@@ -887,13 +887,13 @@ is
       for I in 1 .. S.Num_Rows loop
          if Has_Low (S.B_Low (I))
            and then S.B_Value (I)
-                      < S.B_Low (I) - Margin (S.B_Low (I), Slack)
+                      < S.B_Low (I) - Margin (S.B_Low (I), Tolerance)
          then
             S.B_Cost (I) := -1.0;
             Phase_One := True;
          elsif Has_High (S.B_High (I))
            and then S.B_Value (I)
-                      > S.B_High (I) + Margin (S.B_High (I), Slack)
+                      > S.B_High (I) + Margin (S.B_High (I), Tolerance)
          then
             S.B_Cost (I) := 1.0;
             Phase_One := True;
@@ -925,10 +925,10 @@ is
 
    --  A change of this variable improves the objective.
    function Helps
-     (Where : Place; Low, High, Price : Number; Slack : Slack_Size)
+     (Where : Place; Low, High, Price : Number; Tolerance : Small_Number)
       return Boolean
    is
-     (abs Price > Slack and then Low < High
+     (abs Price > Tolerance and then Low < High
       and then (case Where is
                    when At_Lower          => Price < 0.0,
                    when At_Upper          => Price > 0.0,
@@ -989,11 +989,11 @@ is
    --  The variable that improves the objective most for its weight, or with
    --  Bland's rule the first one that improves it at all; 0 if none does
    procedure Choose_Column
-     (S     : State;
-      Bland : Boolean;
-      Slack : Slack_Size;
-      Q     : out Natural;
-      Rises : out Boolean)
+     (S         : State;
+      Bland     : Boolean;
+      Tolerance : Small_Number;
+      Q         : out Natural;
+      Rises     : out Boolean)
    with
      Global => null,
      Post   => Q <= Num_All (S)
@@ -1005,7 +1005,7 @@ is
       Rises := True;
       for J in 1 .. S.Num_Vars loop
          if Helps (S.Col_Place (J), S.Col_Low (J), S.Col_High (J),
-                   S.Col_Price (J), Slack)
+                   S.Col_Price (J), Tolerance)
            and then (Q = 0 or else not Bland)
          then
             Gain := Worth (S.Col_Price (J), S.Col_Weight (J));
@@ -1019,7 +1019,7 @@ is
       end loop;
       for I in 1 .. S.Num_Rows loop
          if Helps (S.Row_Place (I), S.Row_Low (I), S.Row_High (I),
-                   -S.Row_Price (I), Slack)
+                   -S.Row_Price (I), Tolerance)
            and then (Q = 0 or else not Bland)
          then
             Gain := Worth (S.Row_Price (I), S.Row_Weight (I));
@@ -1039,14 +1039,14 @@ is
    --  almost the same step, the one that moves fastest is taken (Harris), or
    --  the first variable with Bland's rule.
    procedure Choose_Stop
-     (S     : State;
-      Bland : Boolean;
-      Slack : Slack_Size;
-      Room  : Number;
-      R     : out Dimension;
-      Turns : out Boolean;
-      Stop  : out Number;
-      Step  : out Number)
+     (S         : State;
+      Bland     : Boolean;
+      Tolerance : Small_Number;
+      Room      : Number;
+      R         : out Dimension;
+      Turns     : out Boolean;
+      Stop      : out Number;
+      Step      : out Number)
    with
      Global => null,
      Post   => R <= S.Num_Rows
@@ -1062,11 +1062,12 @@ is
       for I in 1 .. S.Num_Rows loop
          if abs S.B_Way (I) >= Pivot_Floor then
             Bound := Stop_Of
-              (S.B_Value (I), S.B_Low (I), S.B_High (I), S.B_Way (I), Slack);
+              (S.B_Value (I), S.B_Low (I), S.B_High (I), S.B_Way (I),
+               Tolerance);
             if abs Bound < No_Bound then
                Longest := Smaller
                  (Longest,
-                  Late_Step (S.B_Value (I), Bound, S.B_Way (I), Slack));
+                  Late_Step (S.B_Value (I), Bound, S.B_Way (I), Tolerance));
             end if;
          end if;
       end loop;
@@ -1078,7 +1079,8 @@ is
       for I in 1 .. S.Num_Rows loop
          if abs S.B_Way (I) >= Pivot_Floor then
             Bound := Stop_Of
-              (S.B_Value (I), S.B_Low (I), S.B_High (I), S.B_Way (I), Slack);
+              (S.B_Value (I), S.B_Low (I), S.B_High (I), S.B_Way (I),
+               Tolerance);
             if abs Bound < No_Bound then
                Exact := Exact_Step (S.B_Value (I), Bound, S.B_Way (I));
                if Exact <= Longest
@@ -1103,7 +1105,7 @@ is
    procedure Run_Primal
      (Model          : Dense_Problem;
       S              : in out State;
-      Slack          : Slack_Size;
+      Tolerance      : Small_Number;
       Max_Iterations : Natural;
       Count          : in out Natural;
       Starts_Fresh   : Boolean;
@@ -1143,7 +1145,7 @@ is
          pragma Loop_Invariant (Count <= Max_Iterations);
          pragma Loop_Variant (Increases => Count, Increases => Is_Fresh);
 
-         Set_Phase (S, Slack, Phase_One);
+         Set_Phase (S, Tolerance, Phase_One);
          if Phase_One and then not Was_One then
             if Returns = 0 then
                Ending := Failed;
@@ -1192,7 +1194,7 @@ is
                  (if Rises then -S.Column (I) else S.Column (I));
             end loop;
             Choose_Stop
-              (S, Idle > Patience, Slack, Width_Of (S, Q), R, Turns, Stop,
+              (S, Idle > Patience, Tolerance, Width_Of (S, Q), R, Turns, Stop,
                Step);
             Count := Count + 1;
             Is_Fresh := False;
@@ -1247,7 +1249,7 @@ is
    procedure Run
      (Model          : Dense_Problem;
       S              : in out State;
-      Slack          : Slack_Size;
+      Tolerance      : Small_Number;
       Use_Dual       : Boolean;
       Max_Iterations : Natural;
       Count          : in out Natural;
@@ -1266,7 +1268,7 @@ is
       Set_Values (Model, S);
       Ending := Failed;
       if Is_Dual then
-         Run_Dual (Model, S, Slack, Max_Iterations, Count, Ending);
+         Run_Dual (Model, S, Tolerance, Max_Iterations, Count, Ending);
       end if;
       if Is_Shifted then
          --  The values are within their bounds now, whatever the costs are.
@@ -1277,7 +1279,7 @@ is
          return;
       end if;
       Run_Primal
-        (Model, S, Slack, Max_Iterations, Count,
+        (Model, S, Tolerance, Max_Iterations, Count,
          Starts_Fresh => Count = Before, Ending => Ending);
    end Run;
 

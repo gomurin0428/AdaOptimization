@@ -21,9 +21,9 @@ is
    -- Comparisons --
    -----------------
 
-   --  Every value that E encloses is Within Slack of the bounds.
+   --  Every value that E encloses is Within Tolerance of the bounds.
    function Surely_Within
-     (E : Enclosure; Lower, Upper : Bound_Float; Slack : Tolerance)
+     (E : Enclosure; Lower, Upper : Bound_Float; Tolerance : Tolerance_Value)
       return Boolean
    with
      Global => null,
@@ -33,11 +33,11 @@ is
           and then
             (if Has_Lower (Lower)
              then Exact (E.Mid) - Exact (E.Rad)
-                    >= Lower_Limit (Lower, Exact (Slack)))
+                    >= Lower_Limit (Lower, Exact (Tolerance)))
           and then
             (if Has_Upper (Upper)
              then Exact (E.Mid) + Exact (E.Rad)
-                    <= Upper_Limit (Upper, Exact (Slack))))
+                    <= Upper_Limit (Upper, Exact (Tolerance))))
    is
       D : Enclosure;
    begin
@@ -47,7 +47,7 @@ is
       if Has_Lower (Lower) then
          D := E;
          Add_Product (D, -1.0, Lower);
-         Add_Product (D, Slack, Size (Lower));
+         Add_Product (D, Tolerance, Size (Lower));
          if not Surely_Nonnegative (D) then
             return False;
          end if;
@@ -55,7 +55,7 @@ is
       if Has_Upper (Upper) then
          D := Opposite (E);
          Add_Product (D, 1.0, Upper);
-         Add_Product (D, Slack, Size (Upper));
+         Add_Product (D, Tolerance, Size (Upper));
          if not Surely_Nonnegative (D) then
             return False;
          end if;
@@ -63,17 +63,18 @@ is
       return True;
    end Surely_Within;
 
-   --  Every value that E encloses is at most Slack from Claim, relative to
+   --  Every value that E encloses is at most Tolerance from Claim, relative to
    --  the size of Claim.
    function Surely_Near
-     (E : Enclosure; Claim : Finite_Float; Slack : Tolerance) return Boolean
+     (E : Enclosure; Claim : Finite_Float; Tolerance : Tolerance_Value)
+      return Boolean
    with
      Global => null,
      Post   =>
        (if Surely_Near'Result
         then E.Valid
           and then abs (Exact (E.Mid) - Exact (Claim)) + Exact (E.Rad)
-                     <= Relative (Slack, Claim))
+                     <= Relative (Tolerance, Claim))
    is
       D : Enclosure;
    begin
@@ -82,13 +83,13 @@ is
       end if;
       D := E;
       Add_Product (D, -1.0, Claim);
-      Add_Product (D, Slack, Size (Claim));
+      Add_Product (D, Tolerance, Size (Claim));
       if not Surely_Nonnegative (D) then
          return False;
       end if;
       D := Opposite (E);
       Add_Product (D, 1.0, Claim);
-      Add_Product (D, Slack, Size (Claim));
+      Add_Product (D, Tolerance, Size (Claim));
       if not Surely_Nonnegative (D) then
          return False;
       end if;
@@ -100,7 +101,7 @@ is
    ---------------------
 
    function Verify_Feasible
-     (Model : Dense_Problem; X : Vector; Slack : Tolerance := 1.0E-7)
+     (Model : Dense_Problem; X : Vector; Tolerance : Tolerance_Value := 1.0E-7)
       return Boolean
    is
       Point : constant Real_Vector := Exact (X) with Ghost;
@@ -109,27 +110,28 @@ is
       for J in 1 .. Model.Num_Vars loop
          if not Surely_Within
                   (Enclosure_Of (X (J)), Model.Lower (J), Model.Upper (J),
-                   Slack)
+                   Tolerance)
          then
             return False;
          end if;
          pragma Loop_Invariant
            (for all K in 1 .. J =>
               Within (Point (K), Model.Lower (K), Model.Upper (K),
-                      Exact (Slack)));
+                      Exact (Tolerance)));
       end loop;
       for I in 1 .. Model.Num_Rows loop
          E := Enclosure_Of (0.0);
          Add_Row_Product (E, Model.A, I, X);
          if not Surely_Within
-                  (E, Model.Row_Min (I), Model.Row_Max (I), Slack)
+                  (E, Model.Row_Min (I), Model.Row_Max (I), Tolerance)
          then
             return False;
          end if;
          pragma Loop_Invariant
            (for all K in 1 .. I =>
-              Within (Row_Product (Model.A, K, Point, Model.Num_Vars),
-                      Model.Row_Min (K), Model.Row_Max (K), Exact (Slack)));
+              Within
+                (Row_Product (Model.A, K, Point, Model.Num_Vars),
+                 Model.Row_Min (K), Model.Row_Max (K), Exact (Tolerance)));
       end loop;
       return True;
    end Verify_Feasible;
@@ -145,10 +147,30 @@ is
      Post   => Exact (Larger'Result)
        = (if Exact (A) >= Exact (B) then Exact (A) else Exact (B));
 
-   function Bound_Size (Lower, Upper : Bound_Float) return Radius is
+   --  Some value that D encloses is above zero, or below it.
+
+   function Can_Be_Positive (D : Enclosure) return Boolean is
+     (-D.Mid < D.Rad)
+   with
+     Global => null,
+     Post   => Can_Be_Positive'Result = (Exact (D.Mid) + Exact (D.Rad) > 0.0);
+
+   function Can_Be_Negative (D : Enclosure) return Boolean is
+     (D.Mid < D.Rad)
+   with
+     Global => null,
+     Post   => Can_Be_Negative'Result = (Exact (D.Mid) - Exact (D.Rad) < 0.0);
+
+   --  The size of the bounds that count for the values of D. The larger one
+   --  may be far away, and would make much of a small radius.
+   function Bound_Size (D : Enclosure; Lower, Upper : Bound_Float)
+      return Radius
+   is
      (Larger
-        ((if Has_Lower (Lower) then Magnitude (Lower) else 0.0),
-         (if Has_Upper (Upper) then Magnitude (Upper) else 0.0)))
+        ((if Has_Lower (Lower) and then Can_Be_Positive (D)
+          then Magnitude (Lower) else 0.0),
+         (if Has_Upper (Upper) and then Can_Be_Negative (D)
+          then Magnitude (Upper) else 0.0)))
    with Global => null;
 
    --  Total + Bound_Term (D), for every value of D that the enclosure holds:
@@ -163,7 +185,7 @@ is
           and then
             abs (Exact (Total.Mid) - Exact (Total'Old.Mid)
                    - Bound_Term (Exact (D.Mid), Lower, Upper))
-              + Exact (D.Rad) * Exact (Bound_Size (Lower, Upper))
+              + Exact (D.Rad) * Exact (Bound_Size (D, Lower, Upper))
             <= Exact (Total.Rad) - Exact (Total'Old.Rad))
    is
       Bound : constant Bound_Float :=
@@ -172,14 +194,18 @@ is
          else (if Has_Upper (Upper) then Upper else 0.0));
    begin
       Add_Product (Total, D.Mid, Bound);
-      Widen (Total, D.Rad, Bound_Size (Lower, Upper));
+      Widen (Total, D.Rad, Bound_Size (D, Lower, Upper));
       Total.Valid := Total.Valid and then D.Valid;
    end Add_Bound_Term;
 
-   function Give_Size (Lower, Upper : Bound_Float) return Radius is
+   function Give_Size (D : Enclosure; Lower, Upper : Bound_Float)
+      return Radius
+   is
      (Larger
-        ((if Has_Lower (Lower) then Size (Lower) else 0.0),
-         (if Has_Upper (Upper) then Size (Upper) else 0.0)))
+        ((if Has_Lower (Lower) and then Can_Be_Positive (D)
+          then Size (Lower) else 0.0),
+         (if Has_Upper (Upper) and then Can_Be_Negative (D)
+          then Size (Upper) else 0.0)))
    with Global => null;
 
    --  Total + Give (D), for every value of D that the enclosure holds
@@ -194,7 +220,7 @@ is
           and then
             abs (Exact (Total.Mid) - Exact (Total'Old.Mid)
                    - Give (Exact (D.Mid), Lower, Upper))
-              + Exact (D.Rad) * Exact (Give_Size (Lower, Upper))
+              + Exact (D.Rad) * Exact (Give_Size (D, Lower, Upper))
             <= Exact (Total.Rad) - Exact (Total'Old.Rad))
    is
       Unit : constant Radius :=
@@ -203,7 +229,7 @@ is
          else (if Has_Upper (Upper) then Size (Upper) else 0.0));
    begin
       Add_Product (Total, Magnitude (D.Mid), Unit);
-      Widen (Total, D.Rad, Give_Size (Lower, Upper));
+      Widen (Total, D.Rad, Give_Size (D, Lower, Upper));
       Total.Valid := Total.Valid and then D.Valid;
    end Add_Give;
 
@@ -239,26 +265,27 @@ is
    end Surely_At_Least;
 
    --  Where a bound is absent, every value of D has the sign that needs no
-   --  such bound, but for Slack.
+   --  such bound, but for Tolerance.
    function Surely_Signed
-     (D : Enclosure; Lower, Upper : Bound_Float; Slack : Radius)
+     (D : Enclosure; Lower, Upper : Bound_Float; Tolerance : Radius)
       return Boolean
    is
      (D.Valid
-      and then (Has_Lower (Lower) or else Surely_At_Most (D, Slack))
+      and then (Has_Lower (Lower) or else Surely_At_Most (D, Tolerance))
       and then
-        (Has_Upper (Upper) or else Surely_At_Most (Opposite (D), Slack)))
+        (Has_Upper (Upper) or else Surely_At_Most (Opposite (D), Tolerance)))
    with Global => null;
 
-   --  Slack times a size that what E encloses surely has
-   function Allowance (E : Enclosure; Slack : Tolerance) return Radius
+   --  Tolerance times a size that what E encloses surely has
+   function Allowance
+     (E : Enclosure; Tolerance : Tolerance_Value) return Radius
    with
      Global => null,
      Post   => Allowance'Result = 0.0
        or else
          (E.Valid
           and then Exact (Allowance'Result)
-                     <= Exact (Slack) * (Exact (E.Mid) - Exact (E.Rad)))
+                     <= Exact (Tolerance) * (Exact (E.Mid) - Exact (E.Rad)))
    is
       pragma Assertion_Policy
         (Ghost => Ignore, Loop_Invariant => Ignore, Assert => Ignore);
@@ -272,9 +299,15 @@ is
          return 0.0;
       end if;
       Lemmas.Lemma_Times_Monotonic
-        (Exact (Low), Exact (E.Mid) - Exact (E.Rad), Exact (Slack));
-      return Product_Down (Slack, Low);
+        (Exact (Low), Exact (E.Mid) - Exact (E.Rad), Exact (Tolerance));
+      return Product_Down (Tolerance, Low);
    end Allowance;
+
+   --  A size that every size which E encloses surely has
+   function Least_Size (E : Enclosure) return Real is
+     (if E.Valid and then Exact (E.Mid) >= Exact (E.Rad)
+      then Exact (E.Mid) - Exact (E.Rad) else 0.0)
+   with Ghost, Global => null;
 
    --  A size that the terms of the reduced cost of column J surely have if
    --  Own encloses that of the terms of its gradient
@@ -285,8 +318,7 @@ is
       J     : Index;
       Own   : Enclosure) return Real
    is
-     ((if Own.Valid and then Exact (Own.Mid) >= Exact (Own.Rad)
-       then Exact (Own.Mid) - Exact (Own.Rad) else 0.0)
+     (Least_Size (Own)
       + Column_Size (Model.A, J, Oriented (Sense, Y), Model.Num_Rows))
    with
      Ghost,
@@ -297,13 +329,13 @@ is
    --  The reduced cost of column J, which D encloses, has a sign for which
    --  its variable needs no bound that it lacks, but for rounding errors.
    function Has_Sign
-     (Model : Dense_Problem;
-      Sense : Objective_Sense;
-      Y     : Vector;
-      J     : Index;
-      D     : Enclosure;
-      Own   : Enclosure;
-      Slack : Tolerance) return Boolean
+     (Model     : Dense_Problem;
+      Sense     : Objective_Sense;
+      Y         : Vector;
+      J         : Index;
+      D         : Enclosure;
+      Own       : Enclosure;
+      Tolerance : Tolerance_Value) return Boolean
    with
      Global => null,
      Pre    => Y'First = 1 and then Y'Last = Model.Num_Rows
@@ -314,11 +346,11 @@ is
           and then
             (if not Has_Lower (Model.Lower (J))
              then Exact (D.Mid) + Exact (D.Rad)
-                    <= Exact (Slack) * Sure_Size (Model, Sense, Y, J, Own))
+                    <= Exact (Tolerance) * Sure_Size (Model, Sense, Y, J, Own))
           and then
             (if not Has_Upper (Model.Upper (J))
              then Exact (D.Mid) - Exact (D.Rad)
-                    >= 0.0 - Exact (Slack)
+                    >= 0.0 - Exact (Tolerance)
                                * Sure_Size (Model, Sense, Y, J, Own)))
    is
       pragma Assertion_Policy
@@ -334,10 +366,10 @@ is
       Add_Column_Size (E, Model.A, J, Sense, Y);
       if E.Valid then
          Lemmas.Lemma_Times_Monotonic
-           (Exact (E.Mid) - Exact (E.Rad), Terms, Exact (Slack));
+           (Exact (E.Mid) - Exact (E.Rad), Terms, Exact (Tolerance));
       end if;
       return Surely_Signed
-        (D, Model.Lower (J), Model.Upper (J), Allowance (E, Slack));
+        (D, Model.Lower (J), Model.Upper (J), Allowance (E, Tolerance));
    end Has_Sign;
 
    --  The share of the rows in the bound that Y proves
@@ -408,11 +440,11 @@ is
    end LP_Reduced_Cost;
 
    procedure Bound_LP
-     (Model : Dense_Problem;
-      Y     : Vector;
-      Slack : Tolerance;
-      Total : out Enclosure;
-      Good  : out Boolean)
+     (Model     : Dense_Problem;
+      Y         : Vector;
+      Tolerance : Tolerance_Value;
+      Total     : out Enclosure;
+      Good      : out Boolean)
    with
      Global => null,
      Pre    => Y'First = 1 and then Y'Last = Model.Num_Rows,
@@ -424,7 +456,7 @@ is
        (if Good
         then Signs_Agree
                (Model, Min_Cost (Model), Sizes (Min_Cost (Model)),
-                Oriented (Model.Sense, Y), Exact (Slack)))
+                Oriented (Model.Sense, Y), Exact (Tolerance)))
    is
       pragma Assertion_Policy
         (Ghost => Ignore, Loop_Invariant => Ignore, Assert => Ignore);
@@ -439,12 +471,12 @@ is
          D := LP_Reduced_Cost (Model, Y, J);
          Own := Enclosure_Of (Magnitude (Model.Cost (J)));
          Good := Good
-           and then Has_Sign (Model, Model.Sense, Y, J, D, Own, Slack);
+           and then Has_Sign (Model, Model.Sense, Y, J, D, Own, Tolerance);
          if Good then
             Lemmas.Lemma_Sign_Agrees
               (Reduced_Cost (Model, C, P, J), Exact (D.Mid), Exact (D.Rad),
                Sure_Size (Model, Model.Sense, Y, J, Own),
-               Terms_Size (Model, S, P, J), Exact (Slack),
+               Terms_Size (Model, S, P, J), Exact (Tolerance),
                Model.Lower (J), Model.Upper (J));
          end if;
          Add_Bound_Term (Total, D, Model.Lower (J), Model.Upper (J));
@@ -452,7 +484,7 @@ is
             Lemmas.Lemma_Bound_Term_Lipschitz
               (Reduced_Cost (Model, C, P, J), Exact (D.Mid), Exact (D.Rad),
                Model.Lower (J), Model.Upper (J),
-               Exact (Bound_Size (Model.Lower (J), Model.Upper (J))));
+               Exact (Bound_Size (D, Model.Lower (J), Model.Upper (J))));
          end if;
          pragma Loop_Invariant
            (Has_Added
@@ -465,9 +497,170 @@ is
                  Sign_Agrees
                    (Reduced_Cost (Model, C, P, K),
                     Model.Lower (K), Model.Upper (K),
-                    Exact (Slack) * Terms_Size (Model, S, P, K))));
+                    Exact (Tolerance) * Terms_Size (Model, S, P, K))));
       end loop;
    end Bound_LP;
+
+   ----------------------------------------
+   -- Verify_Row and Verify_Out_Of_Reach --
+   ----------------------------------------
+
+   --  No value of E is below Bound by more than Close_Give, if Terms encloses
+   --  the size of its terms.
+   function Surely_Reaches
+     (E, Terms : Enclosure; Bound : Bound_Float; Tolerance : Tolerances)
+      return Boolean
+   with
+     Global => null,
+     Post   =>
+       (if Surely_Reaches'Result
+        then E.Valid
+          and then Exact (E.Mid) - Exact (E.Rad)
+                     >= Exact (Bound)
+                          - Close_Give (Bound, Least_Size (Terms), Tolerance))
+   is
+      pragma Assertion_Policy
+        (Ghost => Ignore, Loop_Invariant => Ignore, Assert => Ignore);
+      D     : Enclosure := E;
+      Sizes : Enclosure := Terms;
+      Give  : Radius;
+   begin
+      Add_Product (Sizes, 1.0, Magnitude (Bound));
+      Give := Allowance (Sizes, Tolerance.Rounding);
+      if Sizes.Valid then
+         Lemmas.Lemma_Times_Monotonic
+           (Exact (Sizes.Mid) - Exact (Sizes.Rad),
+            Least_Size (Terms) + abs Exact (Bound),
+            Exact (Tolerance.Rounding));
+      end if;
+      Lemmas.Lemma_Times_Monotonic
+        (0.0, Least_Size (Terms) + abs Exact (Bound),
+         Exact (Tolerance.Rounding));
+      pragma Assert
+        (Exact (Give)
+           <= Exact (Tolerance.Rounding)
+                * (Least_Size (Terms) + abs Exact (Bound)));
+      Add_Product (D, -1.0, Bound);
+      Add_Product (D, 1.0, Tolerance.Primal);
+      Add_Product (D, 1.0, Give);
+      return Surely_Nonnegative (D);
+   end Surely_Reaches;
+
+   function Verify_Row
+     (Model : Dense_Problem; X : Vector; I : Index; Tolerance : Tolerances)
+      return Boolean
+   is
+      pragma Assertion_Policy
+        (Ghost => Ignore, Loop_Invariant => Ignore, Assert => Ignore);
+      Low   : constant Bound_Float := Model.Row_Min (I);
+      High  : constant Bound_Float := Model.Row_Max (I);
+      Size  : constant Real :=
+        Row_Size (Model.A, I, Exact (X), Model.Num_Vars) with Ghost;
+      Value : Enclosure := Enclosure_Of (0.0);
+      Terms : Enclosure := Enclosure_Of (0.0);
+   begin
+      Add_Row_Product (Value, Model.A, I, X);
+      Add_Row_Size (Terms, Model.A, I, X);
+      pragma Assert (Least_Size (Terms) <= Size);
+      if Has_Lower (Low) then
+         if not Surely_Reaches (Value, Terms, Low, Tolerance) then
+            return False;
+         end if;
+         Lemmas.Lemma_Times_Monotonic
+           (Least_Size (Terms) + abs Exact (Low), Size + abs Exact (Low),
+            Exact (Tolerance.Rounding));
+         pragma Assert
+           (Row_Product (Model.A, I, Exact (X), Model.Num_Vars)
+              >= Exact (Low) - Close_Give (Low, Size, Tolerance));
+      end if;
+      if Has_Upper (High) then
+         if not Surely_Reaches (Opposite (Value), Terms, -High, Tolerance) then
+            return False;
+         end if;
+         pragma Assert (Exact (-High) = 0.0 - Exact (High));
+         Lemmas.Lemma_Times_Monotonic
+           (Least_Size (Terms) + abs Exact (High), Size + abs Exact (High),
+            Exact (Tolerance.Rounding));
+         pragma Assert
+           (Row_Product (Model.A, I, Exact (X), Model.Num_Vars)
+              <= Exact (High) + Close_Give (High, Size, Tolerance));
+      end if;
+      return True;
+   end Verify_Row;
+
+   --  Is_Beyond, by at least half of the leeway that the largest point within
+   --  the bounds of the variables has
+   function Surely_Beyond
+     (Model     : Dense_Problem;
+      Sense     : Objective_Sense;
+      I         : Index;
+      Limit     : Bound_Float;
+      Tolerance : Tolerances) return Boolean
+   with
+     Global => null,
+     Pre    => I <= Model.Num_Rows,
+     Post   =>
+       (if Surely_Beyond'Result then Is_Beyond (Model, Sense, I, Limit))
+   is
+      pragma Assertion_Policy
+        (Ghost => Ignore, Loop_Invariant => Ignore, Assert => Ignore);
+      Total : Enclosure := Enclosure_Of (0.0);
+      Size  : Enclosure := Enclosure_Of (Magnitude (Limit));
+      D     : Finite_Float;
+   begin
+      for J in 1 .. Model.Num_Vars loop
+         D := Signed (Sense, Model.A (I, J));
+         if (D > 0.0 and then not Has_Lower (Model.Lower (J)))
+           or else (D < 0.0 and then not Has_Upper (Model.Upper (J)))
+         then
+            return False;
+         end if;
+         if D /= 0.0 then
+            Add_Bound_Term
+              (Total, Enclosure_Of (D), Model.Lower (J), Model.Upper (J));
+            Add_Product
+              (Size, Magnitude (D),
+               Larger (Magnitude (Model.Lower (J)),
+                       Magnitude (Model.Upper (J))));
+         end if;
+         pragma Loop_Invariant
+           (Has_Added
+              (Total, Total'Loop_Entry, Row_Reach (Model, Sense, I, J)));
+         pragma Loop_Invariant
+           (for all K in 1 .. J =>
+              Sign_Agrees (Oriented (Sense, Model.A (I, K)),
+                           Model.Lower (K), Model.Upper (K), 0.0));
+      end loop;
+      pragma Assert
+        (Encloses (Total, Row_Reach (Model, Sense, I, Model.Num_Vars)));
+      Add_Product (Total, -1.0, Signed (Sense, Limit));
+      pragma Assert
+        (Encloses
+           (Total,
+            Row_Reach (Model, Sense, I, Model.Num_Vars)
+              - Oriented (Sense, Limit)));
+      Lemmas.Lemma_Times_Monotonic
+        (Exact (-0.5 * Tolerance.Rounding), 0.0, Exact (Magnitude (Size.Mid)));
+      Add_Product (Total, -0.5, Tolerance.Primal);
+      Add_Product (Total, -0.5 * Tolerance.Rounding, Magnitude (Size.Mid));
+      pragma Assert
+        (if Total.Valid
+         then Exact (Total.Mid) - Exact (Total.Rad)
+                <= Row_Reach (Model, Sense, I, Model.Num_Vars)
+                     - Oriented (Sense, Limit));
+      return Size.Valid and then Total.Valid and then Lower_End (Total) > 0.0;
+   end Surely_Beyond;
+
+   function Verify_Out_Of_Reach
+     (Model : Dense_Problem; I : Index; Tolerance : Tolerances) return Boolean
+   is
+     ((Has_Upper (Model.Row_Max (I))
+       and then
+         Surely_Beyond (Model, Minimize, I, Model.Row_Max (I), Tolerance))
+      or else
+      (Has_Lower (Model.Row_Min (I))
+       and then
+         Surely_Beyond (Model, Maximize, I, Model.Row_Min (I), Tolerance)));
 
    -----------------------
    -- Verify_LP_Optimal --
@@ -486,58 +679,60 @@ is
      (Model     : Dense_Problem;
       X         : Vector;
       Objective : Finite_Float;
-      Slack     : Tolerance) return Boolean
+      Tolerance : Tolerance_Value) return Boolean
    is
       E : Enclosure := Enclosure_Of (0.0);
    begin
       Add_Dot (E, Model.Sense, Model.Cost, X);
-      return Surely_Near (E, Signed (Model.Sense, Objective), Slack);
+      return Surely_Near (E, Signed (Model.Sense, Objective), Tolerance);
    end Verify_Objective;
 
    function Verify_Gap
      (Sense            : Objective_Sense;
       Objective, Bound : Finite_Float;
-      Slack            : Tolerance) return Boolean
+      Tolerance        : Tolerance_Value) return Boolean
    is
      (Surely_Near
         (Enclosure_Of (Signed (Sense, Bound)), Signed (Sense, Objective),
-         Slack));
+         Tolerance));
 
    function Verify_LP_Optimal
-     (Model  : Dense_Problem;
-      Answer : Solution;
-      Slack  : Tolerances := Default_Tolerances) return Boolean
+     (Model     : Dense_Problem;
+      Answer    : Solution;
+      Tolerance : Tolerances := Default_Tolerances) return Boolean
    is
       Total : Enclosure;
       Good  : Boolean;
    begin
-      if not Verify_Feasible (Model, Answer.X, Slack.Primal)
+      if not Verify_Feasible (Model, Answer.X, Tolerance.Primal)
         or else
-          not Verify_Objective (Model, Answer.X, Answer.Objective, Slack.Gap)
+          not Verify_Objective
+                (Model, Answer.X, Answer.Objective, Tolerance.Gap)
         or else
           not Verify_Gap
-                (Model.Sense, Answer.Objective, Answer.Dual_Bound, Slack.Gap)
+                (Model.Sense, Answer.Objective, Answer.Dual_Bound,
+                 Tolerance.Gap)
       then
          return False;
       end if;
-      Bound_LP (Model, Answer.Row_Dual, Slack.Dual, Total, Good);
+      Bound_LP (Model, Answer.Row_Dual, Tolerance.Rounding, Total, Good);
       return Good
         and then Surely_At_Least
                    (Total, Signed (Model.Sense, Answer.Dual_Bound));
    end Verify_LP_Optimal;
 
    procedure Get_Dual_Bound
-     (Model    : Dense_Problem;
-      Row_Dual : Vector;
-      Slack    : Tolerance;
-      Bound    : out Finite_Float;
-      Proved   : out Boolean)
+     (Model     : Dense_Problem;
+      Row_Dual  : Vector;
+      Tolerance : Tolerance_Value;
+      Bound     : out Finite_Float;
+      Proved    : out Boolean)
    is
       Total : Enclosure;
       Low   : Long_Float;
    begin
       Bound := 0.0;
-      Bound_LP (Model, Row_Dual, Slack, Total, Proved);
+      Bound_LP (Model, Row_Dual, Tolerance, Total, Proved);
       Proved := Proved and then Total.Valid;
       if Proved then
          Low := Lower_End (Total);
@@ -592,13 +787,20 @@ is
    end Add_Rows_Give;
 
    function Verify_Infeasible
-     (Model  : Dense_Problem;
-      Answer : Solution;
-      Slack  : Tolerances := Default_Tolerances) return Boolean
+     (Model     : Dense_Problem;
+      Answer    : Solution;
+      Tolerance : Tolerances := Default_Tolerances) return Boolean
+   is
+     (Verify_Infeasible (Model, Answer.Farkas, Tolerance));
+
+   function Verify_Infeasible
+     (Model     : Dense_Problem;
+      Farkas    : Vector;
+      Tolerance : Tolerances := Default_Tolerances) return Boolean
    is
       pragma Assertion_Policy
         (Ghost => Ignore, Loop_Invariant => Ignore, Assert => Ignore);
-      Y     : Vector renames Answer.Farkas;
+      Y     : Vector renames Farkas;
       C     : constant Real_Vector := No_Cost (Model) with Ghost;
       P     : constant Real_Vector := Oriented (Minimize, Y) with Ghost;
       Total : Enclosure := Enclosure_Of (0.0);
@@ -614,25 +816,26 @@ is
       for J in 1 .. Model.Num_Vars loop
          D := Farkas_Reduced_Cost (Model, Y, J);
          if not Has_Sign
-                  (Model, Minimize, Y, J, D, Enclosure_Of (0.0), Slack.Dual)
+                  (Model, Minimize, Y, J, D, Enclosure_Of (0.0),
+                  Tolerance.Rounding)
          then
             return False;
          end if;
          Lemmas.Lemma_Sign_Agrees
            (Reduced_Cost (Model, C, P, J), Exact (D.Mid), Exact (D.Rad),
             Sure_Size (Model, Minimize, Y, J, Enclosure_Of (0.0)),
-            Terms_Size (Model, C, P, J), Exact (Slack.Dual),
+            Terms_Size (Model, C, P, J), Exact (Tolerance.Rounding),
             Model.Lower (J), Model.Upper (J));
          Add_Bound_Term (Total, D, Model.Lower (J), Model.Upper (J));
          Add_Give (Give, D, Model.Lower (J), Model.Upper (J));
          Lemmas.Lemma_Bound_Term_Lipschitz
            (Reduced_Cost (Model, C, P, J), Exact (D.Mid), Exact (D.Rad),
             Model.Lower (J), Model.Upper (J),
-            Exact (Bound_Size (Model.Lower (J), Model.Upper (J))));
+            Exact (Bound_Size (D, Model.Lower (J), Model.Upper (J))));
          Lemmas.Lemma_Give_Lipschitz
            (Reduced_Cost (Model, C, P, J), Exact (D.Mid), Exact (D.Rad),
             Model.Lower (J), Model.Upper (J),
-            Exact (Give_Size (Model.Lower (J), Model.Upper (J))));
+            Exact (Give_Size (D, Model.Lower (J), Model.Upper (J))));
          pragma Loop_Invariant
            (Has_Added
               (Total, Total'Loop_Entry, Columns_Bound (Model, C, P, J)));
@@ -644,51 +847,52 @@ is
               Sign_Agrees
                 (Reduced_Cost (Model, C, P, K),
                  Model.Lower (K), Model.Upper (K),
-                 Exact (Slack.Dual) * Terms_Size (Model, C, P, K)));
+                 Exact (Tolerance.Rounding) * Terms_Size (Model, C, P, K)));
       end loop;
       pragma Assert
-        (Signs_Agree (Model, C, C, P, Exact (Slack.Dual)));
+        (Signs_Agree (Model, C, C, P, Exact (Tolerance.Rounding)));
       if Give.Valid then
          Lemmas.Lemma_Scaled_Distance
-           (Exact (-Slack.Primal), Dual_Give (Model, C, P), Exact (Give.Mid),
-            Exact (Give.Rad));
+           (Exact (-Tolerance.Primal), Dual_Give (Model, C, P),
+            Exact (Give.Mid), Exact (Give.Rad));
       end if;
-      Add_Scaled (Total, -Slack.Primal, Give);
+      Add_Scaled (Total, -Tolerance.Primal, Give);
       pragma Assert
         (Encloses
            (Total,
             Dual_Value (Model, C, P)
-              + Exact (-Slack.Primal) * Dual_Give (Model, C, P)));
+              + Exact (-Tolerance.Primal) * Dual_Give (Model, C, P)));
       pragma Assert
-        (Exact (-Slack.Primal) * Dual_Give (Model, C, P)
-           = 0.0 - Exact (Slack.Primal) * Dual_Give (Model, C, P));
+        (Exact (-Tolerance.Primal) * Dual_Give (Model, C, P)
+           = 0.0 - Exact (Tolerance.Primal) * Dual_Give (Model, C, P));
       pragma Assert
         (if Total.Valid and then Lower_End (Total) > 0.0
          then Dual_Value (Model, C, P)
-                > Exact (Slack.Primal) * Dual_Give (Model, C, P));
+                > Exact (Tolerance.Primal) * Dual_Give (Model, C, P));
       pragma Assert
-        (Exact (Slack.Primal) * Dual_Give (Model, C, P)
-           = Exact (Slack.Primal) * Contradiction_Give (Model, Y));
+        (Exact (Tolerance.Primal) * Dual_Give (Model, C, P)
+           = Exact (Tolerance.Primal) * Contradiction_Give (Model, Y));
       return Total.Valid and then Lower_End (Total) > 0.0;
    end Verify_Infeasible;
 
    function Verify_Unbounded
-     (Model  : Dense_Problem;
-      Answer : Solution;
-      Slack  : Tolerances := Default_Tolerances) return Boolean
+     (Model     : Dense_Problem;
+      Answer    : Solution;
+      Tolerance : Tolerances := Default_Tolerances) return Boolean
    is
-     (Verify_Unbounded (Model, Answer.X, Answer.Ray, Slack));
+     (Verify_Unbounded (Model, Answer.X, Answer.Ray, Tolerance));
 
    --  No value of E, a change of a row with these bounds, moves it towards
-   --  one of them by more than Slack.
+   --  one of them by more than Tolerance.
    function Surely_Still
-     (E : Enclosure; Lower, Upper : Bound_Float; Slack : Radius)
+     (E : Enclosure; Lower, Upper : Bound_Float; Tolerance : Radius)
       return Boolean
    is
      (E.Valid
       and then
-        (not Has_Lower (Lower) or else Surely_At_Most (Opposite (E), Slack))
-      and then (not Has_Upper (Upper) or else Surely_At_Most (E, Slack)))
+        (not Has_Lower (Lower)
+         or else Surely_At_Most (Opposite (E), Tolerance))
+      and then (not Has_Upper (Upper) or else Surely_At_Most (E, Tolerance)))
    with
      Global => null,
      Post   =>
@@ -696,16 +900,18 @@ is
         then E.Valid
           and then
             (if Has_Lower (Lower)
-             then Exact (E.Mid) - Exact (E.Rad) >= 0.0 - Exact (Slack))
+             then Exact (E.Mid) - Exact (E.Rad) >= 0.0 - Exact (Tolerance))
           and then
             (if Has_Upper (Upper)
-             then Exact (E.Mid) + Exact (E.Rad) <= Exact (Slack)));
+             then Exact (E.Mid) + Exact (E.Rad) <= Exact (Tolerance)));
 
    --  Row I moves towards none of its bounds along Ray, but for rounding
    --  errors.
    function Row_Is_Still
-     (Model : Dense_Problem; Ray : Vector; I : Index; Slack : Tolerance)
-      return Boolean
+     (Model     : Dense_Problem;
+      Ray       : Vector;
+      I         : Index;
+      Tolerance : Tolerance_Value) return Boolean
    with
      Global => null,
      Pre    => Ray'First = 1 and then Ray'Last = Model.Num_Vars
@@ -715,7 +921,7 @@ is
         then Is_Still
                (Row_Product (Model.A, I, Exact (Ray), Model.Num_Vars),
                 Model.Row_Min (I), Model.Row_Max (I),
-                Exact (Slack)
+                Exact (Tolerance)
                   * Row_Size (Model.A, I, Exact (Ray), Model.Num_Vars)))
    is
       pragma Assertion_Policy
@@ -730,30 +936,31 @@ is
       Add_Row_Product (E, Model.A, I, Ray);
       if Surely_Still (E, Model.Row_Min (I), Model.Row_Max (I), 0.0) then
          Lemmas.Lemma_Is_Still
-           (Change, Exact (E.Mid), Exact (E.Rad), 0.0, Size, Exact (Slack),
+           (Change, Exact (E.Mid), Exact (E.Rad), 0.0, Size, Exact (Tolerance),
             Model.Row_Min (I), Model.Row_Max (I));
          return True;
       end if;
       Add_Row_Size (Z, Model.A, I, Ray);
-      Most := Allowance (Z, Slack);
+      Most := Allowance (Z, Tolerance);
       if not Surely_Still (E, Model.Row_Min (I), Model.Row_Max (I), Most) then
          return False;
       end if;
       Lemmas.Lemma_Is_Still
         (Change, Exact (E.Mid), Exact (E.Rad),
          (if Most = 0.0 then 0.0 else Exact (Z.Mid) - Exact (Z.Rad)), Size,
-         Exact (Slack), Model.Row_Min (I), Model.Row_Max (I));
+         Exact (Tolerance), Model.Row_Min (I), Model.Row_Max (I));
       return True;
    end Row_Is_Still;
 
    function Stays_Within
-     (Model : Dense_Problem; Ray : Vector; Slack : Tolerance) return Boolean
+     (Model : Dense_Problem; Ray : Vector; Tolerance : Tolerance_Value)
+      return Boolean
    with
      Global => null,
      Pre    => Ray'First = 1 and then Ray'Last = Model.Num_Vars,
      Post   =>
        (if Stays_Within'Result
-        then Stays_Inside (Model, Ray, Exact (Slack)))
+        then Stays_Inside (Model, Ray, Exact (Tolerance)))
    is
       R : constant Real_Vector := Exact (Ray) with Ghost;
    begin
@@ -769,7 +976,7 @@ is
               and then (if Has_Upper (Model.Upper (K)) then Ray (K) <= 0.0));
       end loop;
       for I in 1 .. Model.Num_Rows loop
-         if not Row_Is_Still (Model, Ray, I, Slack) then
+         if not Row_Is_Still (Model, Ray, I, Tolerance) then
             return False;
          end if;
          pragma Loop_Invariant
@@ -777,50 +984,51 @@ is
               Is_Still
                 (Row_Product (Model.A, K, R, Model.Num_Vars),
                  Model.Row_Min (K), Model.Row_Max (K),
-                 Exact (Slack) * Row_Size (Model.A, K, R, Model.Num_Vars)));
+                 Exact (Tolerance)
+                   * Row_Size (Model.A, K, R, Model.Num_Vars)));
       end loop;
       return True;
    end Stays_Within;
 
-   --  What E encloses is more than Slack times what Z does.
+   --  What E encloses is more than Tolerance times what Z does.
    function Surely_Exceeds
-     (E, Z : Enclosure; Slack : Tolerance) return Boolean
+     (E, Z : Enclosure; Tolerance : Tolerance_Value) return Boolean
    with
      Global => null,
      Post   =>
        (if Surely_Exceeds'Result
         then E.Valid and then Z.Valid
           and then Exact (E.Mid) - Exact (E.Rad)
-                     > Exact (Slack) * (Exact (Z.Mid) + Exact (Z.Rad)))
+                     > Exact (Tolerance) * (Exact (Z.Mid) + Exact (Z.Rad)))
    is
       D : Enclosure := E;
    begin
-      Add_Scaled (D, -Slack, Z);
+      Add_Scaled (D, -Tolerance, Z);
       return D.Valid and then Lower_End (D) > 0.0;
    end Surely_Exceeds;
 
    function Verify_Unbounded
-     (Model  : Dense_Problem;
-      X, Ray : Vector;
-      Slack  : Tolerances := Default_Tolerances) return Boolean
+     (Model     : Dense_Problem;
+      X, Ray    : Vector;
+      Tolerance : Tolerances := Default_Tolerances) return Boolean
    is
       pragma Assertion_Policy
         (Ghost => Ignore, Loop_Invariant => Ignore, Assert => Ignore);
       Slope : Enclosure := Enclosure_Of (0.0);
       Size  : Enclosure := Enclosure_Of (0.0);
    begin
-      if not Verify_Feasible (Model, X, Slack.Primal) then
+      if not Verify_Feasible (Model, X, Tolerance.Primal) then
          return False;
       end if;
       Add_Dot (Slope, Model.Sense, Model.Cost, Ray);
       Add_Dot_Size (Size, Model.Sense, Model.Cost, Ray);
-      if not Surely_Exceeds (Opposite (Slope), Size, Slack.Dual) then
+      if not Surely_Exceeds (Opposite (Slope), Size, Tolerance.Rounding) then
          return False;
       end if;
       Lemmas.Lemma_Times_Monotonic
         (Dot (Sizes (Min_Cost (Model)), Sizes (Exact (Ray)), Model.Num_Vars),
-         Exact (Size.Mid) + Exact (Size.Rad), Exact (Slack.Dual));
-      return Stays_Within (Model, Ray, Slack.Dual);
+         Exact (Size.Mid) + Exact (Size.Rad), Exact (Tolerance.Rounding));
+      return Stays_Within (Model, Ray, Tolerance.Rounding);
    end Verify_Unbounded;
 
    ------------------------
@@ -879,12 +1087,12 @@ is
      (Model     : Quadratic_Problem;
       X         : Vector;
       Objective : Finite_Float;
-      Slack     : Tolerance) return Boolean
+      Tolerance : Tolerance_Value) return Boolean
    is
       Value : Enclosure;
    begin
       Get_Value (Model, X, Value);
-      return Surely_Near (Value, Objective, Slack);
+      return Surely_Near (Value, Objective, Tolerance);
    end Verify_Objective;
 
    --  The reduced cost of column J for the gradient at X, and the size of the
@@ -917,12 +1125,12 @@ is
 
    --  The Tangent_Bound of X and Y, for Curved = X * Q * X
    procedure Bound_QP
-     (Model  : Quadratic_Problem;
-      X, Y   : Vector;
-      Curved : Enclosure;
-      Slack  : Tolerance;
-      Total  : out Enclosure;
-      Good   : out Boolean)
+     (Model     : Quadratic_Problem;
+      X, Y      : Vector;
+      Curved    : Enclosure;
+      Tolerance : Tolerance_Value;
+      Total     : out Enclosure;
+      Good      : out Boolean)
    with
      Global => null,
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars
@@ -936,7 +1144,7 @@ is
         then Signs_Agree
                (Model.Linear, Gradient (Model, Exact (X)),
                 Gradient_Size (Model, Exact (X)), Oriented (Minimize, Y),
-                Exact (Slack)))
+                Exact (Tolerance)))
    is
       pragma Assertion_Policy
         (Ghost => Ignore, Loop_Invariant => Ignore, Assert => Ignore);
@@ -950,13 +1158,13 @@ is
       for J in 1 .. Model.Num_Vars loop
          Get_QP_Reduced_Cost (Model, X, Y, J, D, Own);
          Good := Good
-           and then Has_Sign (Model.Linear, Minimize, Y, J, D, Own, Slack);
+           and then Has_Sign (Model.Linear, Minimize, Y, J, D, Own, Tolerance);
          if Good then
             Lemmas.Lemma_Sign_Agrees
               (Reduced_Cost (Model.Linear, G, P, J),
                Exact (D.Mid), Exact (D.Rad),
                Sure_Size (Model.Linear, Minimize, Y, J, Own),
-               Terms_Size (Model.Linear, S, P, J), Exact (Slack),
+               Terms_Size (Model.Linear, S, P, J), Exact (Tolerance),
                Model.Linear.Lower (J), Model.Linear.Upper (J));
          end if;
          Add_Bound_Term
@@ -967,7 +1175,7 @@ is
                Exact (D.Mid), Exact (D.Rad),
                Model.Linear.Lower (J), Model.Linear.Upper (J),
                Exact (Bound_Size
-                        (Model.Linear.Lower (J), Model.Linear.Upper (J))));
+                        (D, Model.Linear.Lower (J), Model.Linear.Upper (J))));
          end if;
          pragma Loop_Invariant
            (Has_Added
@@ -981,7 +1189,7 @@ is
                  Sign_Agrees
                    (Reduced_Cost (Model.Linear, G, P, K),
                     Model.Linear.Lower (K), Model.Linear.Upper (K),
-                    Exact (Slack) * Terms_Size (Model.Linear, S, P, K))));
+                    Exact (Tolerance) * Terms_Size (Model.Linear, S, P, K))));
       end loop;
       Add_Scaled (Total, -0.5, Curved);
       if Curved.Valid then
@@ -998,9 +1206,9 @@ is
    end Bound_QP;
 
    function Verify_QP_Optimal
-     (Model  : Quadratic_Problem;
-      Answer : Solution;
-      Slack  : Tolerances := Default_Tolerances) return Boolean
+     (Model     : Quadratic_Problem;
+      Answer    : Solution;
+      Tolerance : Tolerances := Default_Tolerances) return Boolean
    is
       Curved : Enclosure;
       Total  : Enclosure;
@@ -1008,18 +1216,20 @@ is
    begin
       if Model.Linear.Sense /= Minimize or else not Is_Symmetric (Model.Q)
         or else
-          not Verify_Feasible (Model.Linear, Answer.X, Slack.Primal)
+          not Verify_Feasible (Model.Linear, Answer.X, Tolerance.Primal)
         or else
-          not Verify_Objective (Model, Answer.X, Answer.Objective, Slack.Gap)
+          not Verify_Objective
+                (Model, Answer.X, Answer.Objective, Tolerance.Gap)
         or else
           not Verify_Gap
-                (Minimize, Answer.Objective, Answer.Dual_Bound, Slack.Gap)
+                (Minimize, Answer.Objective, Answer.Dual_Bound, Tolerance.Gap)
       then
          return False;
       end if;
       Get_Curvature (Model, Answer.X, Curved);
       Bound_QP
-        (Model, Answer.X, Answer.Row_Dual, Curved, Slack.Dual, Total, Good);
+        (Model, Answer.X, Answer.Row_Dual, Curved, Tolerance.Rounding,
+         Total, Good);
       return Good and then Surely_At_Least (Total, Answer.Dual_Bound);
    end Verify_QP_Optimal;
 
@@ -1122,37 +1332,37 @@ is
    end Get_Curvature_Size;
 
    function Verify_Unbounded
-     (Model  : Quadratic_Problem;
-      X, Ray : Vector;
-      Slack  : Tolerances := Default_Tolerances) return Boolean
+     (Model     : Quadratic_Problem;
+      X, Ray    : Vector;
+      Tolerance : Tolerances := Default_Tolerances) return Boolean
    is
       pragma Assertion_Policy
         (Ghost => Ignore, Loop_Invariant => Ignore, Assert => Ignore);
       Slope, Curved, Size : Enclosure;
    begin
       if Model.Linear.Sense /= Minimize or else not Is_Symmetric (Model.Q)
-        or else not Verify_Feasible (Model.Linear, X, Slack.Primal)
+        or else not Verify_Feasible (Model.Linear, X, Tolerance.Primal)
       then
          return False;
       end if;
       Get_Slope (Model, X, Ray, Slope);
       Get_Slope_Size (Model, X, Ray, Size);
-      if not Surely_Exceeds (Opposite (Slope), Size, Slack.Dual)
-        or else not Stays_Within (Model.Linear, Ray, Slack.Dual)
+      if not Surely_Exceeds (Opposite (Slope), Size, Tolerance.Rounding)
+        or else not Stays_Within (Model.Linear, Ray, Tolerance.Rounding)
       then
          return False;
       end if;
       Lemmas.Lemma_Times_Monotonic
         (Dot (Gradient_Size (Model, Exact (X)), Sizes (Exact (Ray)),
               Model.Num_Vars),
-         Exact (Size.Mid) + Exact (Size.Rad), Exact (Slack.Dual));
+         Exact (Size.Mid) + Exact (Size.Rad), Exact (Tolerance.Rounding));
       Get_Curvature (Model, Ray, Curved);
       Get_Curvature_Size (Model, Ray, Size);
       Curved := Opposite (Curved);
-      Add_Scaled (Curved, Slack.Dual, Size);
+      Add_Scaled (Curved, Tolerance.Rounding, Size);
       if Size.Valid then
          Lemmas.Lemma_Scaled_Distance
-           (Exact (Slack.Dual),
+           (Exact (Tolerance.Rounding),
             Bilinear_Size (Model.Q, Exact (Ray), Exact (Ray), Model.Num_Vars),
             Exact (Size.Mid), Exact (Size.Rad));
       end if;
@@ -1169,12 +1379,12 @@ is
    end Verify_Nonconvex;
 
    procedure Get_Dual_Bound
-     (Model    : Quadratic_Problem;
-      X        : Vector;
-      Row_Dual : Vector;
-      Slack    : Tolerance;
-      Bound    : out Finite_Float;
-      Proved   : out Boolean)
+     (Model     : Quadratic_Problem;
+      X         : Vector;
+      Row_Dual  : Vector;
+      Tolerance : Tolerance_Value;
+      Bound     : out Finite_Float;
+      Proved    : out Boolean)
    is
       Curved : Enclosure;
       Total  : Enclosure;
@@ -1182,7 +1392,7 @@ is
    begin
       Bound := 0.0;
       Get_Curvature (Model, X, Curved);
-      Bound_QP (Model, X, Row_Dual, Curved, Slack, Total, Proved);
+      Bound_QP (Model, X, Row_Dual, Curved, Tolerance, Total, Proved);
       Proved := Proved and then Total.Valid;
       if Proved then
          Low := Lower_End (Total);
@@ -1221,36 +1431,41 @@ is
    end Drop_Noise;
 
    procedure Certify
-     (Model  : Dense_Problem;
-      Answer : in out Solution;
-      Slack  : Tolerances := Default_Tolerances)
+     (Model     : Dense_Problem;
+      Answer    : in out Solution;
+      Tolerance : Tolerances := Default_Tolerances)
    is
       Proved : Boolean;
    begin
       Answer.Objective := Objective_Of (Model, Answer.X);
       Drop_Noise (Model, Model.Sense, Answer.Row_Dual);
       Get_Dual_Bound
-        (Model, Answer.Row_Dual, Slack.Dual, Answer.Dual_Bound, Proved);
+        (Model, Answer.Row_Dual, Tolerance.Rounding, Answer.Dual_Bound,
+         Proved);
       Answer.Status := Optimal_Verified;
-      if not Proved or else not Verify_LP_Optimal (Model, Answer, Slack) then
+      if not Proved
+        or else not Verify_LP_Optimal (Model, Answer, Tolerance)
+      then
          Answer.Status := Numerical_Difficulties;
       end if;
    end Certify;
 
    procedure Certify
-     (Model  : Quadratic_Problem;
-      Answer : in out Solution;
-      Slack  : Tolerances := Default_Tolerances)
+     (Model     : Quadratic_Problem;
+      Answer    : in out Solution;
+      Tolerance : Tolerances := Default_Tolerances)
    is
       Proved : Boolean;
    begin
       Answer.Objective := Objective_Of (Model, Answer.X);
       Drop_Noise (Model.Linear, Minimize, Answer.Row_Dual);
       Get_Dual_Bound
-        (Model, Answer.X, Answer.Row_Dual, Slack.Dual, Answer.Dual_Bound,
-         Proved);
+        (Model, Answer.X, Answer.Row_Dual, Tolerance.Rounding,
+         Answer.Dual_Bound, Proved);
       Answer.Status := Optimal_Verified;
-      if not Proved or else not Verify_QP_Optimal (Model, Answer, Slack) then
+      if not Proved
+        or else not Verify_QP_Optimal (Model, Answer, Tolerance)
+      then
          Answer.Status := Numerical_Difficulties;
       end if;
    end Certify;

@@ -50,24 +50,24 @@ is
    end Lemma_Scaled_Distance;
 
    procedure Lemma_Sign_Agrees
-     (Value, Mid, Rad, Low, Size, Slack : Real; Lower, Upper : Bound_Float)
+     (Value, Mid, Rad, Low, Size, Tolerance : Real; Lower, Upper : Bound_Float)
    is
    begin
-      Lemma_Times_Monotonic (Low, Size, Slack);
+      Lemma_Times_Monotonic (Low, Size, Tolerance);
       pragma Assert (Value <= Mid + Rad and then Value >= Mid - Rad);
-      pragma Assert (if not Has_Lower (Lower) then Value <= Slack * Low);
+      pragma Assert (if not Has_Lower (Lower) then Value <= Tolerance * Low);
       pragma Assert
-        (if not Has_Upper (Upper) then Value >= 0.0 - Slack * Low);
+        (if not Has_Upper (Upper) then Value >= 0.0 - Tolerance * Low);
    end Lemma_Sign_Agrees;
 
    procedure Lemma_Is_Still
-     (Value, Mid, Rad, Low, Size, Slack : Real; Lower, Upper : Bound_Float)
+     (Value, Mid, Rad, Low, Size, Tolerance : Real; Lower, Upper : Bound_Float)
    is
    begin
-      Lemma_Times_Monotonic (Low, Size, Slack);
+      Lemma_Times_Monotonic (Low, Size, Tolerance);
       pragma Assert (Value <= Mid + Rad and then Value >= Mid - Rad);
-      pragma Assert (if Has_Lower (Lower) then Value >= 0.0 - Slack * Low);
-      pragma Assert (if Has_Upper (Upper) then Value <= Slack * Low);
+      pragma Assert (if Has_Lower (Lower) then Value >= 0.0 - Tolerance * Low);
+      pragma Assert (if Has_Upper (Upper) then Value <= Tolerance * Low);
    end Lemma_Is_Still;
 
    --------------------------------------
@@ -84,7 +84,9 @@ is
    with
      Global => null,
      Pre    => abs (D - Near) <= Distance
-       and then abs Over <= Size and then abs Under <= Size,
+       and then (if Near + Distance > 0.0 then abs Over <= Size)
+       and then (if Near - Distance < 0.0 then abs Under <= Size)
+       and then Size >= 0.0,
      Post   => abs (D * Slope (D, Over, Under)
                       - Near * Slope (Near, Over, Under))
        <= Distance * Size
@@ -92,7 +94,14 @@ is
       S : constant Real := Slope (D, Over, Under);
       T : constant Real := Slope (Near, Over, Under);
    begin
-      if (D >= 0.0) = (Near >= 0.0) then
+      if D = Near then
+         pragma Assert (S = T);
+         Lemma_Times_Monotonic (0.0, Distance, Size);
+      elsif D = 0.0 then
+         Lemma_Size_Of_Product (Near, T);
+         Lemma_Times_Monotonic (abs T, Size, abs Near);
+         Lemma_Times_Monotonic (abs Near, Distance, Size);
+      elsif (D >= 0.0) = (Near >= 0.0) then
          pragma Assert (S = T);
          Lemma_Scaled_Distance (S, D, Near, Distance);
          Lemma_Times_Monotonic (abs S, Size, Distance);
@@ -130,6 +139,7 @@ is
       Under : constant Real :=
         (if Has_Upper (Upper) then 0.0 - Size_Of (Upper) else 0.0);
    begin
+      pragma Assert (abs Under = Size_Of (Upper) or else Under = 0.0);
       Lemma_Two_Slopes (D, Near, Distance, Size, Over, Under);
       Lemma_Distributes (0.0, D, Size_Of (Upper));
       Lemma_Distributes (0.0, Size_Of (Upper), D);
@@ -245,23 +255,23 @@ is
    ------------------------
 
    --  One term: D * V is at least Bound_Term, but for what the bounds give,
-   --  and for Slack * |V| where one is absent.
+   --  and for Tolerance * |V| where one is absent.
    procedure Lemma_Term
-     (D, V : Real; Lower, Upper : Bound_Float; Primal, Slack : Real)
+     (D, V : Real; Lower, Upper : Bound_Float; Primal, Tolerance : Real)
    with
      Global => null,
      Pre    => Within (V, Lower, Upper, Primal)
-       and then Slack >= 0.0
-       and then Sign_Agrees (D, Lower, Upper, Slack),
+       and then Tolerance >= 0.0
+       and then Sign_Agrees (D, Lower, Upper, Tolerance),
      Post   => D * V >= Bound_Term (D, Lower, Upper)
        - Primal * Give (D, Lower, Upper)
        - (if Has_Lower (Lower) and then Has_Upper (Upper) then 0.0
-          else Slack * abs V)
+          else Tolerance * abs V)
    is
       L : constant Real := Size_Of (Lower);
       U : constant Real := Size_Of (Upper);
    begin
-      Lemma_Times_Monotonic (0.0, Slack, abs V);
+      Lemma_Times_Monotonic (0.0, Tolerance, abs V);
       Lemma_Size_Of_Product (D, V);
       if D >= 0.0 and then Has_Lower (Lower) then
          Lemma_Times_Monotonic (Lower_Limit (Lower, Primal), V, D);
@@ -282,7 +292,7 @@ is
          pragma Assert
            (D * V >= D * Exact (Upper) - Primal * ((0.0 - D) * U));
       else
-         Lemma_Times_Monotonic (abs D, Slack, abs V);
+         Lemma_Times_Monotonic (abs D, Tolerance, abs V);
          pragma Assert (Give (D, Lower, Upper) = 0.0);
          pragma Assert (Bound_Term (D, Lower, Upper) = 0.0);
       end if;
@@ -290,28 +300,28 @@ is
 
    --  The share of column J in what the bounds of the variables prove
    procedure Lemma_One_Column
-     (Model        : Dense_Problem;
-      C, S, Y, X   : Real_Vector;
-      Primal, Dual : Real;
-      J            : Index)
+     (Model            : Dense_Problem;
+      C, S, Y, X       : Real_Vector;
+      Primal, Rounding : Real;
+      J                : Index)
    with
      Global => null,
      Pre    => Is_Point (Model, C) and then Is_Point (Model, S)
        and then Are_Multipliers (Model, Y)
        and then Is_Point (Model, X)
        and then Are_Sizes (S)
-       and then Dual >= 0.0
+       and then Rounding >= 0.0
        and then J <= Model.Num_Vars
        and then Is_Feasible (Model, X, Primal)
-       and then Signs_Agree (Model, C, S, Y, Dual),
+       and then Signs_Agree (Model, C, S, Y, Rounding),
      Post   => C (J) * X (J)
        >= Column_Product (Model.A, J, Y, Model.Num_Rows) * X (J)
             + Bound_Term (Reduced_Cost (Model, C, Y, J),
                           Model.Lower (J), Model.Upper (J))
             - Primal * Give (Reduced_Cost (Model, C, Y, J),
                              Model.Lower (J), Model.Upper (J))
-            - (Dual * Loose_Size (Model, S, Y, X, J)
-                 - Dual * Loose_Size (Model, S, Y, X, J - 1))
+            - (Rounding * Loose_Size (Model, S, Y, X, J)
+                 - Rounding * Loose_Size (Model, S, Y, X, J - 1))
    is
       D      : constant Real := Reduced_Cost (Model, C, Y, J);
       Terms  : constant Real := Terms_Size (Model, S, Y, J);
@@ -320,37 +330,37 @@ is
       Own    : constant Real :=
         (if Closed then 0.0 else Terms * abs X (J));
    begin
-      Lemma_Associates (Dual, Terms, abs X (J));
+      Lemma_Associates (Rounding, Terms, abs X (J));
       if Closed then
          Lemma_Term
            (D, X (J), Model.Lower (J), Model.Upper (J), Primal, 0.0);
-         pragma Assert (Dual * Own = 0.0);
+         pragma Assert (Rounding * Own = 0.0);
       else
-         Lemma_Times_Monotonic (0.0, Terms, Dual);
+         Lemma_Times_Monotonic (0.0, Terms, Rounding);
          Lemma_Term
            (D, X (J), Model.Lower (J), Model.Upper (J), Primal,
-            Dual * Terms);
-         Lemma_Same_Product (Own, Terms * abs X (J), Dual);
-         pragma Assert (Dual * Own = (Dual * Terms) * abs X (J));
+            Rounding * Terms);
+         Lemma_Same_Product (Own, Terms * abs X (J), Rounding);
+         pragma Assert (Rounding * Own = (Rounding * Terms) * abs X (J));
       end if;
       pragma Assert
         (D * X (J)
            >= Bound_Term (D, Model.Lower (J), Model.Upper (J))
                 - Primal * Give (D, Model.Lower (J), Model.Upper (J))
-                - Dual * Own);
+                - Rounding * Own);
       Lemma_Same_Product
         (Loose_Size (Model, S, Y, X, J),
-         Loose_Size (Model, S, Y, X, J - 1) + Own, Dual);
-      Lemma_Distributes (Loose_Size (Model, S, Y, X, J - 1), Own, Dual);
+         Loose_Size (Model, S, Y, X, J - 1) + Own, Rounding);
+      Lemma_Distributes (Loose_Size (Model, S, Y, X, J - 1), Own, Rounding);
       pragma Assert
-        (Dual * Loose_Size (Model, S, Y, X, J)
-           = Dual * Loose_Size (Model, S, Y, X, J - 1) + Dual * Own);
+        (Rounding * Loose_Size (Model, S, Y, X, J)
+           = Rounding * Loose_Size (Model, S, Y, X, J - 1) + Rounding * Own);
       Lemma_Distributes
         (C (J), Column_Product (Model.A, J, Y, Model.Num_Rows), X (J));
    end Lemma_One_Column;
 
    procedure Lemma_Weak_Duality
-     (Model : Dense_Problem; C, S, Y, X : Real_Vector; Primal, Dual : Real)
+     (Model : Dense_Problem; C, S, Y, X : Real_Vector; Primal, Rounding : Real)
    is
       M : constant Dimension := Model.Num_Rows;
       N : constant Index := Model.Num_Vars;
@@ -376,7 +386,7 @@ is
            >= Rows_Bound (Model, Y, M) - Primal * Rows_Give (Model, Y, M));
 
       for J in 1 .. N loop
-         Lemma_One_Column (Model, C, S, Y, X, Primal, Dual, J);
+         Lemma_One_Column (Model, C, S, Y, X, Primal, Rounding, J);
          Lemma_Distributes
            (Columns_Give (Model, C, Y, J - 1),
             Give (Reduced_Cost (Model, C, Y, J),
@@ -397,7 +407,7 @@ is
               >= Weighted_Columns (Model.A, Y, X, M, J)
                    + Columns_Bound (Model, C, Y, J)
                    - Primal * Columns_Give (Model, C, Y, J)
-                   - Dual * Loose_Size (Model, S, Y, X, J));
+                   - Rounding * Loose_Size (Model, S, Y, X, J));
       end loop;
       Lemma_Exchange (Model.A, Y, X);
       Lemma_Distributes
@@ -419,16 +429,16 @@ is
    ---------------------
 
    procedure Theorem_Optimal
-     (Model  : Dense_Problem;
-      Answer : Solution;
-      Slack  : Tolerances;
-      Other  : Real_Vector)
+     (Model     : Dense_Problem;
+      Answer    : Solution;
+      Tolerance : Tolerances;
+      Other     : Real_Vector)
    is
    begin
       Lemma_Weak_Duality
         (Model, Min_Cost (Model), Sizes (Min_Cost (Model)),
          Oriented (Model.Sense, Answer.Row_Dual), Other,
-         0.0, Exact (Slack.Dual));
+         0.0, Exact (Tolerance.Rounding));
       Lemma_Nothing_Loose
         (Model, Sizes (Min_Cost (Model)),
          Oriented (Model.Sense, Answer.Row_Dual), Other);
@@ -439,10 +449,10 @@ is
    ------------------------
 
    procedure Theorem_Infeasible
-     (Model  : Dense_Problem;
-      Farkas : Vector;
-      Slack  : Tolerances;
-      Other  : Real_Vector)
+     (Model     : Dense_Problem;
+      Farkas    : Vector;
+      Tolerance : Tolerances;
+      Other     : Real_Vector)
    is
       C : constant Real_Vector := No_Cost (Model);
       Y : constant Real_Vector := Oriented (Minimize, Farkas);
@@ -450,23 +460,97 @@ is
       for J in 1 .. Model.Num_Vars loop
          pragma Loop_Invariant (Dot (C, Other, J) = 0.0);
       end loop;
-      if Is_Feasible (Model, Other, Exact (Slack.Primal)) then
+      if Is_Feasible (Model, Other, Exact (Tolerance.Primal)) then
          Lemma_Weak_Duality
-           (Model, C, C, Y, Other, Exact (Slack.Primal), Exact (Slack.Dual));
+           (Model, C, C, Y, Other, Exact (Tolerance.Primal),
+            Exact (Tolerance.Rounding));
       end if;
       if Is_Feasible (Model, Other, 0.0) then
          Lemma_Weak_Duality
-           (Model, C, C, Y, Other, 0.0, Exact (Slack.Dual));
+           (Model, C, C, Y, Other, 0.0, Exact (Tolerance.Rounding));
       end if;
       Lemma_Nothing_Loose (Model, C, Y, Other);
       pragma Assert
         (if Has_All_Bounds (Model)
-         then Exact (Slack.Dual)
+         then Exact (Tolerance.Rounding)
                 * Loose_Size (Model, C, Y, Other, Model.Num_Vars) = 0.0);
    end Theorem_Infeasible;
 
-   -----------------------
-   -- Theorem_Unbounded --
+   --------------------------
+   -- Theorem_Out_Of_Reach --
+   --------------------------
+
+   --  The row, or with Maximize its opposite, is at least what the bounds of
+   --  the variables allow.
+   procedure Lemma_Reach
+     (Model : Dense_Problem;
+      Sense : Objective_Sense;
+      I     : Index;
+      X     : Real_Vector)
+   with
+     Global => null,
+     Pre    => I <= Model.Num_Rows
+       and then Is_Point (Model, X)
+       and then
+       (for all J in 1 .. Model.Num_Vars =>
+          Within (X (J), Model.Lower (J), Model.Upper (J), 0.0)
+          and then
+          Sign_Agrees (Oriented (Sense, Model.A (I, J)),
+                       Model.Lower (J), Model.Upper (J), 0.0)),
+     Post   =>
+       (if Sense = Minimize
+        then Row_Product (Model.A, I, X, Model.Num_Vars)
+        else 0.0 - Row_Product (Model.A, I, X, Model.Num_Vars))
+         >= Row_Reach (Model, Sense, I, Model.Num_Vars)
+   is
+      A : Real;
+   begin
+      for J in 1 .. Model.Num_Vars loop
+         A := Exact (Model.A (I, J));
+         Lemma_Term
+           (Oriented (Sense, Model.A (I, J)), X (J),
+            Model.Lower (J), Model.Upper (J), 0.0, 0.0);
+         Lemma_Distributes (0.0, A, X (J));
+         pragma Assert
+           (Oriented (Sense, Model.A (I, J)) * X (J)
+              >= Bound_Term (Oriented (Sense, Model.A (I, J)),
+                             Model.Lower (J), Model.Upper (J)));
+         pragma Loop_Invariant
+           ((if Sense = Minimize then Row_Product (Model.A, I, X, J)
+             else 0.0 - Row_Product (Model.A, I, X, J))
+              >= Row_Reach (Model, Sense, I, J));
+      end loop;
+   end Lemma_Reach;
+
+   procedure Theorem_Out_Of_Reach
+     (Model : Dense_Problem; I : Index; X : Real_Vector)
+   is
+   begin
+      if Is_Feasible (Model, X, 0.0) then
+         for Sense in Objective_Sense loop
+            if (for all J in 1 .. Model.Num_Vars =>
+                  Sign_Agrees (Oriented (Sense, Model.A (I, J)),
+                               Model.Lower (J), Model.Upper (J), 0.0))
+            then
+               Lemma_Reach (Model, Sense, I, X);
+            end if;
+            pragma Loop_Invariant
+              (for all S in Objective_Sense'First .. Sense =>
+                 (if (for all J in 1 .. Model.Num_Vars =>
+                        Sign_Agrees (Oriented (S, Model.A (I, J)),
+                                     Model.Lower (J), Model.Upper (J), 0.0))
+                  then
+                    (if S = Minimize
+                     then Row_Product (Model.A, I, X, Model.Num_Vars)
+                     else 0.0 - Row_Product (Model.A, I, X, Model.Num_Vars))
+                      >= Row_Reach (Model, S, I, Model.Num_Vars)));
+         end loop;
+         pragma Assert
+           (Within (Row_Product (Model.A, I, X, Model.Num_Vars),
+                    Model.Row_Min (I), Model.Row_Max (I), 0.0));
+      end if;
+   end Theorem_Out_Of_Reach;
+
    -----------------------
 
    procedure Lemma_Dot_Along (C, X, Ray : Real_Vector; Step : Real)
@@ -539,14 +623,14 @@ is
    procedure Lemma_Stays_Near
      (Value, Change, Drift, Step : Real;
       Lower, Upper               : Bound_Float;
-      Slack                      : Real)
+      Tolerance                  : Real)
    with
      Global => null,
-     Pre    => Within (Value, Lower, Upper, Slack)
+     Pre    => Within (Value, Lower, Upper, Tolerance)
        and then Step >= 0.0
        and then Is_Still (Change, Lower, Upper, Drift),
      Post   => Is_Near
-       (Value + Step * Change, Lower, Upper, Slack, Step * Drift)
+       (Value + Step * Change, Lower, Upper, Tolerance, Step * Drift)
    is
    begin
       Lemma_Distributes (0.0, Drift, Step);
@@ -654,38 +738,40 @@ is
    end Lemma_Nonnegative;
 
    --  The descent along a ray exceeds this, so it is positive.
-   procedure Lemma_Size_Of_Terms (S, T : Real_Vector; Slack : Tolerance)
+   procedure Lemma_Size_Of_Terms
+     (S, T : Real_Vector; Tolerance : Tolerance_Value)
    with
      Global => null,
      Pre    => S'First = 1 and then T'First = 1 and then S'Last = T'Last
        and then S'Last in Dimension
        and then Are_Sizes (S) and then Are_Sizes (T),
-     Post   => Exact (Slack) * Dot (S, T, S'Last) >= 0.0
+     Post   => Exact (Tolerance) * Dot (S, T, S'Last) >= 0.0
    is
    begin
       for J in S'Range loop
          Lemma_Times_Monotonic (0.0, S (J), T (J));
          pragma Loop_Invariant (Dot (S, T, J) >= 0.0);
       end loop;
-      Lemma_Nonnegative (Slack);
-      Lemma_Times_Monotonic (0.0, Dot (S, T, S'Last), Exact (Slack));
+      Lemma_Nonnegative (Tolerance);
+      Lemma_Times_Monotonic (0.0, Dot (S, T, S'Last), Exact (Tolerance));
    end Lemma_Size_Of_Terms;
 
    procedure Theorem_Unbounded
-     (Model  : Dense_Problem;
-      X, Ray : Vector;
-      Slack  : Tolerances;
-      Step   : Real)
+     (Model     : Dense_Problem;
+      X, Ray    : Vector;
+      Tolerance : Tolerances;
+      Step      : Real)
    is
    begin
       Lemma_Dot_Along (Min_Cost (Model), Exact (X), Exact (Ray), Step);
       Lemma_Distributes
         (0.0, Dot (Min_Cost (Model), Exact (Ray), Model.Num_Vars), Step);
       Lemma_Size_Of_Terms
-        (Sizes (Min_Cost (Model)), Sizes (Exact (Ray)), Slack.Dual);
-      pragma Assert (Stays_Inside (Model, Ray, Exact (Slack.Dual)));
+        (Sizes (Min_Cost (Model)), Sizes (Exact (Ray)), Tolerance.Rounding);
+      pragma Assert (Stays_Inside (Model, Ray, Exact (Tolerance.Rounding)));
       Lemma_Step_Inside
-        (Model, X, Ray, Exact (Slack.Primal), Exact (Slack.Dual), Step);
+        (Model, X, Ray, Exact (Tolerance.Primal), Exact (Tolerance.Rounding),
+         Step);
    end Theorem_Unbounded;
 
    ------------------------
@@ -784,10 +870,10 @@ is
    end Lemma_Bilinear_Symmetric;
 
    procedure Theorem_QP_Optimal
-     (Model  : Quadratic_Problem;
-      Answer : Solution;
-      Slack  : Tolerances;
-      Other  : Real_Vector)
+     (Model     : Quadratic_Problem;
+      Answer    : Solution;
+      Tolerance : Tolerances;
+      Other     : Real_Vector)
    is
       N : constant Index := Model.Num_Vars;
       X : constant Real_Vector := Exact (Answer.X);
@@ -820,11 +906,11 @@ is
            >= Dot (G, Other, N) - 0.5 * Curvature (Model, X));
 
       --  The multipliers bound the tangent.
-      Lemma_Nonnegative (Slack.Dual);
+      Lemma_Nonnegative (Tolerance.Rounding);
       Lemma_Weak_Duality
         (Model.Linear, G, Gradient_Size (Model, X),
          Oriented (Minimize, Answer.Row_Dual), Other, 0.0,
-         Exact (Slack.Dual));
+         Exact (Tolerance.Rounding));
       Lemma_Nothing_Loose
         (Model.Linear, Gradient_Size (Model, X),
          Oriented (Minimize, Answer.Row_Dual), Other);
@@ -966,15 +1052,15 @@ is
    end Lemma_Objective_Along;
 
    procedure Theorem_QP_Unbounded
-     (Model  : Quadratic_Problem;
-      X, Ray : Vector;
-      Slack  : Tolerances;
-      Step   : Real)
+     (Model     : Quadratic_Problem;
+      X, Ray    : Vector;
+      Tolerance : Tolerances;
+      Step      : Real)
    is
       Rate : constant Real := Descent (Model, X, Ray);
       Bend : constant Real := Curvature (Model, Exact (Ray));
       Most : constant Real :=
-        Exact (Slack.Dual)
+        Exact (Tolerance.Rounding)
           * Bilinear_Size (Model.Q, Exact (Ray), Exact (Ray), Model.Num_Vars);
    begin
       Lemma_Objective_Along (Model, Exact (X), Exact (Ray), Step);
@@ -990,10 +1076,11 @@ is
       Lemma_Times_Monotonic (Step * Bend, Step * Most, Step);
       pragma Assert (Step * (Step * Bend) <= Step * (Step * Most));
       Lemma_Size_Of_Terms
-        (Gradient_Size (Model, Exact (X)), Sizes (Exact (Ray)), Slack.Dual);
+        (Gradient_Size (Model, Exact (X)), Sizes (Exact (Ray)),
+         Tolerance.Rounding);
       Lemma_Step_Inside
-        (Model.Linear, X, Ray, Exact (Slack.Primal), Exact (Slack.Dual),
-         Step);
+        (Model.Linear, X, Ray, Exact (Tolerance.Primal),
+         Exact (Tolerance.Rounding), Step);
    end Theorem_QP_Unbounded;
 
 end Optimization.Spec.Lemmas;

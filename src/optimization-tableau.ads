@@ -53,7 +53,7 @@ is
    with Global => null;
 
    --  A tolerance
-   subtype Slack_Size is Long_Float range 0.0 .. 1.0;
+   subtype Small_Number is Long_Float range 0.0 .. 1.0;
 
    --  What a multiplier, and a reduced cost, are at least if they are more
    --  than rounding errors, relative to the sizes of the terms of their sums.
@@ -65,47 +65,48 @@ is
    function Has_High (High : Number) return Boolean is (High < No_Bound);
 
    --  How far a value may be beyond Bound and count as within it
-   function Margin (Bound : Number; Slack : Slack_Size) return Number is
-     (Slack * Long_Float'Max (1.0, abs Bound))
+   function Margin (Bound : Number; Tolerance : Small_Number) return Number is
+     (Tolerance * Long_Float'Max (1.0, abs Bound))
    with Global => null;
 
    --  How far a value may be beyond its bound in each of the passes that a
    --  solver makes until an answer proves right. The last pass allows nearly
    --  as much as the check of the answer.
-   function Pass_Slack (Pass : Positive; Slack : Tolerances) return Slack_Size
+   function Pass_Tolerance
+     (Pass : Positive; Tolerance : Tolerances) return Small_Number
    is
      (case Pass is
-         when 1 | 2  => Long_Float'Min (1.0E-9, 0.1 * Slack.Primal),
-         when 3      => Long_Float'Min (1.0E-11, 0.01 * Slack.Primal),
-         when others => 0.9 * Slack.Primal)
+         when 1 | 2  => Long_Float'Min (1.0E-9, 0.1 * Tolerance.Primal),
+         when 3      => Long_Float'Min (1.0E-11, 0.01 * Tolerance.Primal),
+         when others => 0.9 * Tolerance.Primal)
    with Global => null;
 
    --  Where a value that changes at Rate has to stop: at the bound ahead, or
    --  at the one that it violates if it moves towards that. Stop is No_Bound
    --  in size if there is none.
    function Stop_Of
-     (Value, Low, High, Rate : Number; Slack : Slack_Size) return Number
+     (Value, Low, High, Rate : Number; Tolerance : Small_Number) return Number
    is
      (if Rate > 0.0
-      then (if Has_Low (Low) and then Value < Low - Margin (Low, Slack)
+      then (if Has_Low (Low) and then Value < Low - Margin (Low, Tolerance)
             then Low
             elsif Has_High (High)
-              and then Value <= High + Margin (High, Slack)
+              and then Value <= High + Margin (High, Tolerance)
             then High
             else No_Bound)
-      else (if Has_High (High) and then Value > High + Margin (High, Slack)
+      else (if Has_High (High) and then Value > High + Margin (High, Tolerance)
             then High
             elsif Has_Low (Low)
-              and then Value >= Low - Margin (Low, Slack)
+              and then Value >= Low - Margin (Low, Tolerance)
             then Low
             else -No_Bound))
    with Global => null;
 
-   --  The largest step at which a value is beyond Bound by at most Slack
+   --  The largest step at which a value is beyond Bound by at most Tolerance
    function Late_Step
-     (Value, Bound, Rate : Number; Slack : Slack_Size) return Number
+     (Value, Bound, Rate : Number; Tolerance : Small_Number) return Number
    is
-     (Clamp ((abs (Bound - Value) + Margin (Bound, Slack)) / abs Rate))
+     (Clamp ((abs (Bound - Value) + Margin (Bound, Tolerance)) / abs Rate))
    with
      Global => null,
      Pre    => abs Rate >= Pivot_Floor;
@@ -310,7 +311,7 @@ is
    --  Phase one is the way to a feasible point: its cost is the sum of the
    --  distances of the basic variables from their bounds.
    procedure Set_Phase
-     (D : in out Dictionary; Slack : Slack_Size; Phase_One : out Boolean)
+     (D : in out Dictionary; Tolerance : Small_Number; Phase_One : out Boolean)
    with
      Global => null,
      Pre    => Is_Dictionary (D),
@@ -356,11 +357,11 @@ is
    --  The column whose change lowers the cost fastest per unit, or with
    --  Bland's rule the first variable that lowers it at all; 0 if none does.
    procedure Choose_Column
-     (D     : Dictionary;
-      Bland : Boolean;
-      Slack : Slack_Size;
-      Q     : out Dimension;
-      Rises : out Boolean)
+     (D         : Dictionary;
+      Bland     : Boolean;
+      Tolerance : Small_Number;
+      Q         : out Dimension;
+      Rises     : out Boolean)
    with
      Global => null,
      Pre    => Is_Dictionary (D),
@@ -372,12 +373,12 @@ is
    --  that moves fastest is taken (Harris), or the first variable with
    --  Bland's rule; a column comes before any row.
    procedure Choose_Stop
-     (D     : Dictionary;
-      Bland : Boolean;
-      Slack : Slack_Size;
-      R, K  : out Dimension;
-      Stop  : out Number;
-      Step  : out Number)
+     (D         : Dictionary;
+      Bland     : Boolean;
+      Tolerance : Small_Number;
+      R, K      : out Dimension;
+      Stop      : out Number;
+      Step      : out Number)
    with
      Global => null,
      Pre    => Is_Dictionary (D),
@@ -423,7 +424,7 @@ is
    procedure Run
      (Model          : Dense_Problem;
       D              : in out Dictionary;
-      Slack          : Slack_Size;
+      Tolerance      : Small_Number;
       Max_Iterations : Natural;
       Count          : in out Natural;
       Ending         : out Outcome)

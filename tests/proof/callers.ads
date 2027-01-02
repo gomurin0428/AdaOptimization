@@ -10,7 +10,7 @@ with Optimization.QP;
 with Optimization.Sparse;
 with Optimization.Spec.Flow;
 with Optimization.Spec.Lemmas;
-with Optimization.Spec.Mixed;
+with Optimization.Spec.Mixed.Lemmas;
 with Optimization.Types;
 
 --  Whether the contracts of the library promise enough: a test that GNATprove
@@ -48,11 +48,11 @@ is
    --  leave open (docs/formulations.md): nothing if each has two bounds. S
    --  has the sizes of the costs, Y the multipliers of the rows.
    function Leeway
-     (Model : Dense_Problem; S, Y, X : Real_Vector; Dual : Tolerance)
+     (Model : Dense_Problem; S, Y, X : Real_Vector; Rounding : Tolerance_Value)
       return Real
    is
      (if Has_All_Bounds (Model) then 0.0
-      else Exact (Dual) * Loose_Size (Model, S, Y, X, Model.Num_Vars))
+      else Exact (Rounding) * Loose_Size (Model, S, Y, X, Model.Num_Vars))
    with
      Global => null,
      Pre    => Is_Point (Model, S) and then Are_Multipliers (Model, Y)
@@ -61,36 +61,37 @@ is
    --  X satisfies the constraints, and Other is no better but for the gap:
    --  once for the rounded Objective, once for its distance from the bound.
    function Is_Best
-     (Model  : Dense_Problem;
-      Result : Solution;
-      Slack  : Tolerances;
-      Other  : Real_Vector) return Boolean
+     (Model     : Dense_Problem;
+      Result    : Solution;
+      Tolerance : Tolerances;
+      Other     : Real_Vector) return Boolean
    is
-     (Is_Feasible (Model, Exact (Result.X), Exact (Slack.Primal))
+     (Is_Feasible (Model, Exact (Result.X), Exact (Tolerance.Primal))
       and then
       (if Is_Feasible (Model, Other, 0.0)
        then Value_Of (Model, Exact (Result.X))
          <= Value_Of (Model, Other)
-              + 2.0 * Relative (Slack.Gap, Result.Objective)
+              + 2.0 * Relative (Tolerance.Gap, Result.Objective)
               + Leeway
                   (Model, Sizes (Min_Cost (Model)),
                    Oriented (Model.Sense, Result.Row_Dual), Other,
-                   Slack.Dual)))
+                   Tolerance.Rounding)))
    with
      Global => null,
      Pre    => Same_Shape (Model, Result) and then Is_Point (Model, Other);
 
-   --  Other does not satisfy the constraints, not even within Slack.Primal.
+   --  Other does not satisfy the constraints, not even within
+   --  Tolerance.Primal.
    function Is_Excluded
-     (Model  : Dense_Problem;
-      Result : Solution;
-      Slack  : Tolerances;
-      Other  : Real_Vector) return Boolean
+     (Model     : Dense_Problem;
+      Result    : Solution;
+      Tolerance : Tolerances;
+      Other     : Real_Vector) return Boolean
    is
-     (if Is_Feasible (Model, Other, Exact (Slack.Primal))
+     (if Is_Feasible (Model, Other, Exact (Tolerance.Primal))
       then Leeway
              (Model, No_Cost (Model), Oriented (Minimize, Result.Farkas),
-              Other, Slack.Dual) > 0.0)
+              Other, Tolerance.Rounding) > 0.0)
    with
      Global => null,
      Pre    => Same_Shape (Model, Result) and then Is_Point (Model, Other);
@@ -99,11 +100,11 @@ is
    --  beats. That point satisfies the constraints as well as X does, but for
    --  rounding errors in the rows.
    function Is_Reached
-     (Model  : Dense_Problem;
-      X, Ray : Vector;
-      Slack  : Tolerances;
-      Goal   : Real;
-      Step   : Real) return Boolean
+     (Model     : Dense_Problem;
+      X, Ray    : Vector;
+      Tolerance : Tolerances;
+      Goal      : Real;
+      Step      : Real) return Boolean
    is
      (Step >= 0.0
       and then
@@ -111,7 +112,7 @@ is
       and then
       Is_Near_Feasible
         (Model, Along (Exact (X), Exact (Ray), Step), Exact (Ray),
-         Exact (Slack.Primal), Step * Exact (Slack.Dual)))
+         Exact (Tolerance.Primal), Step * Exact (Tolerance.Rounding)))
    with
      Global => null,
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars
@@ -122,7 +123,7 @@ is
       Work           : in out LP.Workspace;
       Result         : out Solution;
       Max_Iterations : Natural;
-      Slack          : Tolerances;
+      Tolerance      : Tolerances;
       Is_Warm        : Boolean;
       Other          : Real_Vector;
       Goal           : Real;
@@ -137,11 +138,12 @@ is
      Post   => Result.Iterations <= Max_Iterations
        and then
        (case Result.Status is
-          when Optimal_Verified    => Is_Best (Model, Result, Slack, Other),
+          when Optimal_Verified    =>
+            Is_Best (Model, Result, Tolerance, Other),
           when Infeasible_Verified =>
-            Is_Excluded (Model, Result, Slack, Other),
+            Is_Excluded (Model, Result, Tolerance, Other),
           when Unbounded_Verified  =>
-            Is_Reached (Model, Result.X, Result.Ray, Slack, Goal, Step),
+            Is_Reached (Model, Result.X, Result.Ray, Tolerance, Goal, Step),
           when Invalid_Model       => not Is_Valid (Model),
           when Iteration_Limit | Numerical_Difficulties   => True,
           when Feasible_Suboptimal | Nonconvex_Objective  => False);
@@ -149,27 +151,27 @@ is
    --  The same for an answer from anywhere else, which Certify completes and
    --  checks
    procedure Certify_LP
-     (Model  : Dense_Problem;
-      Answer : in out Solution;
-      Slack  : Tolerances;
-      Other  : Real_Vector)
+     (Model     : Dense_Problem;
+      Answer    : in out Solution;
+      Tolerance : Tolerances;
+      Other     : Real_Vector)
    with
      Global => null,
      Pre    => Same_Shape (Model, Answer) and then Is_Point (Model, Other),
      Post   =>
        (if Answer.Status = Optimal_Verified
-        then Is_Best (Model, Answer, Slack, Other)
+        then Is_Best (Model, Answer, Tolerance, Other)
         else Answer.Status = Numerical_Difficulties)
        and then Answer.Iterations = Answer.Iterations'Old;
 
    --  Multipliers of the rows, from anywhere, and the bound that they prove
    procedure Bound_LP
-     (Model    : Dense_Problem;
-      Row_Dual : Vector;
-      Slack    : Tolerance;
-      Bound    : out Finite_Float;
-      Proved   : out Boolean;
-      Other    : Real_Vector)
+     (Model     : Dense_Problem;
+      Row_Dual  : Vector;
+      Tolerance : Tolerance_Value;
+      Bound     : out Finite_Float;
+      Proved    : out Boolean;
+      Other     : Real_Vector)
    with
      Global => null,
      Pre    => Row_Dual'First = 1 and then Row_Dual'Last = Model.Num_Rows
@@ -180,7 +182,7 @@ is
           <= Value_Of (Model, Other)
                + Leeway
                    (Model, Sizes (Min_Cost (Model)),
-                    Oriented (Model.Sense, Row_Dual), Other, Slack));
+                    Oriented (Model.Sense, Row_Dual), Other, Tolerance));
 
    --  The single checks: X satisfies the constraints, Objective is its value,
    --  and Bound is close to that.
@@ -188,17 +190,17 @@ is
      (Model            : Dense_Problem;
       X                : Vector;
       Objective, Bound : Finite_Float;
-      Slack            : Tolerance;
+      Tolerance        : Tolerance_Value;
       Good             : out Boolean)
    with
      Global => null,
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars,
      Post   =>
        (if Good
-        then Is_Feasible (Model, Exact (X), Exact (Slack))
+        then Is_Feasible (Model, Exact (X), Exact (Tolerance))
           and then
           abs (Value_Of (Model, Exact (X)) - Oriented (Model.Sense, Bound))
-            <= 2.0 * Relative (Slack, Objective));
+            <= 2.0 * Relative (Tolerance, Objective));
 
    ------------------------
    -- Quadratic programs --
@@ -207,22 +209,23 @@ is
    --  As for a linear program, if the objective does not curve down between X
    --  and Other. It does nowhere if Q is positive semidefinite.
    function Is_Best
-     (Model  : Quadratic_Problem;
-      Result : Solution;
-      Slack  : Tolerances;
-      Other  : Real_Vector) return Boolean
+     (Model     : Quadratic_Problem;
+      Result    : Solution;
+      Tolerance : Tolerances;
+      Other     : Real_Vector) return Boolean
    is
-     (Is_Feasible (Model.Linear, Exact (Result.X), Exact (Slack.Primal))
+     (Is_Feasible (Model.Linear, Exact (Result.X), Exact (Tolerance.Primal))
       and then
       (if Is_Feasible (Model.Linear, Other, 0.0)
          and then
            Curvature (Model, Difference (Other, Exact (Result.X))) >= 0.0
        then Objective_Value (Model, Exact (Result.X))
          <= Objective_Value (Model, Other)
-              + 2.0 * Relative (Slack.Gap, Result.Objective)
+              + 2.0 * Relative (Tolerance.Gap, Result.Objective)
               + Leeway
                   (Model.Linear, Gradient_Size (Model, Exact (Result.X)),
-                   Oriented (Minimize, Result.Row_Dual), Other, Slack.Dual)))
+                   Oriented (Minimize, Result.Row_Dual), Other,
+                   Tolerance.Rounding)))
    with
      Global => null,
      Pre    => Same_Shape (Model.Linear, Result)
@@ -231,10 +234,10 @@ is
    --  A step along the ray lowers the objective at a positive rate, and the
    --  curvature takes away no more than rounding errors do.
    function Is_Better
-     (Model  : Quadratic_Problem;
-      X, Ray : Vector;
-      Slack  : Tolerances;
-      Step   : Real) return Boolean
+     (Model     : Quadratic_Problem;
+      X, Ray    : Vector;
+      Tolerance : Tolerances;
+      Step      : Real) return Boolean
    is
      (Descent (Model, X, Ray) > 0.0
       and then
@@ -243,14 +246,14 @@ is
              - Step * Descent (Model, X, Ray)
              + 0.5 * (Step
                         * (Step
-                             * (Exact (Slack.Dual)
+                             * (Exact (Tolerance.Rounding)
                                   * Bilinear_Size
                                       (Model.Q, Exact (Ray), Exact (Ray),
                                        Model.Num_Vars))))
       and then
       Is_Near_Feasible
         (Model.Linear, Along (Exact (X), Exact (Ray), Step), Exact (Ray),
-         Exact (Slack.Primal), Step * Exact (Slack.Dual)))
+         Exact (Tolerance.Primal), Step * Exact (Tolerance.Rounding)))
    with
      Global => null,
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars
@@ -261,7 +264,7 @@ is
       Work           : in out QP.Workspace;
       Result         : out Solution;
       Max_Iterations : Natural;
-      Slack          : Tolerances;
+      Tolerance      : Tolerances;
       Is_Warm        : Boolean;
       Other          : Real_Vector;
       Step           : Real)
@@ -276,11 +279,12 @@ is
      Post   => Result.Iterations <= Max_Iterations
        and then
        (case Result.Status is
-          when Optimal_Verified    => Is_Best (Model, Result, Slack, Other),
+          when Optimal_Verified    =>
+            Is_Best (Model, Result, Tolerance, Other),
           when Infeasible_Verified =>
-            Is_Excluded (Model.Linear, Result, Slack, Other),
+            Is_Excluded (Model.Linear, Result, Tolerance, Other),
           when Unbounded_Verified  =>
-            Is_Better (Model, Result.X, Result.Ray, Slack, Step),
+            Is_Better (Model, Result.X, Result.Ray, Tolerance, Step),
           when Nonconvex_Objective =>
             Curvature (Model, Exact (Result.Ray)) < 0.0,
           when Invalid_Model       => not Is_Valid (Model),
@@ -288,27 +292,27 @@ is
           when Feasible_Suboptimal => False);
 
    procedure Certify_QP
-     (Model  : Quadratic_Problem;
-      Answer : in out Solution;
-      Slack  : Tolerances;
-      Other  : Real_Vector)
+     (Model     : Quadratic_Problem;
+      Answer    : in out Solution;
+      Tolerance : Tolerances;
+      Other     : Real_Vector)
    with
      Global => null,
      Pre    => Same_Shape (Model.Linear, Answer)
        and then Is_Point (Model.Linear, Other),
      Post   =>
        (if Answer.Status = Optimal_Verified
-        then Is_Best (Model, Answer, Slack, Other)
+        then Is_Best (Model, Answer, Tolerance, Other)
         else Answer.Status = Numerical_Difficulties)
        and then Answer.Iterations = Answer.Iterations'Old;
 
    procedure Bound_QP
-     (Model    : Quadratic_Problem;
-      X        : Vector;
-      Row_Dual : Vector;
-      Slack    : Tolerance;
-      Bound    : out Finite_Float;
-      Proved   : out Boolean)
+     (Model     : Quadratic_Problem;
+      X         : Vector;
+      Row_Dual  : Vector;
+      Tolerance : Tolerance_Value;
+      Bound     : out Finite_Float;
+      Proved    : out Boolean)
    with
      Global => null,
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars
@@ -322,13 +326,13 @@ is
           Signs_Agree
             (Model.Linear, Gradient (Model, Exact (X)),
              Gradient_Size (Model, Exact (X)),
-             Oriented (Minimize, Row_Dual), Exact (Slack)));
+             Oriented (Minimize, Row_Dual), Exact (Tolerance)));
 
    procedure Check_QP
      (Model     : Quadratic_Problem;
       X         : Vector;
       Objective : Finite_Float;
-      Slack     : Tolerance;
+      Tolerance : Tolerance_Value;
       Good      : out Boolean)
    with
      Global => null,
@@ -336,7 +340,7 @@ is
      Post   =>
        (if Good
         then abs (Objective_Value (Model, Exact (X)) - Exact (Objective))
-               <= Relative (Slack, Objective));
+               <= Relative (Tolerance, Objective));
 
    ----------------------------
    -- Mixed-integer programs --
@@ -345,16 +349,16 @@ is
    --  X has whole numbers where it has to, satisfies the constraints, and
    --  has this objective value.
    function Is_Found
-     (Model : Mixed_Problem; Result : Mixed_Solution; Slack : Tolerances)
+     (Model : Mixed_Problem; Result : Mixed_Solution; Tolerance : Tolerances)
       return Boolean
    is
      (Has_Whole_Numbers (Model, Result.X)
       and then
-      Is_Feasible (Model.Linear, Exact (Result.X), Exact (Slack.Primal))
+      Is_Feasible (Model.Linear, Exact (Result.X), Exact (Tolerance.Primal))
       and then
       abs (Value_Of (Model.Linear, Exact (Result.X))
              - Oriented (Model.Linear.Sense, Result.Objective))
-        <= Relative (Slack.Gap, Result.Objective))
+        <= Relative (Tolerance.Gap, Result.Objective))
    with
      Global => null,
      Pre    => Result.Num_Vars = Model.Num_Vars;
@@ -364,10 +368,10 @@ is
    --  and so than an optimal X but for the gap, and there is none if the
    --  program is infeasible.
    function Has_None_Better
-     (Model  : Mixed_Problem;
-      Result : Mixed_Solution;
-      Slack  : Tolerances;
-      Other  : Mixed.Point) return Boolean
+     (Model     : Mixed_Problem;
+      Result    : Mixed_Solution;
+      Tolerance : Tolerances;
+      Other     : Mixed.Point) return Boolean
    is
      (if Mixed.Is_Solution (Model, Other)
       then
@@ -375,7 +379,7 @@ is
            when Optimal_Verified    =>
              Value_Of (Model.Linear, Exact (Result.X))
                <= Value_Of (Model.Linear, Other.X)
-                    + 2.0 * Relative (Slack.Gap, Result.Objective),
+                    + 2.0 * Relative (Tolerance.Gap, Result.Objective),
            when Feasible_Suboptimal =>
              Oriented (Model.Linear.Sense, Result.Dual_Bound)
                <= Value_Of (Model.Linear, Other.X),
@@ -391,7 +395,7 @@ is
       Result         : out Mixed_Solution;
       Max_Solves     : Natural;
       Max_Iterations : Natural;
-      Slack          : Tolerances;
+      Tolerance      : Tolerances;
       Other          : Mixed.Point;
       Goal           : Real;
       Step           : out Real)
@@ -403,25 +407,78 @@ is
      Post   => Result.Nodes <= Max_Solves
        and then
        (if Has_All_Bounds (Model.Linear)
-        then Has_None_Better (Model, Result, Slack, Other))
+        then Has_None_Better (Model, Result, Tolerance, Other))
        and then
        (case Result.Status is
           when Optimal_Verified    =>
-            Is_Found (Model, Result, Slack)
+            Is_Found (Model, Result, Tolerance)
             and then
             abs (Value_Of (Model.Linear, Exact (Result.X))
                    - Oriented (Model.Linear.Sense, Result.Dual_Bound))
-              <= 2.0 * Relative (Slack.Gap, Result.Objective),
-          when Feasible_Suboptimal => Is_Found (Model, Result, Slack),
+              <= 2.0 * Relative (Tolerance.Gap, Result.Objective),
+          when Feasible_Suboptimal => Is_Found (Model, Result, Tolerance),
           when Unbounded_Verified  =>
             Has_Whole_Numbers (Model, Result.X)
             and then
             Is_Reached
-              (Model.Linear, Result.X, Result.Ray, Slack, Goal, Step),
+              (Model.Linear, Result.X, Result.Ray, Tolerance, Goal, Step),
           when Invalid_Model       => not Is_Valid (Model),
           when Infeasible_Verified | Iteration_Limit
              | Numerical_Difficulties => True,
           when Nonconvex_Objective => False);
+
+   --  The numbers in row I are so small that the tolerances for it do not add
+   --  up to one.
+   function Is_Small_Row
+     (Model     : Mixed_Problem;
+      X         : Vector;
+      I         : Index;
+      Tolerance : Tolerances) return Boolean
+   is
+     ((if Has_Lower (Model.Linear.Row_Min (I))
+       then Exact (Tolerance.Rounding)
+         * (Row_Size (Model.Linear.A, I, Exact (X), Model.Num_Vars)
+            + abs Exact (Model.Linear.Row_Min (I))) < 0.9)
+      and then
+      (if Has_Upper (Model.Linear.Row_Max (I))
+       then Exact (Tolerance.Rounding)
+         * (Row_Size (Model.Linear.A, I, Exact (X), Model.Num_Vars)
+            + abs Exact (Model.Linear.Row_Max (I))) < 0.9))
+   with
+     Global => null,
+     Pre    => X'First = 1 and then X'Last = Model.Num_Vars
+       and then I <= Model.Num_Rows;
+
+   --  A row of whole numbers, such as the limit of a knapsack, holds without
+   --  any tolerance.
+   procedure Keep_Row
+     (Model     : Mixed_Problem;
+      Work      : in out MIP.Workspace;
+      Result    : out Mixed_Solution;
+      Tolerance : Tolerances;
+      I         : Index)
+   with
+     Global => null,
+     Pre    => Work.Num_Vars = Model.Num_Vars
+       and then Work.Num_Rows = Model.Num_Rows
+       and then Result.Num_Vars = Model.Num_Vars
+       and then Is_Valid (Model)
+       and then I <= Model.Num_Rows
+       and then Is_Whole_Row (Model, I)
+       and then
+         (for all J in 1 .. Model.Num_Vars => Is_Whole (Model.Linear.A (I, J)))
+       and then
+         (if Has_Lower (Model.Linear.Row_Min (I))
+          then Is_Whole (Model.Linear.Row_Min (I)))
+       and then
+         (if Has_Upper (Model.Linear.Row_Max (I))
+          then Is_Whole (Model.Linear.Row_Max (I))),
+     Post   =>
+       (if Result.Status in Optimal_Verified | Feasible_Suboptimal
+          and then Is_Small_Row (Model, Result.X, I, Tolerance)
+        then Within
+          (Row_Product (Model.Linear.A, I, Exact (Result.X), Model.Num_Vars),
+           Model.Linear.Row_Min (I), Model.Linear.Row_Max (I), 0.0));
 
    -----------------
    -- Assignments --

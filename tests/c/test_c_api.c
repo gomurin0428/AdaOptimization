@@ -118,11 +118,11 @@ static void test_lp(void)
     free(workspace);
 }
 
-/* A null pointer, an infinity and whatever is 1e30 or more in size: no
+/* A null pointer, an infinity and whatever is 1e20 or more in size: no
  * bound. */
 static void test_bounds(void)
 {
-    const double none[4] = {INFINITY, ADAOPT_INFINITY, 2e30, 1e300};
+    const double none[4] = {INFINITY, ADAOPT_INFINITY, 2e20, 1e300};
     const double cost[1] = {1.0}, a[1] = {1.0}, five[1] = {5.0};
     const size_t size = adaopt_lp_workspace_size(1, 1);
     void *workspace = allocate(size);
@@ -492,6 +492,8 @@ static void test_warm_start(void)
     adaopt_solution solution;
     double x[2];
     int32_t ordinary, warm;
+    const uint64_t changes[] = {
+        4, UINT64_C(0x000F0000000F0000), UINT64_C(0x8000000000000000)};
     const size_t step = is_slow ? 41 : 1;
     size_t place;
     int trusted = 0, wrong = 0, is_cleared;
@@ -553,6 +555,31 @@ static void test_warm_start(void)
                             &solution) != ADAOPT_OK)
             ++wrong;
         trusted += solution.iterations != ordinary;
+    }
+    CHECK(wrong == 0);
+    CHECK(trusted == 0);
+
+    /* Three numbers whose sum stays the same, and so do the sums of the
+     * first one, of the first two and of all three, added up */
+    trusted = 0;
+    for (place = (16 - (uintptr_t)workspace % 16) % 16; place + 24 <= size;
+         place += is_slow ? 40 : 8) {
+        size_t k;
+        for (k = 0; k < sizeof changes / sizeof changes[0]; ++k) {
+            uint64_t number[3];
+            if (adaopt_qp_solve(&problem, q, 0, 100, NULL, workspace, size,
+                                &solution) != ADAOPT_OK)
+                ++wrong;
+            memcpy(number, workspace + place, 24);
+            number[0] += changes[k];
+            number[1] -= 2 * changes[k];
+            number[2] += changes[k];
+            memcpy(workspace + place, number, 24);
+            if (adaopt_qp_solve(&problem, q, 1, 100, NULL, workspace, size,
+                                &solution) != ADAOPT_OK)
+                ++wrong;
+            trusted += solution.iterations != ordinary;
+        }
     }
     CHECK(wrong == 0);
     CHECK(trusted == 0);

@@ -257,6 +257,116 @@ is
       pragma Assert (Exact (Finite_Float'First) <= -1.0E52);
    end Lemma_Least_Value;
 
+   --  The same for a row, with the numbers that the floats stand for
+
+   function Whole_Product
+     (Model : Mixed_Problem; X : Vector; I, J : Index) return Valid_Big_Integer
+   is
+     (if Model.Is_Integer (J)
+      then Big (Int64 (Model.Linear.A (I, J))) * Big (Int64 (X (J))) else 0)
+   with
+     Global => null,
+     Pre    => X'First = 1 and then X'Last = Model.Num_Vars
+       and then I <= Model.Num_Rows and then J <= Model.Num_Vars
+       and then (if Model.Is_Integer (J) then abs X (J) <= Max_Integer);
+
+   function Whole_Sum
+     (Model : Mixed_Problem; X : Vector; I : Index; Last : Natural)
+      return Valid_Big_Integer
+   is
+     (if Last = 0 then 0
+      else Whole_Sum (Model, X, I, Last - 1)
+             + Whole_Product (Model, X, I, Last))
+   with
+     Global => null,
+     Pre    => X'First = 1 and then X'Last = Model.Num_Vars
+       and then I <= Model.Num_Rows and then Last <= Model.Num_Vars
+       and then
+         (for all J in 1 .. Model.Num_Vars =>
+            (if Model.Is_Integer (J) then abs X (J) <= Max_Integer)),
+     Subprogram_Variant => (Decreases => Last);
+
+   procedure Lemma_Whole_Product
+     (Model : Mixed_Problem; X : Vector; I, J : Index)
+   with
+     Global => null,
+     Pre    => X'First = 1 and then X'Last = Model.Num_Vars
+       and then I <= Model.Num_Rows and then J <= Model.Num_Vars
+       and then Is_Whole (Model.Linear.A (I, J))
+       and then
+         (if Model.Is_Integer (J)
+          then Is_Whole (X (J)) and then abs X (J) <= Max_Integer
+          else Model.Linear.A (I, J) = 0.0),
+     Post   => Exact (Model.Linear.A (I, J)) * Exact (X (J))
+       = To_Big_Real (Whole_Product (Model, X, I, J))
+   is
+   begin
+      if Model.Is_Integer (J) then
+         Lemma_Whole (Model.Linear.A (I, J));
+         Lemma_Whole (X (J));
+         Lemma_Same_Arithmetic
+           (Big (Int64 (Model.Linear.A (I, J))), Big (Int64 (X (J))));
+      else
+         pragma Assert (Exact (Model.Linear.A (I, J)) = 0.0);
+      end if;
+   end Lemma_Whole_Product;
+
+   --  A bound with a leeway of less than one is not large.
+   procedure Lemma_Small_Bound
+     (Bound : Bound_Float; Terms : Real; Tolerance : Tolerances)
+   with
+     Global => null,
+     Pre    => Terms >= 0.0
+       and then Close_Give (Bound, Terms, Tolerance) < 1.0,
+     Post   => abs Bound <= 2.0 ** 52
+   is
+      Least : constant Real := Exact (Tolerance_Value'First);
+      Size  : constant Real := Terms + abs Exact (Bound);
+   begin
+      Lemma_Times_Monotonic (Least, Exact (Tolerance.Rounding), Size);
+      Lemma_Times_Monotonic (abs Exact (Bound), Size, Least);
+      pragma Assert (Least * abs Exact (Bound) < 1.0);
+      if abs Bound > 2.0 ** 52 then
+         Lemma_Times_Monotonic (Exact (2.0 ** 52), abs Exact (Bound), Least);
+         pragma Assert (False);
+      end if;
+   end Lemma_Small_Bound;
+
+   procedure Theorem_Whole_Row
+     (Model : Mixed_Problem; X : Vector; I : Index; Tolerance : Tolerances)
+   is
+      V     : constant Real_Vector := Exact (X);
+      Size  : constant Real := Row_Size (Model.Linear.A, I, V, V'Last);
+      Value : constant Real := Row_Product (Model.Linear.A, I, V, V'Last);
+      Low   : constant Bound_Float := Model.Linear.Row_Min (I);
+      High  : constant Bound_Float := Model.Linear.Row_Max (I);
+      Sum   : Valid_Big_Integer;
+   begin
+      for J in 1 .. Model.Num_Vars loop
+         Lemma_Whole_Product (Model, X, I, J);
+         Lemma_Same_Arithmetic
+           (Whole_Sum (Model, X, I, J - 1), Whole_Product (Model, X, I, J));
+         pragma Assert (V (J) = Exact (X (J)));
+         pragma Loop_Invariant
+           (Row_Product (Model.Linear.A, I, V, J)
+              = To_Big_Real (Whole_Sum (Model, X, I, J)));
+      end loop;
+      Sum := Whole_Sum (Model, X, I, Model.Num_Vars);
+      pragma Assert (Value = To_Big_Real (Sum));
+      if Has_Upper (High) then
+         Lemma_Small_Bound (High, Size, Tolerance);
+         Lemma_Whole (High);
+         Lemma_Next (Sum, Big (Int64 (High)), Exact (High));
+         pragma Assert (Value <= Exact (High));
+      end if;
+      if Has_Lower (Low) then
+         Lemma_Small_Bound (Low, Size, Tolerance);
+         Lemma_Whole (Low);
+         Lemma_Next (Big (Int64 (Low)), Sum, Value);
+         pragma Assert (Value >= Exact (Low));
+      end if;
+   end Theorem_Whole_Row;
+
    -----------
    -- Nodes --
    -----------
@@ -294,81 +404,81 @@ is
       end loop;
    end Lemma_Same_Dot;
 
-   --  What satisfies the constraints exactly does so within Slack.
+   --  What satisfies the constraints exactly does so within Tolerance.
    procedure Lemma_Within
-     (Value : Real; Lower, Upper : Bound_Float; Slack : Real)
+     (Value : Real; Lower, Upper : Bound_Float; Tolerance : Real)
    with
      Global => null,
-     Pre    => Slack >= 0.0 and then Within (Value, Lower, Upper, 0.0),
-     Post   => Within (Value, Lower, Upper, Slack)
+     Pre    => Tolerance >= 0.0 and then Within (Value, Lower, Upper, 0.0),
+     Post   => Within (Value, Lower, Upper, Tolerance)
    is
       L : constant Real := Size_Of (Lower);
       U : constant Real := Size_Of (Upper);
    begin
       pragma Assert (L >= 0.0);
       pragma Assert (U >= 0.0);
-      Lemma_Times_Monotonic (0.0, Slack, L);
-      Lemma_Times_Monotonic (0.0, Slack, U);
+      Lemma_Times_Monotonic (0.0, Tolerance, L);
+      Lemma_Times_Monotonic (0.0, Tolerance, U);
    end Lemma_Within;
 
    procedure Lemma_In_Node
-     (Linear, Node : Dense_Problem; X : Real_Vector; Slack : Real)
+     (Linear, Node : Dense_Problem; X : Real_Vector; Tolerance : Real)
    with
      Global => null,
      Pre    => Is_Node_Of (Linear, Node)
        and then Is_Point (Linear, X)
        and then Is_Feasible (Linear, X, 0.0)
        and then Is_In_Box (Node.Lower, Node.Upper, X)
-       and then Slack >= 0.0,
-     Post   => Is_Feasible (Node, X, Slack)
+       and then Tolerance >= 0.0,
+     Post   => Is_Feasible (Node, X, Tolerance)
    is
    begin
       for J in 1 .. Node.Num_Vars loop
          pragma Assert (Within (X (J), Node.Lower (J), Node.Upper (J), 0.0));
-         Lemma_Within (X (J), Node.Lower (J), Node.Upper (J), Slack);
+         Lemma_Within (X (J), Node.Lower (J), Node.Upper (J), Tolerance);
          pragma Loop_Invariant
            (for all K in 1 .. J =>
-              Within (X (K), Node.Lower (K), Node.Upper (K), Slack));
+              Within (X (K), Node.Lower (K), Node.Upper (K), Tolerance));
       end loop;
       for I in 1 .. Node.Num_Rows loop
          Lemma_Same_Row (Linear.A, Node.A, I, X, Node.Num_Vars);
          Lemma_Within
            (Row_Product (Node.A, I, X, Node.Num_Vars),
-            Node.Row_Min (I), Node.Row_Max (I), Slack);
+            Node.Row_Min (I), Node.Row_Max (I), Tolerance);
          pragma Loop_Invariant
            (for all K in 1 .. I =>
               Within (Row_Product (Node.A, K, X, Node.Num_Vars),
-                      Node.Row_Min (K), Node.Row_Max (K), Slack));
+                      Node.Row_Min (K), Node.Row_Max (K), Tolerance));
       end loop;
    end Lemma_In_Node;
 
    procedure Theorem_Node
      (Linear, Node : Dense_Problem;
       Answer       : Solution;
-      Slack        : Tolerances;
+      Tolerance    : Tolerances;
       X            : Real_Vector)
    is
    begin
-      if Proves_Optimal (Node, Answer, Slack) then
+      if Proves_Optimal (Node, Answer, Tolerance) then
          Lemma_In_Node (Linear, Node, X, 0.0);
-         Theorem_Optimal (Node, Answer, Slack, X);
+         Theorem_Optimal (Node, Answer, Tolerance, X);
          Lemma_Same_Dot
            (Min_Cost (Linear), Min_Cost (Node), X, Linear.Num_Vars);
       end if;
-      if Proves_Infeasible (Node, Answer.Farkas, Slack) then
-         Lemma_In_Node (Linear, Node, X, Exact (Slack.Primal));
-         Theorem_Infeasible (Node, Answer.Farkas, Slack, X);
+      if Proves_Infeasible (Node, Answer.Farkas, Tolerance) then
+         Lemma_In_Node (Linear, Node, X, Exact (Tolerance.Primal));
+         Theorem_Infeasible (Node, Answer.Farkas, Tolerance, X);
       end if;
    end Theorem_Node;
 
    procedure Theorem_No_Ray
-     (Node : Dense_Problem; X, Ray : Vector; Slack : Tolerances)
+     (Node : Dense_Problem; X, Ray : Vector; Tolerance : Tolerances)
    is
       C : constant Real_Vector := Min_Cost (Node);
       R : constant Real_Vector := Exact (Ray);
    begin
       if Has_All_Bounds (Node)
-        and then Proves_Unbounded (Node, X, Ray, Slack)
+        and then Proves_Unbounded (Node, X, Ray, Tolerance)
       then
          pragma Assert (for all J in 1 .. Node.Num_Vars => R (J) = 0.0);
          for J in 1 .. Node.Num_Vars loop
@@ -445,17 +555,17 @@ is
    end Theorem_Rounded_Box;
 
    function Has_Node_Bound
-     (Model  : Mixed_Problem;
-      Node   : Dense_Problem;
-      Answer : Solution;
-      Slack  : Tolerances;
-      P      : Point) return Boolean
+     (Model     : Mixed_Problem;
+      Node      : Dense_Problem;
+      Answer    : Solution;
+      Tolerance : Tolerances;
+      P         : Point) return Boolean
    with
      Global => null,
      Pre    => Is_Node_Of (Model.Linear, Node)
        and then Same_Shape (Node, Answer)
        and then Has_All_Bounds (Node)
-       and then Proves_Optimal (Node, Answer, Slack)
+       and then Proves_Optimal (Node, Answer, Tolerance)
        and then Is_Solution (Model, P)
        and then Is_In_Box (Node.Lower, Node.Upper, P.X),
      Post   => Has_Node_Bound'Result
@@ -463,26 +573,26 @@ is
                   >= Oriented (Model.Linear.Sense, Answer.Dual_Bound)
    is
    begin
-      Theorem_Node (Model.Linear, Node, Answer, Slack, P.X);
+      Theorem_Node (Model.Linear, Node, Answer, Tolerance, P.X);
       return True;
    end Has_Node_Bound;
 
    procedure Theorem_Node_Bound
-     (Model  : Mixed_Problem;
-      Node   : Dense_Problem;
-      Answer : Solution;
-      Slack  : Tolerances)
+     (Model     : Mixed_Problem;
+      Node      : Dense_Problem;
+      Answer    : Solution;
+      Tolerance : Tolerances)
    is
    begin
       if Is_Node_Of (Model.Linear, Node)
         and then Has_All_Bounds (Node)
-        and then Proves_Optimal (Node, Answer, Slack)
+        and then Proves_Optimal (Node, Answer, Tolerance)
       then
          pragma Assert
            (for all P in Every_Point =>
               (if Is_Solution (Model, P)
                  and then Is_In_Box (Node.Lower, Node.Upper, P.X)
-               then Has_Node_Bound (Model, Node, Answer, Slack, P)));
+               then Has_Node_Bound (Model, Node, Answer, Tolerance, P)));
          pragma Assert
            (for all P in Every_Point =>
               (if Is_Solution (Model, P)
@@ -535,49 +645,85 @@ is
    end Theorem_Whole_Bound;
 
    function Is_Outside
-     (Model  : Mixed_Problem;
-      Node   : Dense_Problem;
-      Answer : Solution;
-      Slack  : Tolerances;
-      P      : Point) return Boolean
+     (Model     : Mixed_Problem;
+      Node      : Dense_Problem;
+      Answer    : Solution;
+      Tolerance : Tolerances;
+      P         : Point) return Boolean
    with
      Global => null,
      Pre    => Is_Node_Of (Model.Linear, Node)
        and then Same_Shape (Node, Answer)
        and then Has_All_Bounds (Node)
-       and then Proves_Infeasible (Node, Answer.Farkas, Slack)
+       and then Proves_Infeasible (Node, Answer.Farkas, Tolerance)
        and then Is_Solution (Model, P),
      Post   => Is_Outside'Result
        and then not Is_In_Box (Node.Lower, Node.Upper, P.X)
    is
    begin
       if Is_In_Box (Node.Lower, Node.Upper, P.X) then
-         Theorem_Node (Model.Linear, Node, Answer, Slack, P.X);
+         Theorem_Node (Model.Linear, Node, Answer, Tolerance, P.X);
       end if;
       return True;
    end Is_Outside;
 
    procedure Theorem_Empty_Node
-     (Model  : Mixed_Problem;
-      Node   : Dense_Problem;
-      Answer : Solution;
-      Slack  : Tolerances)
+     (Model     : Mixed_Problem;
+      Node      : Dense_Problem;
+      Answer    : Solution;
+      Tolerance : Tolerances)
    is
    begin
       if Is_Node_Of (Model.Linear, Node)
         and then Has_All_Bounds (Node)
-        and then Proves_Infeasible (Node, Answer.Farkas, Slack)
+        and then Proves_Infeasible (Node, Answer.Farkas, Tolerance)
       then
          pragma Assert
            (for all P in Every_Point =>
               (if Is_Solution (Model, P)
-               then Is_Outside (Model, Node, Answer, Slack, P)));
+               then Is_Outside (Model, Node, Answer, Tolerance, P)));
          pragma Assert
            (for all P in Every_Point =>
               (if Is_Solution (Model, P)
                then not Is_In_Box (Node.Lower, Node.Upper, P.X)));
       end if;
    end Theorem_Empty_Node;
+
+   function Is_Out_Of_Node
+     (Model : Mixed_Problem; Node : Dense_Problem; I : Index; P : Point)
+      return Boolean
+   with
+     Global => null,
+     Pre    => Is_Node_Of (Model.Linear, Node)
+       and then Has_All_Bounds (Node)
+       and then I <= Node.Num_Rows and then Is_Out_Of_Reach (Node, I)
+       and then Is_Solution (Model, P),
+     Post   => Is_Out_Of_Node'Result
+       and then not Is_In_Box (Node.Lower, Node.Upper, P.X)
+   is
+   begin
+      if Is_In_Box (Node.Lower, Node.Upper, P.X) then
+         Lemma_In_Node (Model.Linear, Node, P.X, 0.0);
+         Theorem_Out_Of_Reach (Node, I, P.X);
+      end if;
+      return True;
+   end Is_Out_Of_Node;
+
+   procedure Theorem_Broken_Row
+     (Model : Mixed_Problem; Node : Dense_Problem; I : Index)
+   is
+   begin
+      if Is_Node_Of (Model.Linear, Node) and then Has_All_Bounds (Node) then
+         pragma Assert
+           (for all P in Every_Point =>
+              (if Is_Solution (Model, P)
+               then Is_Out_Of_Node (Model, Node, I, P)));
+         pragma Assert
+           (for all P in Every_Point =>
+              (if Is_Solution (Model, P)
+               then not Is_In_Box (Node.Lower, Node.Upper, P.X)));
+      end if;
+   end Theorem_Broken_Row;
 
    function Is_In_A_Half
      (Model : Mixed_Problem; J : Index; Split : Finite_Float; P : Point)

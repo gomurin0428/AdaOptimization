@@ -86,7 +86,7 @@ is
    procedure Run
      (Model          : Dense_Problem;
       S              : in out State;
-      Slack          : Slack_Size;
+      Tolerance      : Small_Number;
       Use_Dual       : Boolean;
       Max_Iterations : Natural;
       Count          : in out Natural;

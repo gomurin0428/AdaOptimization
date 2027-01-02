@@ -14,8 +14,9 @@ on:
 permissions:
   contents: read
 
+# A change of main does not stop the weekly run with its new problems.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 env:

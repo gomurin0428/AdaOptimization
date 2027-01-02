@@ -1,12 +1,25 @@
---  The library, as a static library. A project that uses it names it in a
---  with clause; Alire does that by itself (alire.toml).
+--  The library. A project that uses it names it in a with clause; Alire does
+--  that by itself (alire.toml).
 library project Optimization is
    for Languages use ("Ada");
    for Source_Dirs use ("src");
-   for Object_Dir use "build/obj";
-   for Library_Dir use "build/lib";
    for Library_Name use "ada_optimization";
-   for Library_Kind use "static";
+
+   --  "static-pic" is for a shared library that takes this one in, and
+   --  "relocatable" makes this one shared itself. The C API has a project of
+   --  its own, optimization_c.gpr.
+   type Library_Kind_Name is ("static", "static-pic", "relocatable");
+   Library_Type : Library_Kind_Name := external ("LIBRARY_TYPE", "static");
+   for Library_Kind use Library_Type;
+
+   case Library_Type is
+      when "static" =>
+         for Object_Dir use "build/obj";
+         for Library_Dir use "build/lib";
+      when others =>
+         for Object_Dir use "build/obj-" & Library_Type;
+         for Library_Dir use "build/lib-" & Library_Type;
+   end case;
 
    --  "proved", the default, checks the preconditions of the public packages
    --  at run time and nothing else, since GNATprove proves the rest; "all"

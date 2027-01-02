@@ -1,8 +1,7 @@
 pragma Ada_2022;
 
 with Optimization.Certificates;
-with Optimization.Linalg;
-with Optimization.Spec;
+with Optimization.Linalg_Tests;
 with Optimization.Types;
 with Sample_Problems;
 with Test_Support;
@@ -194,21 +193,210 @@ package body Certificate_Tests is
          Check (not Verify_Unbounded (Model, Answer),
                 Name & ": proved by the opposite");
          Answer.Ray := Ray;
-         Model.Upper (1) := X (1) + 1.0E6;
+         if Ray (1) > 0.0 then
+            Model.Upper (1) := X (1) + 1.0E6;
+         else
+            Model.Lower (1) := X (1) - 1.0E6;
+         end if;
          Check (not Verify_Unbounded (Model, Answer),
                 Name & ": proved across a bound");
-         Model.Upper (1) := No_Bound;
+         if Ray (1) > 0.0 then
+            Model.Upper (1) := No_Bound;
+         else
+            Model.Lower (1) := -No_Bound;
+         end if;
          if Has_Lower (Model.Lower (1)) then
             Answer.X (1) := Model.Lower (1) - 1.0;
             Check (not Verify_Unbounded (Model, Answer),
-                   Name & ": proved from a point outside the bounds");
+                   Name & ": proved from a point below the bounds");
+         end if;
+         if Has_Upper (Model.Upper (1)) then
+            Answer.X (1) := Model.Upper (1) + 1.0;
+            Check (not Verify_Unbounded (Model, Answer),
+                   Name & ": proved from a point above the bounds");
          end if;
       end;
    end Try_Unbounded;
 
+   --  Whole numbers of up to ten digits in all: a row is right, or wrong by
+   --  one at least, which no tolerance may hide.
+   procedure Try_Row (Number : Positive) is
+      subtype Whole is Long_Long_Integer;
+   begin
+      Seed (Number);
+      declare
+         N           : constant Index := Int (1, 7);
+         Name        : constant String := "a row" & Number'Image;
+         Size        : constant Positive := 10 ** Int (0, 8);
+         Model       : Dense_Problem (N, 1);
+         X           : Vector (1 .. N);
+         A           : Integer;
+         Value       : Whole := 0;
+         Least, Most : Whole := 0;  --  within the bounds of the variables
+         Low, High   : Whole;       --  the bounds of the row
+      begin
+         for J in X'Range loop
+            A := (if Chance (20) then 0 else Int (-Size, Size));
+            Model.A (1, J) := Long_Float (A);
+            X (J) := Long_Float (Int (-9, 9));
+            Model.Lower (J) := X (J) - Long_Float (Int (0, 2));
+            Model.Upper (J) := X (J) + Long_Float (Int (0, 2));
+            Value := Value + Whole (A) * Whole (X (J));
+            Least := Least + Whole'Min (Whole (A) * Whole (Model.Lower (J)),
+                                        Whole (A) * Whole (Model.Upper (J)));
+            Most := Most + Whole'Max (Whole (A) * Whole (Model.Lower (J)),
+                                      Whole (A) * Whole (Model.Upper (J)));
+            if A = 0 and then Chance (50) then
+               Model.Lower (J) := -No_Bound;
+               Model.Upper (J) := No_Bound;
+            end if;
+         end loop;
+         Low := (if Chance (50) then Value else Most) + Whole (Int (-2, 2));
+         High := (if Chance (50) then Value else Least) + Whole (Int (-2, 2));
+         Model.Row_Min := [Long_Float (Low)];
+         Model.Row_Max := [Long_Float (High)];
+         Check (Verify_Row (Model, X, 1, Default_Tolerances)
+                  = (Value in Low .. High),
+                Name & ": holds");
+         Check (Verify_Out_Of_Reach (Model, 1, Default_Tolerances)
+                  = (Most < Low or else Least > High),
+                Name & ": out of reach");
+
+         --  A bound that is absent does not count.
+         Model.Row_Min := [-No_Bound];
+         Check (Verify_Row (Model, X, 1, Default_Tolerances)
+                  = (Value <= High)
+                and then Verify_Out_Of_Reach (Model, 1, Default_Tolerances)
+                  = (Least > High),
+                Name & ": no lower bound");
+         Model.Row_Min := [Long_Float (Low)];
+         Model.Row_Max := [No_Bound];
+         Check (Verify_Row (Model, X, 1, Default_Tolerances)
+                  = (Value >= Low)
+                and then Verify_Out_Of_Reach (Model, 1, Default_Tolerances)
+                  = (Most < Low),
+                Name & ": no upper bound");
+         Model.Row_Min := [-No_Bound];
+         Check (Verify_Row (Model, X, 1, Default_Tolerances)
+                and then
+                  not Verify_Out_Of_Reach (Model, 1, Default_Tolerances),
+                Name & ": no bound");
+      end;
+   end Try_Row;
+
+   --  Of a point that is the only one left, one of the two is True, whatever
+   --  the numbers are.
+   procedure Try_Last_Point (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N     : constant Index := Int (1, 7);
+         Name  : constant String := "the last point" & Number'Image;
+         Model : Dense_Problem (N, 1);
+         X     : Vector (1 .. N);
+         Sum   : Long_Float := 0.0;
+         Size  : Long_Float := 1.0;
+         Step  : Long_Float;
+      begin
+         for J in X'Range loop
+            Model.A (1, J) := (2.0 * Real - 1.0) * 10.0 ** Int (-3, 8);
+            X (J) := (2.0 * Real - 1.0) * 10.0 ** Int (-3, 3);
+            Model.Lower (J) := X (J);
+            Model.Upper (J) := X (J);
+            Sum := Sum + Model.A (1, J) * X (J);
+            Size := Size + abs (Model.A (1, J) * X (J));
+         end loop;
+         Step := Size * Real * 10.0 ** Int (-17, 0);
+         if Chance (50) then
+            Model.Row_Min := [Sum + Step];
+         else
+            Model.Row_Max := [Sum - Step];
+         end if;
+         Check (Verify_Row (Model, X, 1, Default_Tolerances)
+                or else Verify_Out_Of_Reach (Model, 1, Default_Tolerances),
+                Name & ": neither inside nor outside");
+      end;
+   end Try_Last_Point;
+
    -----------------
    -- Small cases --
    -----------------
+
+   --  How far a row lets a point be beyond its bound: 1.0E-7, and 1.0E-11 of
+   --  the sizes of its terms and of the bound
+   procedure Test_Rows is
+      Model : Dense_Problem (2, 1);
+
+      --  A point with the value Bound + Excess: as the only one that the
+      --  bounds of its variable leave, too, and with the opposite signs
+      procedure Try
+        (Bound, Excess : Long_Float; Holds, Is_Out : Boolean)
+      is
+         One  : Dense_Problem (1, 1);
+         X    : Vector (1 .. 1);
+         Name : constant String :=
+           "a value" & Excess'Image & " beyond" & Bound'Image;
+      begin
+         for Sign in 0 .. 1 loop
+            for Is_Least in Boolean loop
+               X (1) := (if Is_Least then -(Bound + Excess)
+                         else Bound + Excess);
+               One.A := [[1.0]];
+               if Sign = 1 then
+                  X (1) := -X (1);
+                  One.A := [[-1.0]];
+               end if;
+               One.Lower (1) := X (1);
+               One.Upper (1) := X (1);
+               One.Row_Min := [(if Is_Least then -Bound else -No_Bound)];
+               One.Row_Max := [(if Is_Least then No_Bound else Bound)];
+               Check
+                 (Verify_Row (One, X, 1, Default_Tolerances) = Holds, Name);
+               Check
+                 (Verify_Out_Of_Reach (One, 1, Default_Tolerances) = Is_Out,
+                  Name & " that nothing else is left of");
+            end loop;
+         end loop;
+      end Try;
+   begin
+      Try (0.0, 4.9E-8, Holds => True, Is_Out => False);
+      Try (0.0, 5.1E-8, Holds => True, Is_Out => True);
+      Try (0.0, 9.9E-8, Holds => True, Is_Out => True);
+      Try (0.0, 1.01E-7, Holds => False, Is_Out => True);
+      Try (2.0E7, 1.9E-4, Holds => True, Is_Out => False);
+      Try (2.0E7, 2.1E-4, Holds => True, Is_Out => True);
+      Try (2.0E7, 3.9E-4, Holds => True, Is_Out => True);
+      Try (2.0E7, 4.1E-4, Holds => False, Is_Out => True);
+
+      --  Two things with one unit too much in all: for the tolerance that is
+      --  relative to the bound, both fit.
+      Model.A := [[1.0E7, 10_000_001.0]];
+      Model.Row_Max := [2.0E7];
+      Model.Upper := [1.0, 1.0];
+      Check (Verify_Feasible (Model, [1.0, 1.0])
+             and then
+               not Verify_Row (Model, [1.0, 1.0], 1, Default_Tolerances)
+             and then Verify_Row (Model, [0.0, 1.0], 1, Default_Tolerances),
+             "one unit too much");
+      Check (not Verify_Out_Of_Reach (Model, 1, Default_Tolerances),
+             "room for one of them");
+      Model.Lower := [1.0, 1.0];
+      Check (Verify_Out_Of_Reach (Model, 1, Default_Tolerances),
+             "no room for both");
+      Model.Lower := [-No_Bound, 1.0];
+      Check (not Verify_Out_Of_Reach (Model, 1, Default_Tolerances),
+             "room, without a lower bound");
+
+      --  The largest numbers there are
+      Model.A := [[1.0E15, 1.0E15]];
+      Model.Lower := [1.0E19, 1.0E19];
+      Model.Upper := [1.0E19, 1.0E19];
+      Check (Verify_Out_Of_Reach (Model, 1, Default_Tolerances)
+             and then
+               not Verify_Row (Model, [1.0E150, 1.0E150], 1,
+                               Default_Tolerances),
+             "a row of huge numbers");
+   end Test_Rows;
 
    --  Minimize X (1) + X (2) subject to X (1) + 2 X (2) >= 3: X = (0, 1.5)
    procedure Test_Limits is
@@ -243,15 +431,34 @@ package body Certificate_Tests is
       Get_Dual_Bound (Model, [0.75], 1.0E-7, Bound, Proved);
       Check (not Proved, "a bound from prices that are too high");
 
+      --  The least X (1) + 2 X (2) is -15 if both are at least -5, whatever
+      --  upper bound the row has: a price of 1 for the lower bound that it
+      --  lacks would prove 0.
+      Model.Cost := [1.0, 2.0];
+      Model.Lower := [-5.0, -5.0];
+      Model.Row_Min := [-No_Bound];
+      Model.Row_Max := [3.0];
+      Get_Dual_Bound (Model, [0.0], 1.0E-7, Bound, Proved);
+      Check (Proved and then Bound in -15.0 - 1.0E-12 .. -15.0,
+             "a dual bound from the variables alone");
+      Get_Dual_Bound (Model, [1.0], 1.0E-7, Bound, Proved);
+      Check (not Proved, "a bound from an absent lower bound");
+
       --  Values that rounding decides about are not accepted: the sum
       --  0.1 + 0.2 of the floating-point numbers is not 0.3.
       Model.Cost := [1.0, 1.0];
       Model.A := [[1.0, 1.0]];
-      Model.Row_Min := [-No_Bound];
+      Model.Row_Max := [No_Bound];
       Check (Verify_Objective (Model, [0.1, 0.2], 0.3, 1.0E-14),
              "a sum within the tolerance");
       Check (not Verify_Objective (Model, [0.1, 0.2], 0.3 + 1.0E-13, 1.0E-14),
              "a sum outside of the tolerance");
+
+      --  Where there is no bound, a value may be larger than one can be.
+      Model.Lower := [-No_Bound, -No_Bound];
+      Check (Verify_Feasible (Model, [1.0E22, 0.0])
+             and then Verify_Feasible (Model, [-1.0E22, 0.0]),
+             "a point that is far away");
 
       --  The largest numbers there are do not overflow.
       Model.Cost := [1.0E15, -1.0E15];
@@ -260,6 +467,36 @@ package body Certificate_Tests is
       Certify (Model, Answer);
       Check (Answer.Status = Numerical_Difficulties, "huge numbers");
    end Test_Limits;
+
+   --  The multipliers of other solvers are often not quite zero where they
+   --  should be. One that would need an absent bound is taken for zero.
+   procedure Test_Noise is
+      Model  : Dense_Problem (2, 2);
+      Answer : Solution (2, 2);
+      Sign   : Long_Float;
+   begin
+      --  The least X (1) + X (2) with X (1) + 2 X (2) >= 3, and a second row
+      --  with one bound that X = (0, 1.5) is far from
+      Model.A := [[1.0, 2.0], [1.0, 0.0]];
+      Model.Row_Min (1) := 3.0;
+      Answer.X := [0.0, 1.5];
+      for Sense in Objective_Sense loop
+         Sign := (if Sense = Minimize then 1.0 else -1.0);
+         Model.Sense := Sense;
+         Model.Cost := [Sign, Sign];
+         for Is_Least in Boolean loop
+            Model.Row_Min (2) := (if Is_Least then -5.0 else -No_Bound);
+            Model.Row_Max (2) := (if Is_Least then No_Bound else 5.0);
+            Answer.Row_Dual :=
+              [0.5 * Sign, (if Is_Least then -Sign else Sign) * 1.0E-20];
+            Certify (Model, Answer);
+            Check (Answer.Status = Optimal_Verified
+                   and then Answer.Row_Dual = [0.5 * Sign, 0.0],
+                   "a multiplier that is almost zero, " & Sense'Image
+                   & Is_Least'Image);
+         end loop;
+      end loop;
+   end Test_Noise;
 
    --  Numbers so different in size that a small part of one is more than all
    --  of another: a tolerance must not hide that a claim is wrong.
@@ -403,181 +640,26 @@ package body Certificate_Tests is
              "down to a bound");
    end Test_Nonconvex;
 
-   --  The enclosures behind all of it. The test build does not run the
-   --  postconditions of Optimization.Linalg, so that they are repeated here.
-   procedure Test_Enclosures is
-      use Optimization.Linalg;
-      use type Spec.Real;
-
-      --  Now and then, a product is too small for all or any of its digits.
-      function Any return Finite_Float is
-        ((Real - 0.5)
-           * 10.0 ** (if Chance (10) then Int (-180, -140)
-                      else Int (-20, 20)));
-
-      E, Before : Enclosure;
-      A, B      : Finite_Float;
-      R, Q      : Radius;
-      N         : constant := 5;
-      M         : Matrix (1 .. N, 1 .. N);
-      X         : Vector (1 .. N);
-      C         : Coeff_Vector (1 .. N);
-   begin
-      for Number in 1 .. 60 loop
-         E := Enclosure_Of (Any);
-         for K in 1 .. 5 loop
-            Before := E;
-            A := Any;
-            B := Any;
-            Add_Product (E, A, B);
-            Check (E.Valid, "a sum of products out of range");
-            pragma Assert
-              (Has_Added (E, Before, Spec.Exact (A) * Spec.Exact (B)));
-         end loop;
-         Check (E.Rad <= 1.0E-13 * 10.0 ** 41, "a radius without measure");
-         Check (Lower_End (E) <= E.Mid - E.Rad, "a lower end that is higher");
-         pragma Assert
-           (Spec.Exact (Lower_End (E))
-              <= Spec.Exact (E.Mid) - Spec.Exact (E.Rad));
-
-         Before := E;
-         R := abs Any;
-         Q := abs Any;
-         Widen (E, R, Q);
-         pragma Assert
-           (Spec.Exact (E.Rad)
-              >= Spec.Exact (Before.Rad) + Spec.Exact (R) * Spec.Exact (Q));
-         pragma Assert
-           (Spec.Exact (Product_Down (R, Q))
-              <= Spec.Exact (R) * Spec.Exact (Q));
-         Check (Product_Down (R, Q) >= R * Q * (1.0 - 1.0E-14)
-                or else R * Q <= 1.0E-280,
-                "a product that is much too small");
-
-         E := Enclosure_Of (1.0);
-         Add_Scaled (E, A, Before);
-         pragma Assert
-           (abs (Spec.Exact (E.Mid) - 1.0
-                   - Spec.Exact (A) * Spec.Exact (Before.Mid))
-              + abs Spec.Exact (A) * Spec.Exact (Before.Rad)
-            <= Spec.Exact (E.Rad));
-
-         --  Sums of products of arrays
-         for I in 1 .. N loop
-            X (I) := Any;
-            C (I) := (Real - 0.5) * 10.0 ** Int (-10, 10);
-            for J in 1 .. N loop
-               M (I, J) := (Real - 0.5) * 10.0 ** Int (-10, 10);
-            end loop;
-         end loop;
-         E := Enclosure_Of (0.0);
-         Add_Dot (E, Maximize, C, X);
-         pragma Assert
-           (Encloses
-              (E, Spec.Dot (Spec.Oriented (Maximize, C), Spec.Exact (X), N)));
-         E := Enclosure_Of (0.0);
-         Add_Row_Product (E, M, 2, X);
-         pragma Assert
-           (Encloses (E, Spec.Row_Product (M, 2, Spec.Exact (X), N)));
-         E := Enclosure_Of (0.0);
-         Subtract_Column_Product (E, M, 3, Minimize, X);
-         pragma Assert
-           (Encloses
-              (E,
-               0.0 - Spec.Column_Product
-                       (M, 3, Spec.Oriented (Minimize, X), N)));
-      end loop;
-   end Test_Enclosures;
-
-   --  Nothing is known about a value that may have left the range. Each of
-   --  these goes past one limit only.
-   procedure Test_Range is
-      use Optimization.Linalg;
-
-      Last : constant Finite_Float := Finite_Float'Last;
-      E    : Enclosure;
-      Sign : Finite_Float := 1.0;
-
-      --  Is E + A * B in range?
-      function Has_Sum
-        (Mid : Finite_Float; Rad : Radius; A, B : Finite_Float) return Boolean
-      is
-         Next : Enclosure := (Mid, Rad, Valid => True);
-      begin
-         Add_Product (Next, A, B);
-         return Next.Valid;
-      end Has_Sum;
-
-      --  Is a radius that grows by A * B?
-      function Has_Radius (Rad, A, B : Radius) return Boolean is
-         Next : Enclosure := (1.0, Rad, Valid => True);
-      begin
-         Widen (Next, A, B);
-         return Next.Valid;
-      end Has_Radius;
-   begin
-      for Number in 1 .. 2 loop
-         Check (Has_Sum (0.4 * Sign * Last, 0.0, 0.5 * Sign * Last, 1.0),
-                "a large sum");
-         Check (not Has_Sum (0.9 * Sign * Last, 0.0, 0.9 * Sign * Last, 1.0),
-                "a sum beyond the range");
-         Check (not Has_Sum (-Sign * Last, 0.0, 1.5E75 * Sign, 1.0E75),
-                "a product beyond the range in a sum within it");
-         Check (not Has_Sum (0.0, Last, Sign, 1.0),
-                "a sum with a radius beyond the range");
-         Sign := -1.0;
-      end loop;
-
-      Check (Has_Radius (0.4 * Last, 0.5 * Last, 1.0), "a large radius");
-      Check (not Has_Radius (0.0, 1.0E100, 1.0E100),
-             "a product beyond the range as a radius");
-      Check (not Has_Radius (0.0, Last, 1.0),
-             "a product that leaves the range when it is rounded up");
-      Check (not Has_Radius (0.9 * Last, 0.9 * Last, 1.0),
-             "a radius beyond the range");
-
-      Check (Product_Down (1.0E100, 1.0E100) = Last,
-             "the lower end of a product beyond the range");
-      Check (Product_Down (1.0E-200, 1.0E-200) = 0.0,
-             "the lower end of a product too small for a float");
-
-      --  What is unknown stays so, and so does all that contains it.
-      for Is_Known in Boolean loop
-         E := (2.0, 1.0, Valid => Is_Known);
-         Check (Opposite (E).Valid = Is_Known
-                and then Surely_Nonnegative (E) = Is_Known, "its sign");
-         Add_Product (E, 1.0, 1.0);
-         Check (E.Valid = Is_Known, "a product more");
-         Widen (E, 1.0, 1.0);
-         Check (E.Valid = Is_Known, "a wider radius");
-         for Is_Added_Known in Boolean loop
-            E.Valid := Is_Known;
-            Add_Scaled (E, 1.0, (2.0, 1.0, Valid => Is_Added_Known));
-            Check (E.Valid = (Is_Known and then Is_Added_Known),
-                   "another enclosure more");
-         end loop;
-      end loop;
-      Check (not Surely_Nonnegative ((1.0, 2.0, Valid => False)),
-             "the sign of an unknown value that could be negative");
-   end Test_Range;
-
    procedure Try (Number : Positive) is
    begin
       Try_Planted (Number);
       Try_Planted_QP (Number);
       Try_Infeasible (Number);
       Try_Unbounded (Number);
+      Try_Row (Number);
+      Try_Last_Point (Number);
    end Try;
 
    procedure Run is
    begin
       Seed (1);
       Test_Limits;
+      Test_Noise;
+      Test_Rows;
       Test_Sizes;
       Test_Quadratic_Form;
       Test_Nonconvex;
-      Test_Enclosures;
-      Test_Range;
+      Linalg_Tests.Run;
       for Number in 1 .. (if Checks_Contracts then 20 else 5000) loop
          Try (Number);
       end loop;

@@ -6,7 +6,8 @@
   holds for the callers that test its contracts (tests/proof).
 - The specification packages (Optimization.Spec and below) are ghost and do
   not depend on the code that is proved against them.
-- The C header says the same as the Ada types.
+- The C header says the same as the Ada types, and the module-definition file
+  for Visual C++ has all its functions.
 - Lines are at most 79 characters long, and the comment boxes are closed.
 
 Usage: check_sources.py [--fix]   (--fix closes the comment boxes)
@@ -165,6 +166,12 @@ def check_header() -> None:
                          header).group(1)
         if float(text) != ada_number(name):
             fail(path, 1, f"ADAOPT_{macro} is not {name}")
+
+    exports = ROOT / "src/c_api/adaoptimization.def"
+    functions = re.findall(r"^ADAOPT_API[\s\w]*\b(adaopt_\w+)\(", header, re.M)
+    if exports.read_text(encoding="utf-8").partition("EXPORTS")[2].split() \
+            != functions or not functions:
+        fail(exports, 1, "not the functions of the C header")
 
 
 def main() -> int:

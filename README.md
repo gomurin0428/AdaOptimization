@@ -7,7 +7,7 @@
 
 Optimization solvers in pure Ada 2022, for programs that have to trust the answer: assignments and network flows, linear programs, mixed-integer linear programs and convex quadratic programs.
 
-- **No wrong "optimal".** Every answer comes with a certificate, such as dual prices or a Farkas proof, and a separate checker has accepted it. GNATprove proves that the checker is right in exact real arithmetic, rounding errors included.
+- **No wrong "optimal".** Every verified answer comes with a certificate, such as dual prices or a Farkas proof, that a separate checker has accepted. GNATprove proves that the checker is right in exact real arithmetic, rounding errors included. If a variable lacks a bound, what it proves is true of your problem, or of one whose coefficients differ from yours by at most [one part in 10¹¹](docs/formulations.md#an-optimal-answer).
 - **Proved free of run-time errors.** The solvers are SPARK, and GNATprove proves the code that runs: no overflow, no index out of range, no NaN, and an end after a number of steps that you set. There is no `pragma Assume` and no justified message.
 - **Made for devices.** No heap, no recursion, about 2 KiB of stack for any problem size. You declare all memory, and an unlucky problem ends with a status, not with an exception.
 - **No dependencies** but the GNAT runtime. A C API comes as a shared library.
@@ -20,7 +20,7 @@ AdaOptimization is meant for small and medium problems with dense matrices, up t
 |---|---|---|---|
 | `Optimization.Flow` | Assignment, minimum-cost flow, transportation, in 64-bit integers | Successive shortest paths | No other solution is cheaper. Exact, without tolerances |
 | `Optimization.LP` | Linear programs with bounds on variables and rows | Revised simplex, dual and primal | No feasible point is better by more than the gap (1.0E-7 by default); or there is none; or the objective improves without limit |
-| `Optimization.MIP` | Linear programs with whole-number variables; builders for knapsack, lot assignment and cutting stock | Branch and bound over a node pool of fixed size | The same, with variables that are whole numbers exactly. That the search leaves nothing out is proved if every variable has two bounds, and tested for other problems |
+| `Optimization.MIP` | Linear programs with whole-number variables; builders for knapsack, lot assignment and cutting stock | Branch and bound over a node pool of fixed size | The same, with variables that are whole numbers exactly. A row of whole numbers only, such as the limit of a knapsack, [holds exactly](docs/formulations.md#mixed-integer-linear-programs-optimizationmip). That the search leaves nothing out is proved if every variable has two bounds, and tested for other problems |
 | `Optimization.QP` | Convex quadratic programs, with warm starts for model predictive control | Primal active set | The KKT conditions hold, so that no feasible point is better by more than the gap |
 | `Optimization.Certificates` | Answers of these or any other solvers | Arithmetic with proved error bounds | What the checker accepts is true |
 
@@ -87,13 +87,20 @@ With [Alire](https://alire.ada.dev), once version 0.1.0 is in its index:
 alr with optimization
 ```
 
-Without it, add `with "path/to/AdaOptimization/optimization.gpr";` to your project file. GNAT 14 or later is needed. Your own project can be Ada 2012; the library's units switch to Ada 2022 by themselves.
+Without it, add `with "path/to/AdaOptimization/optimization.gpr";` to your project file. Your own project can be Ada 2012; the library's units switch to Ada 2022 by themselves.
+
+GNAT 14.2 or later is needed, with a runtime that has `Ada.Numerics.Big_Numbers`, because the contracts are written with it. Your program only contains it if you compile with `-gnata`.
 
 Every solver takes a problem, a workspace and a place for the answer, all declared by you with the size of the problem. On a small target, put them into static memory: nothing else is used but about 2 KiB of stack.
 
 If your own code is in SPARK, you can prove more with the answers: [tests/proof/callers.ads](tests/proof/callers.ads) shows what follows from each status, such as that no other point is better.
 
-Preconditions, which compare the sizes, are checked in every build. `-XADAOPT_CONTRACT_CHECKS=all` also runs the other contracts, in exact arithmetic: useful in tests, and slow.
+Preconditions, which compare the sizes, are checked in every build. `-XADAOPT_CONTRACT_CHECKS=all` also runs the other contracts, in exact arithmetic: useful in tests, and slow. Assertions of your own that call functions of `Optimization.Spec` need it too, if they are to run: the normal build of the library has no code for these functions, so that your program would not link. In the `alire.toml` of your project, it is
+
+```toml
+[gpr-set-externals]
+ADAOPT_CONTRACT_CHECKS = "all"
+```
 
 ## Using it from C and other languages
 
@@ -124,7 +131,17 @@ int main(void)
 }
 ```
 
-The functions check their arguments (null pointers, sizes, NaN), allocate nothing and use no memory but what you pass to them, so that several threads can solve at the same time. [tests/csharp/AdaOptimization.cs](tests/csharp/AdaOptimization.cs) declares them for C#, and [tests/differential/adaopt.py](tests/differential/adaopt.py) for Python.
+```sh
+cc example.c -Isrc/c_api -Lbuild/c-lib -ladaoptimization -o example
+```
+
+The library is called `libadaoptimization.so` on Linux, `.dylib` on macOS and `.dll` on Windows. When the program starts, the system has to find it: put it beside the program on Windows, or its folder into `LD_LIBRARY_PATH` on Linux or `DYLD_LIBRARY_PATH` on macOS. Visual C++ also needs an import library, which this command makes:
+
+```bat
+lib /def:src\c_api\adaoptimization.def /machine:x64 /out:adaoptimization.lib
+```
+
+The functions check their arguments (null pointers, sizes, NaN), allocate nothing and use no memory but what you pass to them, so that several threads can solve at the same time. For Python, [tests/differential/adaopt.py](tests/differential/adaopt.py) declares all the solvers, and for C#, [tests/csharp/AdaOptimization.cs](tests/csharp/AdaOptimization.cs) those for linear programs, quadratic programs and assignments.
 
 ## How fast
 
@@ -162,7 +179,8 @@ Linear programs use sparse factors of the basis, so that a step takes much less 
 
 - Dense matrices: memory is about 8 bytes for each pair of a row and a variable, a few times over, and 2 KB for each row of a linear program. `Optimization.Sparse` reads compressed columns, but makes them dense.
 - The certificates of the floating-point solvers have tolerances. A point may violate a constraint by one part in 10⁷. If a variable has no bound, an answer is exact for your problem or for one that differs from it by at most one part in 10¹¹ in the coefficients. Badly scaled problems, with coefficients from 1.0E-6 to 1.0E+6 for example, can end with `Numerical_Difficulties`.
-- `Optimization.QP` relies on you for a positive semidefinite `Q`. It notices most others, but not all.
+- Give a variable the bounds that it really has, or none. From about 1.0E9 in a linear program and 1.0E7 in a quadratic one, a bound that only means "none" makes the rounding errors in the proof so large that answers cannot be verified. 1.0E20 or more counts as no bound.
+- `Optimization.QP` relies on you for a positive semidefinite `Q`. It notices most others, but not all. If `Q` is almost flat in some direction, with second derivatives of 1.0E-8 or less, and the variables lack bounds, it can end with `Numerical_Difficulties`.
 - The search tree of `Optimization.MIP` can become large, as in any such solver. Set `Max_Solves`, and use the best point and the bound that you get.
 - The API can change before version 1.0.
 

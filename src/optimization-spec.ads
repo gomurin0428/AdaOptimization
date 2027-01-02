@@ -169,23 +169,24 @@ is
      (Exact (Long_Float'Max (1.0, abs Bound)))
    with Global => null;
 
-   --  How far below Lower, and above Upper, a value within Slack of them may
-   --  be: Slack times the size of the bound
-   function Lower_Limit (Lower : Bound_Float; Slack : Real) return Real is
-     (Exact (Lower) - Slack * Size_Of (Lower))
+   --  How far below Lower, and above Upper, a value within Tolerance of them
+   --  may be: Tolerance times the size of the bound
+   function Lower_Limit (Lower : Bound_Float; Tolerance : Real) return Real is
+     (Exact (Lower) - Tolerance * Size_Of (Lower))
    with Global => null;
 
-   function Upper_Limit (Upper : Bound_Float; Slack : Real) return Real is
-     (Exact (Upper) + Slack * Size_Of (Upper))
+   function Upper_Limit (Upper : Bound_Float; Tolerance : Real) return Real is
+     (Exact (Upper) + Tolerance * Size_Of (Upper))
    with Global => null;
 
-   --  Lower <= Value <= Upper within Slack, where those bounds exist
+   --  Lower <= Value <= Upper within Tolerance, where those bounds exist
    function Within
-     (Value : Real; Lower, Upper : Bound_Float; Slack : Real) return Boolean
+     (Value : Real; Lower, Upper : Bound_Float; Tolerance : Real)
+      return Boolean
    is
-     ((if Has_Lower (Lower) then Value >= Lower_Limit (Lower, Slack))
+     ((if Has_Lower (Lower) then Value >= Lower_Limit (Lower, Tolerance))
       and then
-      (if Has_Upper (Upper) then Value <= Upper_Limit (Upper, Slack)))
+      (if Has_Upper (Upper) then Value <= Upper_Limit (Upper, Tolerance)))
    with Global => null;
 
    --  Every variable has a lower and an upper bound.
@@ -204,16 +205,16 @@ is
      (Y'First = 1 and then Y'Last = Model.Num_Rows)
    with Global => null;
 
-   --  X satisfies the constraints, give or take Slack
+   --  X satisfies the constraints, give or take Tolerance
    function Is_Feasible
-     (Model : Dense_Problem; X : Real_Vector; Slack : Real) return Boolean
+     (Model : Dense_Problem; X : Real_Vector; Tolerance : Real) return Boolean
    is
      ((for all J in 1 .. Model.Num_Vars =>
-         Within (X (J), Model.Lower (J), Model.Upper (J), Slack))
+         Within (X (J), Model.Lower (J), Model.Upper (J), Tolerance))
       and then
       (for all I in 1 .. Model.Num_Rows =>
          Within (Row_Product (Model.A, I, X, Model.Num_Vars),
-                 Model.Row_Min (I), Model.Row_Max (I), Slack)))
+                 Model.Row_Min (I), Model.Row_Max (I), Tolerance)))
    with
      Global => null,
      Pre    => Is_Point (Model, X);
@@ -232,8 +233,8 @@ is
       else (if Has_Upper (Upper) then D * Exact (Upper) else 0.0))
    with Global => null;
 
-   --  How much less than Bound_Term the product can be, per unit of Slack,
-   --  for a V that is only Within Slack of the bounds
+   --  How much less than Bound_Term the product can be, per unit of Tolerance,
+   --  for a V that is only Within Tolerance of the bounds
    function Give (D : Real; Lower, Upper : Bound_Float) return Real is
      (if D >= 0.0
       then (if Has_Lower (Lower) then D * Size_Of (Lower) else 0.0)
@@ -333,19 +334,19 @@ is
        and then J <= Model.Num_Vars;
 
    --  Bound_Term counts nothing as zero that is not: where a bound is absent,
-   --  D does not have the sign that needs it, but for Slack.
+   --  D does not have the sign that needs it, but for Tolerance.
    function Sign_Agrees
-     (D : Real; Lower, Upper : Bound_Float; Slack : Real) return Boolean
+     (D : Real; Lower, Upper : Bound_Float; Tolerance : Real) return Boolean
    is
-     ((if not Has_Lower (Lower) then D <= Slack)
-      and then (if not Has_Upper (Upper) then D >= 0.0 - Slack))
+     ((if not Has_Lower (Lower) then D <= Tolerance)
+      and then (if not Has_Upper (Upper) then D >= 0.0 - Tolerance))
    with Global => null;
 
    --  This holds for all terms of Dual_Value: exactly for the rows, and for
-   --  the columns but for rounding errors, at most Slack times the size of
+   --  the columns but for rounding errors, at most Tolerance times the size of
    --  the terms that cancel each other in the reduced cost.
    function Signs_Agree
-     (Model : Dense_Problem; C, S, Y : Real_Vector; Slack : Real)
+     (Model : Dense_Problem; C, S, Y : Real_Vector; Tolerance : Real)
       return Boolean
    is
      ((for all I in 1 .. Model.Num_Rows =>
@@ -354,15 +355,15 @@ is
       (for all J in 1 .. Model.Num_Vars =>
          Sign_Agrees
            (Reduced_Cost (Model, C, Y, J), Model.Lower (J), Model.Upper (J),
-            Slack * Terms_Size (Model, S, Y, J))))
+            Tolerance * Terms_Size (Model, S, Y, J))))
    with
      Global => null,
      Pre    => Is_Point (Model, C) and then Is_Point (Model, S)
        and then Are_Multipliers (Model, Y);
 
    --  The sizes of all products that a proof adds up for the point X in the
-   --  columns of the variables that lack a bound: only there can the Slack in
-   --  Signs_Agree matter.
+   --  columns of the variables that lack a bound: only there can the Tolerance
+   --  in Signs_Agree matter.
    function Loose_Size
      (Model : Dense_Problem; S, Y, X : Real_Vector; Last : Natural)
       return Real
@@ -384,26 +385,28 @@ is
    -- Certificates --
    ------------------
 
-   function Relative (Slack : Tolerance; Size : Long_Float) return Real is
-     (Exact (Slack) * Exact (Long_Float'Max (1.0, abs Size)))
+   function Relative
+     (Tolerance : Tolerance_Value; Size : Long_Float) return Real
+   is
+     (Exact (Tolerance) * Exact (Long_Float'Max (1.0, abs Size)))
    with Global => null;
 
-   --  Answer.X satisfies the constraints within Slack.Primal, Objective is
-   --  its objective value within Slack.Gap, Dual_Bound is what Row_Dual
-   --  proves, and the two are at most Slack.Gap apart.
+   --  Answer.X satisfies the constraints within Tolerance.Primal, Objective is
+   --  its objective value within Tolerance.Gap, Dual_Bound is what Row_Dual
+   --  proves, and the two are at most Tolerance.Gap apart.
    function Proves_Optimal
-     (Model : Dense_Problem; Answer : Solution; Slack : Tolerances)
+     (Model : Dense_Problem; Answer : Solution; Tolerance : Tolerances)
       return Boolean
    is
-     (Is_Feasible (Model, Exact (Answer.X), Exact (Slack.Primal))
+     (Is_Feasible (Model, Exact (Answer.X), Exact (Tolerance.Primal))
       and then
       abs (Dot (Min_Cost (Model), Exact (Answer.X), Model.Num_Vars)
              - Oriented (Model.Sense, Answer.Objective))
-        <= Relative (Slack.Gap, Answer.Objective)
+        <= Relative (Tolerance.Gap, Answer.Objective)
       and then
       Signs_Agree
         (Model, Min_Cost (Model), Sizes (Min_Cost (Model)),
-         Oriented (Model.Sense, Answer.Row_Dual), Exact (Slack.Dual))
+         Oriented (Model.Sense, Answer.Row_Dual), Exact (Tolerance.Rounding))
       and then
       Oriented (Model.Sense, Answer.Dual_Bound)
         <= Dual_Value
@@ -412,7 +415,7 @@ is
       and then
       abs (Oriented (Model.Sense, Answer.Objective)
              - Oriented (Model.Sense, Answer.Dual_Bound))
-        <= Relative (Slack.Gap, Answer.Objective))
+        <= Relative (Tolerance.Gap, Answer.Objective))
    with
      Global => null,
      Pre    => Same_Shape (Model, Answer);
@@ -435,8 +438,8 @@ is
      Global => null,
      Pre    => Farkas'First = 1 and then Farkas'Last = Model.Num_Rows;
 
-   --  How much smaller that is, per unit of Slack, for a point that satisfies
-   --  the constraints only within Slack
+   --  How much smaller that is, per unit of Tolerance, for a point that
+   --  satisfies the constraints only within Tolerance
    function Contradiction_Give
      (Model : Dense_Problem; Farkas : Vector) return Real
    is (Dual_Give (Model, No_Cost (Model), Oriented (Minimize, Farkas)))
@@ -444,18 +447,18 @@ is
      Global => null,
      Pre    => Farkas'First = 1 and then Farkas'Last = Model.Num_Rows;
 
-   --  No point satisfies the constraints, not even within Slack.Primal
+   --  No point satisfies the constraints, not even within Tolerance.Primal
    --  (Theorem_Infeasible).
    function Proves_Infeasible
-     (Model : Dense_Problem; Farkas : Vector; Slack : Tolerances)
+     (Model : Dense_Problem; Farkas : Vector; Tolerance : Tolerances)
       return Boolean
    is
      (Contradiction (Model, Farkas)
-        > Exact (Slack.Primal) * Contradiction_Give (Model, Farkas)
+        > Exact (Tolerance.Primal) * Contradiction_Give (Model, Farkas)
       and then
       Signs_Agree
         (Model, No_Cost (Model), No_Cost (Model), Oriented (Minimize, Farkas),
-         Exact (Slack.Dual)))
+         Exact (Tolerance.Rounding)))
    with
      Global => null,
      Pre    => Farkas'First = 1 and then Farkas'Last = Model.Num_Rows;
@@ -467,19 +470,20 @@ is
      Global => null,
      Pre    => Ray'First = 1 and then Ray'Last = Model.Num_Vars;
 
-   --  Change moves a value towards none of its bounds, but for Slack.
+   --  Change moves a value towards none of its bounds, but for Tolerance.
    function Is_Still
-     (Change : Real; Lower, Upper : Bound_Float; Slack : Real) return Boolean
+     (Change : Real; Lower, Upper : Bound_Float; Tolerance : Real)
+      return Boolean
    is
-     ((if Has_Lower (Lower) then Change >= 0.0 - Slack)
-      and then (if Has_Upper (Upper) then Change <= Slack))
+     ((if Has_Lower (Lower) then Change >= 0.0 - Tolerance)
+      and then (if Has_Upper (Upper) then Change <= Tolerance))
    with Global => null;
 
    --  A step along Ray goes beyond no bound of a variable. It moves no row
-   --  towards a bound but for rounding errors: at most Slack times the size
-   --  of the products that cancel each other in the row.
+   --  towards a bound but for rounding errors: at most Tolerance times the
+   --  size of the products that cancel each other in the row.
    function Stays_Inside
-     (Model : Dense_Problem; Ray : Vector; Slack : Real) return Boolean
+     (Model : Dense_Problem; Ray : Vector; Tolerance : Real) return Boolean
    is
      ((for all J in 1 .. Model.Num_Vars =>
          (if Has_Lower (Model.Lower (J)) then Ray (J) >= 0.0)
@@ -489,29 +493,116 @@ is
          Is_Still
            (Row_Product (Model.A, I, Exact (Ray), Model.Num_Vars),
             Model.Row_Min (I), Model.Row_Max (I),
-            Slack * Row_Size (Model.A, I, Exact (Ray), Model.Num_Vars))))
+            Tolerance * Row_Size (Model.A, I, Exact (Ray), Model.Num_Vars))))
    with
      Global => null,
      Pre    => Ray'First = 1 and then Ray'Last = Model.Num_Vars;
 
-   --  From X, which is feasible within Slack.Primal, the objective improves
-   --  without end along Ray, by more than rounding errors could explain, and
-   --  no variable or row leaves its bounds (Theorem_Unbounded).
+   --  From X, which is feasible within Tolerance.Primal, the objective
+   --  improves without end along Ray, by more than rounding errors could
+   --  explain, and no variable or row leaves its bounds (Theorem_Unbounded).
    function Proves_Unbounded
-     (Model : Dense_Problem; X, Ray : Vector; Slack : Tolerances)
+     (Model : Dense_Problem; X, Ray : Vector; Tolerance : Tolerances)
       return Boolean
    is
-     (Is_Feasible (Model, Exact (X), Exact (Slack.Primal))
+     (Is_Feasible (Model, Exact (X), Exact (Tolerance.Primal))
       and then
       Descent (Model, Ray)
-        > Exact (Slack.Dual)
+        > Exact (Tolerance.Rounding)
             * Dot (Sizes (Min_Cost (Model)), Sizes (Exact (Ray)),
                    Model.Num_Vars)
-      and then Stays_Inside (Model, Ray, Exact (Slack.Dual)))
+      and then Stays_Inside (Model, Ray, Exact (Tolerance.Rounding)))
    with
      Global => null,
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars
        and then Ray'First = 1 and then Ray'Last = Model.Num_Vars;
+
+   --------------------------------------
+   -- Rows without much room for error --
+   --------------------------------------
+
+   --  The leeway of a row that holds closely: Tolerance.Primal itself,
+   --  whatever the size of the bound is, and rounding errors:
+   --  Tolerance.Rounding times Terms, the sizes of the products in the row,
+   --  and that of the bound
+   function Close_Give
+     (Bound : Bound_Float; Terms : Real; Tolerance : Tolerances) return Real
+   is
+     (Exact (Tolerance.Primal)
+      + Exact (Tolerance.Rounding) * (Terms + abs Exact (Bound)))
+   with Global => null;
+
+   function Holds_Closely
+     (Model     : Dense_Problem;
+      I         : Positive;
+      X         : Real_Vector;
+      Tolerance : Tolerances) return Boolean
+   is
+     ((if Has_Lower (Model.Row_Min (I))
+       then Row_Product (Model.A, I, X, Model.Num_Vars)
+         >= Exact (Model.Row_Min (I))
+              - Close_Give
+                  (Model.Row_Min (I),
+                   Row_Size (Model.A, I, X, Model.Num_Vars), Tolerance))
+      and then
+      (if Has_Upper (Model.Row_Max (I))
+       then Row_Product (Model.A, I, X, Model.Num_Vars)
+         <= Exact (Model.Row_Max (I))
+              + Close_Give
+                  (Model.Row_Max (I),
+                   Row_Size (Model.A, I, X, Model.Num_Vars), Tolerance)))
+   with
+     Global => null,
+     Pre    => Is_Point (Model, X) and then I <= Model.Num_Rows;
+
+   --  The least value of row I of A * X, up to column Last, for an X within
+   --  the bounds of the variables; with Maximize that of the opposite of the
+   --  row. A bound that is absent counts as zero.
+   function Row_Reach
+     (Model : Dense_Problem;
+      Sense : Objective_Sense;
+      I     : Positive;
+      Last  : Natural) return Real
+   is
+     (if Last = 0 then 0.0
+      else Row_Reach (Model, Sense, I, Last - 1)
+             + Bound_Term (Oriented (Sense, Model.A (I, Last)),
+                           Model.Lower (Last), Model.Upper (Last)))
+   with
+     Global => null,
+     Pre    => I <= Model.Num_Rows and then Last <= Model.Num_Vars,
+     Subprogram_Variant => (Decreases => Last);
+
+   --  The bounds of the variables keep that value above Limit, or its
+   --  opposite. No bound that is absent counts.
+   function Is_Beyond
+     (Model : Dense_Problem;
+      Sense : Objective_Sense;
+      I     : Positive;
+      Limit : Bound_Float) return Boolean
+   is
+     ((for all J in 1 .. Model.Num_Vars =>
+         Sign_Agrees (Oriented (Sense, Model.A (I, J)),
+                      Model.Lower (J), Model.Upper (J), 0.0))
+      and then Row_Reach (Model, Sense, I, Model.Num_Vars)
+                 > Oriented (Sense, Limit))
+   with
+     Global => null,
+     Pre    => I <= Model.Num_Rows;
+
+   --  No point within the bounds of the variables satisfies row I
+   --  (Theorem_Out_Of_Reach).
+   function Is_Out_Of_Reach
+     (Model : Dense_Problem; I : Positive) return Boolean
+   is
+     ((Has_Upper (Model.Row_Max (I))
+       and then Is_Beyond (Model, Minimize, I, Model.Row_Max (I)))
+      or else
+      (Has_Lower (Model.Row_Min (I))
+       and then Is_Beyond (Model, Maximize, I, Model.Row_Min (I))))
+   with
+     Global => null,
+     Pre    => I <= Model.Num_Rows;
 
    ------------------------
    -- Quadratic programs --
@@ -610,32 +701,32 @@ is
        and then Y'First = 1 and then Y'Last = Model.Num_Rows;
 
    --  The Karush-Kuhn-Tucker conditions, as the gap that they close: Answer.X
-   --  is feasible within Slack.Primal, and its value at most Slack.Gap from
-   --  the bound that its own gradient and Row_Dual prove.
+   --  is feasible within Tolerance.Primal, and its value at most Tolerance.Gap
+   --  from the bound that its own gradient and Row_Dual prove.
    function Proves_Optimal
-     (Model : Quadratic_Problem; Answer : Solution; Slack : Tolerances)
+     (Model : Quadratic_Problem; Answer : Solution; Tolerance : Tolerances)
       return Boolean
    is
      (Model.Linear.Sense = Minimize
       and then Is_Symmetric (Model.Q)
       and then
-      Is_Feasible (Model.Linear, Exact (Answer.X), Exact (Slack.Primal))
+      Is_Feasible (Model.Linear, Exact (Answer.X), Exact (Tolerance.Primal))
       and then
       abs (Objective_Value (Model, Exact (Answer.X))
              - Exact (Answer.Objective))
-        <= Relative (Slack.Gap, Answer.Objective)
+        <= Relative (Tolerance.Gap, Answer.Objective)
       and then
       Signs_Agree
         (Model.Linear, Gradient (Model, Exact (Answer.X)),
          Gradient_Size (Model, Exact (Answer.X)),
-         Oriented (Minimize, Answer.Row_Dual), Exact (Slack.Dual))
+         Oriented (Minimize, Answer.Row_Dual), Exact (Tolerance.Rounding))
       and then
       Exact (Answer.Dual_Bound)
         <= Tangent_Bound
              (Model, Exact (Answer.X), Oriented (Minimize, Answer.Row_Dual))
       and then
       abs (Exact (Answer.Objective) - Exact (Answer.Dual_Bound))
-        <= Relative (Slack.Gap, Answer.Objective))
+        <= Relative (Tolerance.Gap, Answer.Objective))
    with
      Global => null,
      Pre    => Same_Shape (Model.Linear, Answer);
@@ -654,21 +745,21 @@ is
    --  and has no curvature there, both but for rounding errors
    --  (Theorem_QP_Unbounded).
    function Proves_Unbounded
-     (Model : Quadratic_Problem; X, Ray : Vector; Slack : Tolerances)
+     (Model : Quadratic_Problem; X, Ray : Vector; Tolerance : Tolerances)
       return Boolean
    is
      (Model.Linear.Sense = Minimize
       and then Is_Symmetric (Model.Q)
-      and then Is_Feasible (Model.Linear, Exact (X), Exact (Slack.Primal))
+      and then Is_Feasible (Model.Linear, Exact (X), Exact (Tolerance.Primal))
       and then
       Descent (Model, X, Ray)
-        > Exact (Slack.Dual)
+        > Exact (Tolerance.Rounding)
             * Dot (Gradient_Size (Model, Exact (X)), Sizes (Exact (Ray)),
                    Model.Num_Vars)
-      and then Stays_Inside (Model.Linear, Ray, Exact (Slack.Dual))
+      and then Stays_Inside (Model.Linear, Ray, Exact (Tolerance.Rounding))
       and then
       Curvature (Model, Exact (Ray))
-        <= Exact (Slack.Dual)
+        <= Exact (Tolerance.Rounding)
              * Bilinear_Size (Model.Q, Exact (Ray), Exact (Ray),
                               Model.Num_Vars))
    with

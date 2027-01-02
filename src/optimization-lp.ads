@@ -30,7 +30,7 @@ is
      (Num_Vars : Types.Index; Num_Rows : Types.Dimension) is private;
 
    --  The status says what was proved (docs/formulations.md):
-   --    Optimal_Verified: X is feasible and the best there is, within Slack
+   --    Optimal_Verified: X is feasible and the best, within Tolerance
    --    Infeasible_Verified: Farkas shows that no point is feasible
    --    Unbounded_Verified: X is feasible and Ray improves it without end
    --    Iteration_Limit, Numerical_Difficulties: nothing
@@ -40,7 +40,7 @@ is
       Work           : in out Workspace;
       Result         : out Solve_Result;
       Max_Iterations : Natural := 10_000;
-      Slack          : Types.Tolerances := Types.Default_Tolerances)
+      Tolerance      : Types.Tolerances := Types.Default_Tolerances)
    with
      Global => null,
      Pre    => Work.Num_Vars = Model.Num_Vars
@@ -48,7 +48,7 @@ is
        and then Result.Num_Vars = Model.Num_Vars
        and then Result.Num_Rows = Model.Num_Rows,
      Post   => Result.Iterations <= Max_Iterations
-       and then Is_Proved (Model, Result, Slack);
+       and then Is_Proved (Model, Result, Tolerance);
 
    --  The same from the basis that the last call with Work ended with, which
    --  takes few pivots if the bounds or the costs have changed a little. The
@@ -59,7 +59,7 @@ is
       Work           : in out Workspace;
       Result         : out Solve_Result;
       Max_Iterations : Natural := 10_000;
-      Slack          : Types.Tolerances := Types.Default_Tolerances)
+      Tolerance      : Types.Tolerances := Types.Default_Tolerances)
    with
      Global => null,
      Pre    => Work.Num_Vars = Model.Num_Vars
@@ -67,21 +67,21 @@ is
        and then Result.Num_Vars = Model.Num_Vars
        and then Result.Num_Rows = Model.Num_Rows,
      Post   => Result.Iterations <= Max_Iterations
-       and then Is_Proved (Model, Result, Slack);
+       and then Is_Proved (Model, Result, Tolerance);
 
    --  What the status of an answer claims has passed its check.
    function Is_Proved
-     (Model  : Dense_Problem;
-      Result : Solve_Result;
-      Slack  : Types.Tolerances) return Boolean
+     (Model     : Dense_Problem;
+      Result    : Solve_Result;
+      Tolerance : Types.Tolerances) return Boolean
    is
      (case Result.Status is
         when Optimal_Verified    =>
-          Certificates.Verify_LP_Optimal (Model, Result, Slack),
+          Certificates.Verify_LP_Optimal (Model, Result, Tolerance),
         when Infeasible_Verified =>
-          Certificates.Verify_Infeasible (Model, Result, Slack),
+          Certificates.Verify_Infeasible (Model, Result, Tolerance),
         when Unbounded_Verified  =>
-          Certificates.Verify_Unbounded (Model, Result, Slack),
+          Certificates.Verify_Unbounded (Model, Result, Tolerance),
         when Invalid_Model       => not Types.Is_Valid (Model),
         when Iteration_Limit | Numerical_Difficulties => True,
         when Feasible_Suboptimal | Nonconvex_Objective => False)

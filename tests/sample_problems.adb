@@ -483,13 +483,17 @@ package body Sample_Problems is
       Answer.Row_Dual := [others => 0.0];
       for J in 1 .. Model.Num_Vars loop
          Model.Cost (J) := Small (-9, 9);
-         Answer.Ray (J) := (if J = 1 then 1.0 else Small (0, 2));
+         Answer.Ray (J) :=
+           (if J > 1 then Small (-2, 2) elsif Chance (50) then 1.0 else -1.0);
          if Answer.Ray (J) > 0.0 then
             Model.Upper (J) := No_Bound;
-            Gain := Gain + Model.Cost (J) * Answer.Ray (J);
+         elsif Answer.Ray (J) < 0.0 then
+            Model.Lower (J) := -No_Bound;
          end if;
+         Gain := Gain + Model.Cost (J) * Answer.Ray (J);
       end loop;
-      Model.Cost (1) := Model.Cost (1) - Gain - Small (1, 5);
+      Model.Cost (1) :=
+        Model.Cost (1) - Answer.Ray (1) * (Gain + Small (1, 5));
       for I in 1 .. Model.Num_Rows loop
          Change := Row_Value (Model.A, I, Answer.Ray);
          if Change > 0.0 then

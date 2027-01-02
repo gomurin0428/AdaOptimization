@@ -24,12 +24,12 @@ is
       Work           : in out Workspace;
       Result         : in out Solve_Result;
       Max_Iterations : Natural;
-      Slack          : Tolerances)
+      Tolerance      : Tolerances)
    with
      Global => null,
      Pre    => Same_Size (Model, Work) and then Same_Shape (Model, Result),
      Post   => Result.Iterations <= Max_Iterations
-       and then Is_Proved (Model, Result, Slack)
+       and then Is_Proved (Model, Result, Tolerance)
    is
       Sign   : constant Number :=
         (if Model.Sense = Minimize then 1.0 else -1.0);
@@ -40,7 +40,7 @@ is
       for Tightness in Positive range 1 .. 4 loop
          pragma Loop_Invariant (Count <= Max_Iterations);
          Run
-           (Model, Work.Core, Pass_Slack (Tightness, Slack),
+           (Model, Work.Core, Pass_Tolerance (Tightness, Tolerance),
             Use_Dual => Tightness <= 2, Max_Iterations => Max_Iterations,
             Count => Count, Ending => Ending);
          Clear (Result, Numerical_Difficulties, Count);
@@ -49,7 +49,7 @@ is
                Get_Multipliers
                  (Work.Core, Sign / Work.Core.Cost_Scale, Result.Row_Dual);
                Get_Point (Model, Work.Core, Result.X);
-               Certificates.Certify (Model, Result, Slack);
+               Certificates.Certify (Model, Result, Tolerance);
                if Result.Status = Optimal_Verified then
                   return;
                end if;
@@ -57,7 +57,8 @@ is
             when Infeasible =>
                Get_Multipliers (Work.Core, 1.0, Result.Farkas);
                Result.Status := Infeasible_Verified;
-               if Certificates.Verify_Infeasible (Model, Result, Slack) then
+               if Certificates.Verify_Infeasible (Model, Result, Tolerance)
+               then
                   return;
                end if;
 
@@ -65,7 +66,7 @@ is
                Get_Ray (Model, Work.Core, Result.Ray);
                Get_Point (Model, Work.Core, Result.X);
                Result.Status := Unbounded_Verified;
-               if Certificates.Verify_Unbounded (Model, Result, Slack) then
+               if Certificates.Verify_Unbounded (Model, Result, Tolerance) then
                   return;
                end if;
 
@@ -86,13 +87,13 @@ is
       Work           : in out Workspace;
       Result         : out Solve_Result;
       Max_Iterations : Natural := 10_000;
-      Slack          : Types.Tolerances := Types.Default_Tolerances)
+      Tolerance      : Types.Tolerances := Types.Default_Tolerances)
    is
    begin
       Clear (Result, Invalid_Model, 0);
       if Is_Valid (Model) then
          Start (Model, Work.Core);
-         Continue (Model, Work, Result, Max_Iterations, Slack);
+         Continue (Model, Work, Result, Max_Iterations, Tolerance);
       end if;
    end Solve;
 
@@ -101,7 +102,7 @@ is
       Work           : in out Workspace;
       Result         : out Solve_Result;
       Max_Iterations : Natural := 10_000;
-      Slack          : Types.Tolerances := Types.Default_Tolerances)
+      Tolerance      : Types.Tolerances := Types.Default_Tolerances)
    is
    begin
       Clear (Result, Invalid_Model, 0);
@@ -109,7 +110,7 @@ is
          if not Work.Core.Is_Loaded then
             Start (Model, Work.Core);
          end if;
-         Continue (Model, Work, Result, Max_Iterations, Slack);
+         Continue (Model, Work, Result, Max_Iterations, Tolerance);
       end if;
    end Solve_Again;
 

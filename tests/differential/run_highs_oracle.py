@@ -40,10 +40,17 @@ def check_lp(library, p, counts):
     if status == "optimal":
         if not close(answer["objective"], objective):
             return f"{answer['objective']}, but HiGHS has {objective}"
-        #  The checker does not depend on the solver.
+        #  The checker does not depend on the solver. HiGHS lets a reduced
+        #  cost have the wrong sign by up to 1e-7, so that a few of its answers
+        #  need the same from the checker.
         x, row_dual = oracle.duals(highs)
-        checked = library.certify_lp(p, x, row_dual)
-        counts["HiGHS answers certified"] += checked["status"] == "optimal"
+        if library.certify_lp(p, x, row_dual)["status"] == "optimal":
+            counts["HiGHS answers certified"] += 1
+        elif library.certify_lp(p, x, row_dual, rounding=1e-7)["status"] \
+                == "optimal":
+            counts["certified with HiGHS's tolerance"] += 1
+        else:
+            return "an answer of HiGHS that is refused"
     if not library.verify_lp(p, answer):
         return "an answer that does not verify again"
     return None

@@ -9,7 +9,7 @@ import os
 import sys
 
 MINIMIZE, MAXIMIZE = 0, 1
-INFINITY = 1e30
+INFINITY = 1e20
 
 STATUS = [
     "optimal", "feasible", "infeasible", "unbounded", "iteration_limit",
@@ -23,6 +23,11 @@ CODES = [
 _double_p = ctypes.POINTER(ctypes.c_double)
 _int32_p = ctypes.POINTER(ctypes.c_int32)
 _int64_p = ctypes.POINTER(ctypes.c_int64)
+
+
+class Tolerances(ctypes.Structure):
+    _fields_ = [("primal", ctypes.c_double), ("rounding", ctypes.c_double),
+                ("gap", ctypes.c_double)]
 
 
 class Problem(ctypes.Structure):
@@ -199,15 +204,16 @@ class Library:
         del keep
         return self.answer(solution, arrays, n, m)
 
-    def certify_lp(self, p, x, row_dual):
+    def certify_lp(self, p, x, row_dual, rounding=1e-11):
         problem, keep = self.problem(p)
+        tolerances = Tolerances(1e-7, rounding, 1e-7)
         n, m = problem.num_vars, problem.num_rows
         memory, size = self.workspace(
             self.dll.adaopt_lp_workspace_size(n, m))
         solution, arrays = self.solution(
             n, m, {"x": x, "row_dual": row_dual})
         self.check(self.dll.adaopt_lp_certify(
-            ctypes.byref(problem), None, memory, size,
+            ctypes.byref(problem), ctypes.byref(tolerances), memory, size,
             ctypes.byref(solution)))
         del keep
         return self.answer(solution, arrays, n, m)

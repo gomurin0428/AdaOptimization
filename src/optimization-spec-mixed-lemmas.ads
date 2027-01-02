@@ -59,6 +59,40 @@ is
      Pre    => Has_All_Bounds (Model.Linear) and then Is_Solution (Model, P),
      Post   => Value_Of (Model, P) >= Exact (Finite_Float'First);
 
+   --  A row of whole numbers that holds closely holds exactly if its products
+   --  and its bounds are not too large: then its leeway is less than one.
+   procedure Theorem_Whole_Row
+     (Model : Mixed_Problem; X : Vector; I : Index; Tolerance : Tolerances)
+   with
+     Global => null,
+     Pre    => X'First = 1 and then X'Last = Model.Num_Vars
+       and then I <= Model.Num_Rows
+       and then Is_Valid (Model)
+       and then Has_Whole_Numbers (Model, X)
+       and then Is_Whole_Row (Model, I)
+       and then
+         (for all J in 1 .. Model.Num_Vars => Is_Whole (Model.Linear.A (I, J)))
+       and then
+         (if Has_Lower (Model.Linear.Row_Min (I))
+          then Is_Whole (Model.Linear.Row_Min (I))
+            and then
+              Close_Give
+                (Model.Linear.Row_Min (I),
+                 Row_Size (Model.Linear.A, I, Exact (X), Model.Num_Vars),
+                 Tolerance) < 1.0)
+       and then
+         (if Has_Upper (Model.Linear.Row_Max (I))
+          then Is_Whole (Model.Linear.Row_Max (I))
+            and then
+              Close_Give
+                (Model.Linear.Row_Max (I),
+                 Row_Size (Model.Linear.A, I, Exact (X), Model.Num_Vars),
+                 Tolerance) < 1.0)
+       and then Holds_Closely (Model.Linear, I, Exact (X), Tolerance),
+     Post   => Within
+       (Row_Product (Model.Linear.A, I, Exact (X), Model.Num_Vars),
+        Model.Linear.Row_Min (I), Model.Linear.Row_Max (I), 0.0);
+
    -----------
    -- Nodes --
    -----------
@@ -70,7 +104,7 @@ is
    procedure Theorem_Node
      (Linear, Node : Dense_Problem;
       Answer       : Solution;
-      Slack        : Tolerances;
+      Tolerance    : Tolerances;
       X            : Real_Vector)
    with
      Global => null,
@@ -81,20 +115,20 @@ is
        and then Is_Feasible (Linear, X, 0.0)
        and then Is_In_Box (Node.Lower, Node.Upper, X),
      Post   =>
-       (if Proves_Optimal (Node, Answer, Slack)
+       (if Proves_Optimal (Node, Answer, Tolerance)
         then Dot (Min_Cost (Linear), X, Linear.Num_Vars)
                >= Oriented (Linear.Sense, Answer.Dual_Bound))
-       and then not Proves_Infeasible (Node, Answer.Farkas, Slack);
+       and then not Proves_Infeasible (Node, Answer.Farkas, Tolerance);
 
    procedure Theorem_No_Ray
-     (Node : Dense_Problem; X, Ray : Vector; Slack : Tolerances)
+     (Node : Dense_Problem; X, Ray : Vector; Tolerance : Tolerances)
    with
      Global => null,
      Pre    => X'First = 1 and then X'Last = Node.Num_Vars
        and then Ray'First = 1 and then Ray'Last = Node.Num_Vars,
      Post   =>
        (if Has_All_Bounds (Node)
-        then not Proves_Unbounded (Node, X, Ray, Slack));
+        then not Proves_Unbounded (Node, X, Ray, Tolerance));
 
    -------------------------
    -- Every point at once --
@@ -130,10 +164,10 @@ is
    --  The dual bound of a verified answer holds for every solution that is
    --  in the node.
    procedure Theorem_Node_Bound
-     (Model  : Mixed_Problem;
-      Node   : Dense_Problem;
-      Answer : Solution;
-      Slack  : Tolerances)
+     (Model     : Mixed_Problem;
+      Node      : Dense_Problem;
+      Answer    : Solution;
+      Tolerance : Tolerances)
    with
      Global => null,
      Pre    => Node.Num_Vars = Model.Num_Vars
@@ -141,7 +175,7 @@ is
      Post   =>
        (if Is_Node_Of (Model.Linear, Node)
           and then Has_All_Bounds (Node)
-          and then Proves_Optimal (Node, Answer, Slack)
+          and then Proves_Optimal (Node, Answer, Tolerance)
         then
           (for all P in Every_Point =>
              (if Is_Solution (Model, P)
@@ -172,10 +206,10 @@ is
 
    --  No solution is in a node that a verified proof says is empty.
    procedure Theorem_Empty_Node
-     (Model  : Mixed_Problem;
-      Node   : Dense_Problem;
-      Answer : Solution;
-      Slack  : Tolerances)
+     (Model     : Mixed_Problem;
+      Node      : Dense_Problem;
+      Answer    : Solution;
+      Tolerance : Tolerances)
    with
      Global => null,
      Pre    => Node.Num_Vars = Model.Num_Vars
@@ -183,7 +217,20 @@ is
      Post   =>
        (if Is_Node_Of (Model.Linear, Node)
           and then Has_All_Bounds (Node)
-          and then Proves_Infeasible (Node, Answer.Farkas, Slack)
+          and then Proves_Infeasible (Node, Answer.Farkas, Tolerance)
+        then
+          (for all P in Every_Point =>
+             (if Is_Solution (Model, P)
+              then not Is_In_Box (Node.Lower, Node.Upper, P.X))));
+
+   --  Nor in one whose bounds keep a row out of its own.
+   procedure Theorem_Broken_Row
+     (Model : Mixed_Problem; Node : Dense_Problem; I : Index)
+   with
+     Global => null,
+     Pre    => I <= Node.Num_Rows and then Is_Out_Of_Reach (Node, I),
+     Post   =>
+       (if Is_Node_Of (Model.Linear, Node) and then Has_All_Bounds (Node)
         then
           (for all P in Every_Point =>
              (if Is_Solution (Model, P)

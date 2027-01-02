@@ -195,23 +195,23 @@ is
       end loop;
    end Copy_In;
 
-   function Slack_Of
+   function Tolerance_Of
      (Tolerances : Tolerances_Access; Good : in out Boolean)
       return Types.Tolerances
    is
    begin
       if Tolerances = null then
          return Default_Tolerances;
-      elsif Tolerances.Primal in Tolerance
-        and then Tolerances.Dual in Tolerance
-        and then Tolerances.Gap in Tolerance
+      elsif Tolerances.Primal in Tolerance_Value
+        and then Tolerances.Rounding in Tolerance_Value
+        and then Tolerances.Gap in Tolerance_Value
       then
-         return (Tolerances.Primal, Tolerances.Dual, Tolerances.Gap);
+         return (Tolerances.Primal, Tolerances.Rounding, Tolerances.Gap);
       else
          Good := False;
          return Default_Tolerances;
       end if;
-   end Slack_Of;
+   end Tolerance_Of;
 
    --  The pointers that must not be null are not, and the sizes are possible.
    function Check (Problem : Problem_Access) return Result_Code is
@@ -391,9 +391,10 @@ is
          return Workspace_Too_Small;
       end if;
       declare
-         Slack  : constant Types.Tolerances := Slack_Of (Tolerances, Good);
-         Start  : constant Pointer := Aligned (Workspace);
-         Memory : LP_Memory
+         Tolerance : constant Types.Tolerances :=
+           Tolerance_Of (Tolerances, Good);
+         Start     : constant Pointer := Aligned (Workspace);
+         Memory    : LP_Memory
            (Integer (Problem.Num_Vars), Integer (Problem.Num_Rows))
          with Address => Start;
       begin
@@ -407,12 +408,13 @@ is
             when Solve_It =>
                LP.Solve
                  (Memory.Model, Memory.Work, Memory.Answer,
-                  Natural (Max_Iterations), Slack);
+                  Natural (Max_Iterations), Tolerance);
                Copy_Out (Memory.Answer, Solution.all);
 
             when Certify_It =>
                if Is_Valid (Memory.Model) then
-                  Certificates.Certify (Memory.Model, Memory.Answer, Slack);
+                  Certificates.Certify
+                    (Memory.Model, Memory.Answer, Tolerance);
                else
                   Memory.Answer.Status := Invalid_Model;
                end if;
@@ -423,13 +425,13 @@ is
                   case Solution.Status is
                      when Solve_Status'Pos (Optimal_Verified)    =>
                         Is_Verified := Certificates.Verify_LP_Optimal
-                          (Memory.Model, Memory.Answer, Slack);
+                          (Memory.Model, Memory.Answer, Tolerance);
                      when Solve_Status'Pos (Infeasible_Verified) =>
                         Is_Verified := Certificates.Verify_Infeasible
-                          (Memory.Model, Memory.Answer, Slack);
+                          (Memory.Model, Memory.Answer, Tolerance);
                      when Solve_Status'Pos (Unbounded_Verified)  =>
                         Is_Verified := Certificates.Verify_Unbounded
-                          (Memory.Model, Memory.Answer, Slack);
+                          (Memory.Model, Memory.Answer, Tolerance);
                      when others                                 =>
                         null;
                   end case;
@@ -502,12 +504,12 @@ is
 
    --  It lies in front of that memory once a solution has left it in a state
    --  that a warm start can use. Memory of the same size, but with anything
-   --  else in it, could make the solver write where it should not: the sums
-   --  of what is there tell whether it has changed since.
+   --  else in it, could make the solver write where it should not: two hash
+   --  values of what is there tell whether it has changed since.
    type QP_Mark is record
       Seal               : Unsigned_64;
       Num_Vars, Num_Rows : Integer_32;
-      Sum, Sum_Of_Sums   : Unsigned_64;
+      Hash, Other_Hash   : Unsigned_64;
    end record
    with Convention => C, Size => 256;
 
@@ -517,21 +519,30 @@ is
    type C_Words is array (Storage_Count range <>) of Unsigned_64
    with Convention => C;
 
+   --  A word that changes alone always changes both hash values, since each
+   --  step can be undone. Changes in several words would have to be made for
+   --  the purpose to go unnoticed.
    function Mark_Of
      (Num_Vars : Index; Num_Rows : Dimension; Place : Pointer) return QP_Mark
    is
-      Memory           : QP_Memory (Num_Vars, Num_Rows)
+      Factor       : constant Unsigned_64 := 16#9E37_79B9_7F4A_7C15#;
+      Other_Factor : constant Unsigned_64 := 16#C4CE_B9FE_1A85_EC53#;
+      Memory       : QP_Memory (Num_Vars, Num_Rows)
       with Import, Address => Place;
-      Words            : C_Words (1 .. Memory'Size / 64)
+      Words        : C_Words (1 .. Memory'Size / 64)
       with Import, Address => Place;
-      Sum, Sum_Of_Sums : Unsigned_64 := Sealed;  --  not 0, for zeros
+      Mark         : QP_Mark :=
+        (Seal => Sealed, Num_Vars => Integer_32 (Num_Vars),
+         Num_Rows => Integer_32 (Num_Rows), Hash | Other_Hash => 0);
    begin
       for Word of Words loop
-         Sum := Sum + Word;
-         Sum_Of_Sums := Sum_Of_Sums + Sum;
+         Mark.Hash :=
+           Rotate_Left (Mark.Hash + Word * Factor, 31) * Other_Factor + 1;
+         Mark.Other_Hash :=
+           Rotate_Left (Mark.Other_Hash + Word * Other_Factor, 29) * Factor
+           + 1;
       end loop;
-      return (Sealed, Integer_32 (Num_Vars), Integer_32 (Num_Rows), Sum,
-              Sum_Of_Sums);
+      return Mark;
    end Mark_Of;
 
    function QP_Workspace_Size
@@ -558,7 +569,7 @@ is
       Problem        : C_Problem;
       Q              : Pointer;
       Max_Iterations : Natural;
-      Slack          : Types.Tolerances;
+      Tolerance      : Types.Tolerances;
       Memory         : in out QP_Memory;
       Solution       : in out C_Solution;
       Good           : in out Boolean;
@@ -577,12 +588,12 @@ is
             --  With memory that holds no answer yet, this is QP.Solve.
             QP.Solve_Again
               (Memory.Model, Memory.Work, Memory.Answer, Max_Iterations,
-               Slack);
+               Tolerance);
             Copy_Out (Memory.Answer, Solution);
 
          when Certify_It =>
             if Is_Valid (Memory.Model) then
-               Certificates.Certify (Memory.Model, Memory.Answer, Slack);
+               Certificates.Certify (Memory.Model, Memory.Answer, Tolerance);
             else
                Memory.Answer.Status := Invalid_Model;
             end if;
@@ -593,14 +604,14 @@ is
                case Solution.Status is
                   when Solve_Status'Pos (Optimal_Verified)    =>
                      Is_Verified := Certificates.Verify_QP_Optimal
-                       (Memory.Model, Memory.Answer, Slack);
+                       (Memory.Model, Memory.Answer, Tolerance);
                   when Solve_Status'Pos (Infeasible_Verified) =>
                      Is_Verified := Certificates.Verify_Infeasible
-                       (Memory.Model.Linear, Memory.Answer, Slack);
+                       (Memory.Model.Linear, Memory.Answer, Tolerance);
                   when Solve_Status'Pos (Unbounded_Verified)  =>
                      Is_Verified := Certificates.Verify_Unbounded
                        (Memory.Model, Memory.Answer.X, Memory.Answer.Ray,
-                        Slack);
+                        Tolerance);
                   when Solve_Status'Pos (Nonconvex_Objective) =>
                      Is_Verified := Certificates.Verify_Nonconvex
                        (Memory.Model, Memory.Answer.Ray);
@@ -661,13 +672,14 @@ is
          return Workspace_Too_Small;
       end if;
       declare
-         Slack : constant Types.Tolerances := Slack_Of (Tolerances, Good);
-         N     : constant Index := Integer (Problem.Num_Vars);
-         M     : constant Dimension := Integer (Problem.Num_Rows);
-         Start : constant Pointer := Aligned (Workspace);
-         Mark  : QP_Mark with Import, Address => Start;
-         Place : constant Pointer := Start + Mark_Size;
-         Warm  : constant Boolean :=
+         Tolerance : constant Types.Tolerances :=
+           Tolerance_Of (Tolerances, Good);
+         N         : constant Index := Integer (Problem.Num_Vars);
+         M         : constant Dimension := Integer (Problem.Num_Rows);
+         Start     : constant Pointer := Aligned (Workspace);
+         Mark      : QP_Mark with Import, Address => Start;
+         Place     : constant Pointer := Start + Mark_Size;
+         Warm      : constant Boolean :=
            Warm_Start = 1 and then Mark = Mark_Of (N, M, Place);
       begin
          --  Until this call has ended well
@@ -677,7 +689,7 @@ is
                Memory : QP_Memory (N, M) with Import, Address => Place;
             begin
                Run_In_Memory
-                 (What, Problem.all, Q, Natural (Max_Iterations), Slack,
+                 (What, Problem.all, Q, Natural (Max_Iterations), Tolerance,
                   Memory, Solution.all, Good, Is_Verified);
             end;
          else
@@ -685,7 +697,7 @@ is
                Memory : QP_Memory (N, M) with Address => Place;
             begin
                Run_In_Memory
-                 (What, Problem.all, Q, Natural (Max_Iterations), Slack,
+                 (What, Problem.all, Q, Natural (Max_Iterations), Tolerance,
                   Memory, Solution.all, Good, Is_Verified);
             end;
          end if;
@@ -830,9 +842,10 @@ is
          return Workspace_Too_Small;
       end if;
       declare
-         Slack  : constant Types.Tolerances := Slack_Of (Tolerances, Good);
-         Start  : constant Pointer := Aligned (Workspace);
-         Memory : MIP_Memory
+         Tolerance : constant Types.Tolerances :=
+           Tolerance_Of (Tolerances, Good);
+         Start     : constant Pointer := Aligned (Workspace);
+         Memory    : MIP_Memory
            (Integer (Problem.Num_Vars), Integer (Problem.Num_Rows),
             Integer (Max_Nodes))
          with Address => Start;
@@ -844,7 +857,7 @@ is
          end if;
          MIP.Solve
            (Memory.Model, Memory.Work, Memory.Answer, Natural (Max_Solves),
-            Natural (Max_Iterations), Slack);
+            Natural (Max_Iterations), Tolerance);
          Solution.Status := Solve_Status'Pos (Memory.Answer.Status);
          Solution.Nodes := Integer_32 (Memory.Answer.Nodes);
          Solution.Iterations := Integer_32 (Memory.Answer.Iterations);

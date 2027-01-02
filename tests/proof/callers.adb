@@ -13,64 +13,64 @@ is
 
    --  How far along a ray a goal is
    procedure Find_Step
-     (Model  : Dense_Problem;
-      X, Ray : Vector;
-      Slack  : Tolerances;
-      Goal   : Real;
-      Step   : out Real)
+     (Model     : Dense_Problem;
+      X, Ray    : Vector;
+      Tolerance : Tolerances;
+      Goal      : Real;
+      Step      : out Real)
    with
      Global => null,
      Pre    => X'First = 1 and then X'Last = Model.Num_Vars
        and then Ray'First = 1 and then Ray'Last = Model.Num_Vars
-       and then Proves_Unbounded (Model, X, Ray, Slack),
-     Post   => Is_Reached (Model, X, Ray, Slack, Goal, Step);
+       and then Proves_Unbounded (Model, X, Ray, Tolerance),
+     Post   => Is_Reached (Model, X, Ray, Tolerance, Goal, Step);
 
    procedure Find_Step
-     (Model  : Dense_Problem;
-      X, Ray : Vector;
-      Slack  : Tolerances;
-      Goal   : Real;
-      Step   : out Real)
+     (Model     : Dense_Problem;
+      X, Ray    : Vector;
+      Tolerance : Tolerances;
+      Goal      : Real;
+      Step      : out Real)
    is
       Start : constant Real := Value_Of (Model, Exact (X));
       Rate  : constant Real := Descent (Model, Ray);
    begin
-      Theorem_Unbounded (Model, X, Ray, Slack, 0.0);
+      Theorem_Unbounded (Model, X, Ray, Tolerance, 0.0);
       Step := (if Start <= Goal then 0.0 else (Start - Goal) / Rate);
       pragma Assert (if Start > Goal then Step * Rate = Start - Goal);
-      Theorem_Unbounded (Model, X, Ray, Slack, Step);
+      Theorem_Unbounded (Model, X, Ray, Tolerance, Step);
    end Find_Step;
 
    --  What the checks of an answer say
    procedure Compare
-     (Model  : Dense_Problem;
-      Result : Solution;
-      Slack  : Tolerances;
-      Other  : Real_Vector)
+     (Model     : Dense_Problem;
+      Result    : Solution;
+      Tolerance : Tolerances;
+      Other     : Real_Vector)
    with
      Global => null,
      Pre    => Same_Shape (Model, Result) and then Is_Point (Model, Other),
      Post   =>
-       (if Certificates.Verify_LP_Optimal (Model, Result, Slack)
-        then Is_Best (Model, Result, Slack, Other))
+       (if Certificates.Verify_LP_Optimal (Model, Result, Tolerance)
+        then Is_Best (Model, Result, Tolerance, Other))
        and then
-       (if Certificates.Verify_Infeasible (Model, Result, Slack)
-        then Is_Excluded (Model, Result, Slack, Other));
+       (if Certificates.Verify_Infeasible (Model, Result, Tolerance)
+        then Is_Excluded (Model, Result, Tolerance, Other));
 
    procedure Compare
-     (Model  : Dense_Problem;
-      Result : Solution;
-      Slack  : Tolerances;
-      Other  : Real_Vector)
+     (Model     : Dense_Problem;
+      Result    : Solution;
+      Tolerance : Tolerances;
+      Other     : Real_Vector)
    is
    begin
-      if Certificates.Verify_LP_Optimal (Model, Result, Slack)
+      if Certificates.Verify_LP_Optimal (Model, Result, Tolerance)
         and then Is_Feasible (Model, Other, 0.0)
       then
-         Theorem_Optimal (Model, Result, Slack, Other);
+         Theorem_Optimal (Model, Result, Tolerance, Other);
       end if;
-      if Certificates.Verify_Infeasible (Model, Result, Slack) then
-         Theorem_Infeasible (Model, Result.Farkas, Slack, Other);
+      if Certificates.Verify_Infeasible (Model, Result, Tolerance) then
+         Theorem_Infeasible (Model, Result.Farkas, Tolerance, Other);
       end if;
    end Compare;
 
@@ -79,7 +79,7 @@ is
       Work           : in out LP.Workspace;
       Result         : out Solution;
       Max_Iterations : Natural;
-      Slack          : Tolerances;
+      Tolerance      : Tolerances;
       Is_Warm        : Boolean;
       Other          : Real_Vector;
       Goal           : Real;
@@ -87,42 +87,42 @@ is
    is
    begin
       if Is_Warm then
-         LP.Solve_Again (Model, Work, Result, Max_Iterations, Slack);
+         LP.Solve_Again (Model, Work, Result, Max_Iterations, Tolerance);
       else
-         LP.Solve (Model, Work, Result, Max_Iterations, Slack);
+         LP.Solve (Model, Work, Result, Max_Iterations, Tolerance);
       end if;
-      Compare (Model, Result, Slack, Other);
+      Compare (Model, Result, Tolerance, Other);
       Step := 0.0;
       if Result.Status = Unbounded_Verified then
-         Find_Step (Model, Result.X, Result.Ray, Slack, Goal, Step);
+         Find_Step (Model, Result.X, Result.Ray, Tolerance, Goal, Step);
       end if;
    end Solve_LP;
 
    procedure Certify_LP
-     (Model  : Dense_Problem;
-      Answer : in out Solution;
-      Slack  : Tolerances;
-      Other  : Real_Vector)
+     (Model     : Dense_Problem;
+      Answer    : in out Solution;
+      Tolerance : Tolerances;
+      Other     : Real_Vector)
    is
    begin
-      Certificates.Certify (Model, Answer, Slack);
-      Compare (Model, Answer, Slack, Other);
+      Certificates.Certify (Model, Answer, Tolerance);
+      Compare (Model, Answer, Tolerance, Other);
    end Certify_LP;
 
    procedure Bound_LP
-     (Model    : Dense_Problem;
-      Row_Dual : Vector;
-      Slack    : Tolerance;
-      Bound    : out Finite_Float;
-      Proved   : out Boolean;
-      Other    : Real_Vector)
+     (Model     : Dense_Problem;
+      Row_Dual  : Vector;
+      Tolerance : Tolerance_Value;
+      Bound     : out Finite_Float;
+      Proved    : out Boolean;
+      Other     : Real_Vector)
    is
    begin
-      Certificates.Get_Dual_Bound (Model, Row_Dual, Slack, Bound, Proved);
+      Certificates.Get_Dual_Bound (Model, Row_Dual, Tolerance, Bound, Proved);
       if Proved and then Is_Feasible (Model, Other, 0.0) then
          Lemma_Weak_Duality
            (Model, Min_Cost (Model), Sizes (Min_Cost (Model)),
-            Oriented (Model.Sense, Row_Dual), Other, 0.0, Exact (Slack));
+            Oriented (Model.Sense, Row_Dual), Other, 0.0, Exact (Tolerance));
          Lemma_Nothing_Loose
            (Model, Sizes (Min_Cost (Model)),
             Oriented (Model.Sense, Row_Dual), Other);
@@ -133,14 +133,14 @@ is
      (Model            : Dense_Problem;
       X                : Vector;
       Objective, Bound : Finite_Float;
-      Slack            : Tolerance;
+      Tolerance        : Tolerance_Value;
       Good             : out Boolean)
    is
    begin
-      Good := Certificates.Verify_Feasible (Model, X, Slack)
-        and then Certificates.Verify_Objective (Model, X, Objective, Slack)
+      Good := Certificates.Verify_Feasible (Model, X, Tolerance)
+        and then Certificates.Verify_Objective (Model, X, Objective, Tolerance)
         and then
-          Certificates.Verify_Gap (Model.Sense, Objective, Bound, Slack);
+          Certificates.Verify_Gap (Model.Sense, Objective, Bound, Tolerance);
    end Check_LP;
 
    ------------------------
@@ -148,28 +148,28 @@ is
    ------------------------
 
    procedure Compare
-     (Model  : Quadratic_Problem;
-      Result : Solution;
-      Slack  : Tolerances;
-      Other  : Real_Vector)
+     (Model     : Quadratic_Problem;
+      Result    : Solution;
+      Tolerance : Tolerances;
+      Other     : Real_Vector)
    with
      Global => null,
      Pre    => Same_Shape (Model.Linear, Result)
        and then Is_Point (Model.Linear, Other)
-       and then Certificates.Verify_QP_Optimal (Model, Result, Slack),
-     Post   => Is_Best (Model, Result, Slack, Other);
+       and then Certificates.Verify_QP_Optimal (Model, Result, Tolerance),
+     Post   => Is_Best (Model, Result, Tolerance, Other);
 
    procedure Compare
-     (Model  : Quadratic_Problem;
-      Result : Solution;
-      Slack  : Tolerances;
-      Other  : Real_Vector)
+     (Model     : Quadratic_Problem;
+      Result    : Solution;
+      Tolerance : Tolerances;
+      Other     : Real_Vector)
    is
    begin
       if Is_Feasible (Model.Linear, Other, 0.0)
         and then Curvature (Model, Difference (Other, Exact (Result.X))) >= 0.0
       then
-         Theorem_QP_Optimal (Model, Result, Slack, Other);
+         Theorem_QP_Optimal (Model, Result, Tolerance, Other);
       end if;
    end Compare;
 
@@ -178,63 +178,65 @@ is
       Work           : in out QP.Workspace;
       Result         : out Solution;
       Max_Iterations : Natural;
-      Slack          : Tolerances;
+      Tolerance      : Tolerances;
       Is_Warm        : Boolean;
       Other          : Real_Vector;
       Step           : Real)
    is
    begin
       if Is_Warm then
-         QP.Solve_Again (Model, Work, Result, Max_Iterations, Slack);
+         QP.Solve_Again (Model, Work, Result, Max_Iterations, Tolerance);
       else
-         QP.Solve (Model, Work, Result, Max_Iterations, Slack);
+         QP.Solve (Model, Work, Result, Max_Iterations, Tolerance);
       end if;
       case Result.Status is
          when Optimal_Verified    =>
-            Compare (Model, Result, Slack, Other);
+            Compare (Model, Result, Tolerance, Other);
          when Infeasible_Verified =>
-            Compare (Model.Linear, Result, Slack, Other);
+            Compare (Model.Linear, Result, Tolerance, Other);
          when Unbounded_Verified  =>
-            Theorem_QP_Unbounded (Model, Result.X, Result.Ray, Slack, Step);
+            Theorem_QP_Unbounded
+              (Model, Result.X, Result.Ray, Tolerance, Step);
          when others              =>
             null;
       end case;
    end Solve_QP;
 
    procedure Certify_QP
-     (Model  : Quadratic_Problem;
-      Answer : in out Solution;
-      Slack  : Tolerances;
-      Other  : Real_Vector)
+     (Model     : Quadratic_Problem;
+      Answer    : in out Solution;
+      Tolerance : Tolerances;
+      Other     : Real_Vector)
    is
    begin
-      Certificates.Certify (Model, Answer, Slack);
+      Certificates.Certify (Model, Answer, Tolerance);
       if Answer.Status = Optimal_Verified then
-         Compare (Model, Answer, Slack, Other);
+         Compare (Model, Answer, Tolerance, Other);
       end if;
    end Certify_QP;
 
    procedure Bound_QP
-     (Model    : Quadratic_Problem;
-      X        : Vector;
-      Row_Dual : Vector;
-      Slack    : Tolerance;
-      Bound    : out Finite_Float;
-      Proved   : out Boolean)
+     (Model     : Quadratic_Problem;
+      X         : Vector;
+      Row_Dual  : Vector;
+      Tolerance : Tolerance_Value;
+      Bound     : out Finite_Float;
+      Proved    : out Boolean)
    is
    begin
-      Certificates.Get_Dual_Bound (Model, X, Row_Dual, Slack, Bound, Proved);
+      Certificates.Get_Dual_Bound
+        (Model, X, Row_Dual, Tolerance, Bound, Proved);
    end Bound_QP;
 
    procedure Check_QP
      (Model     : Quadratic_Problem;
       X         : Vector;
       Objective : Finite_Float;
-      Slack     : Tolerance;
+      Tolerance : Tolerance_Value;
       Good      : out Boolean)
    is
    begin
-      Good := Certificates.Verify_Objective (Model, X, Objective, Slack);
+      Good := Certificates.Verify_Objective (Model, X, Objective, Tolerance);
    end Check_QP;
 
    ----------------------------
@@ -247,13 +249,13 @@ is
       Result         : out Mixed_Solution;
       Max_Solves     : Natural;
       Max_Iterations : Natural;
-      Slack          : Tolerances;
+      Tolerance      : Tolerances;
       Other          : Mixed.Point;
       Goal           : Real;
       Step           : out Real)
    is
    begin
-      MIP.Solve (Model, Work, Result, Max_Solves, Max_Iterations, Slack);
+      MIP.Solve (Model, Work, Result, Max_Solves, Max_Iterations, Tolerance);
       pragma Assert
         (if Has_All_Bounds (Model.Linear)
            and then Mixed.Is_Solution (Model, Other)
@@ -262,9 +264,49 @@ is
                 >= Oriented (Model.Linear.Sense, Result.Dual_Bound));
       Step := 0.0;
       if Result.Status = Unbounded_Verified then
-         Find_Step (Model.Linear, Result.X, Result.Ray, Slack, Goal, Step);
+         Find_Step (Model.Linear, Result.X, Result.Ray, Tolerance, Goal, Step);
       end if;
    end Solve_MIP;
+
+   --  What a row may be off is less than one if the part of its size is less
+   --  than 0.9, because Primal is at most 0.01.
+   procedure Show_Small_Give
+     (Bound : Bound_Float; Terms : Real; Tolerance : Tolerances)
+   with
+     Ghost,
+     Global => null,
+     Post   =>
+       (if Exact (Tolerance.Rounding) * (Terms + abs Exact (Bound)) < 0.9
+        then Close_Give (Bound, Terms, Tolerance) < 1.0)
+   is
+   begin
+      pragma Assert (Exact (Tolerance.Primal) <= Exact (1.0E-2));
+      pragma Assert (Exact (1.0E-2) < 0.1);
+   end Show_Small_Give;
+
+   procedure Keep_Row
+     (Model     : Mixed_Problem;
+      Work      : in out MIP.Workspace;
+      Result    : out Mixed_Solution;
+      Tolerance : Tolerances;
+      I         : Index)
+   is
+   begin
+      MIP.Solve (Model, Work, Result, Tolerance => Tolerance);
+      if Result.Status in Optimal_Verified | Feasible_Suboptimal
+        and then Is_Small_Row (Model, Result.X, I, Tolerance)
+      then
+         Show_Small_Give
+           (Model.Linear.Row_Min (I),
+            Row_Size (Model.Linear.A, I, Exact (Result.X), Model.Num_Vars),
+            Tolerance);
+         Show_Small_Give
+           (Model.Linear.Row_Max (I),
+            Row_Size (Model.Linear.A, I, Exact (Result.X), Model.Num_Vars),
+            Tolerance);
+         Mixed.Lemmas.Theorem_Whole_Row (Model, Result.X, I, Tolerance);
+      end if;
+   end Keep_Row;
 
    -----------------
    -- Assignments --

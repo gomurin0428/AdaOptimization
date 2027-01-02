@@ -499,7 +499,7 @@ optimization-tableau Kept_Value 10000
 optimization-tableau Late_Step 100000
 optimization-tableau Low_Of 10000
 optimization-tableau Margin 20000
-optimization-tableau Pass_Slack 10000
+optimization-tableau Pass_Tolerance 10000
 optimization-tableau Place_Of 10000
 optimization-tableau Plus_Wide 10000
 optimization-tableau Put 10000

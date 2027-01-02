@@ -8,6 +8,8 @@ pragma Ada_2022;  --  A caller's project may be Ada 2012.
 package Optimization.Types
   with Pure, SPARK_Mode, Always_Terminates
 is
+   pragma Assertion_Policy (Pre => Check);  --  in every build
+
    --  The most variables or rows a problem can have. It keeps sums of sizes
    --  within Integer; the memory a problem needs sets the practical limit.
    Max_Dimension : constant := 2 ** 20;
@@ -27,9 +29,10 @@ is
    subtype Coeff_Float is
      Long_Float range -Max_Coefficient .. Max_Coefficient;
 
-   --  A bound of this size is no bound.
-   Infinity_Bound : constant := 1.0E30;
-   subtype Bound_Float is Long_Float range -Infinity_Bound .. Infinity_Bound;
+   --  A bound of this size or more is no bound, as in many other solvers and
+   --  modelling tools; some write a larger number.
+   Infinity_Bound : constant := 1.0E20;
+   subtype Bound_Float is Long_Float range -1.0E30 .. 1.0E30;
 
    function Has_Lower (Lower : Bound_Float) return Boolean is
      (Lower > -Infinity_Bound);
@@ -37,23 +40,25 @@ is
    function Has_Upper (Upper : Bound_Float) return Boolean is
      (Upper < Infinity_Bound);
 
-   subtype Tolerance is Long_Float range 1.0E-14 .. 1.0E-2;
+   subtype Tolerance_Value is Long_Float range 1.0E-14 .. 1.0E-2;
 
    --  Primal: how far a point may violate a constraint, relative to the size
    --  of its bound where that is above one. Gap: the distance between the
    --  objective and its proved bound, relative to the objective where that is
-   --  above one. Dual: how much of a sum has to be left if it is to count as
-   --  more than a rounding error, relative to the sizes of its terms. Only
-   --  the proofs about variables that lack a bound need it: there a reduced
-   --  cost must not have the wrong sign, which its bound would make up for.
+   --  above one. Rounding: how much of a sum has to be left if it is to count
+   --  as more than a rounding error, relative to the sizes of its terms. Two
+   --  things need it: the proofs about variables that lack a bound, where a
+   --  reduced cost must not have the wrong sign, which the bound would make up
+   --  for; and the rows of whole numbers in a mixed-integer program
+   --  (Spec.Close_Give).
    type Tolerances is record
-      Primal : Tolerance := 1.0E-7;
-      Dual   : Tolerance := 1.0E-11;
-      Gap    : Tolerance := 1.0E-7;
+      Primal   : Tolerance_Value := 1.0E-7;
+      Rounding : Tolerance_Value := 1.0E-11;
+      Gap      : Tolerance_Value := 1.0E-7;
    end record;
 
    Default_Tolerances : constant Tolerances :=
-     (Primal => 1.0E-7, Dual => 1.0E-11, Gap => 1.0E-7);
+     (Primal => 1.0E-7, Rounding => 1.0E-11, Gap => 1.0E-7);
 
    type Vector is array (Positive range <>) of Finite_Float;
    type Coeff_Vector is array (Positive range <>) of Coeff_Float;
@@ -67,7 +72,7 @@ is
 
    --  Minimize (or maximize) Cost * X subject to
    --    Row_Min <= A * X <= Row_Max and Lower <= X <= Upper.
-   --  A bound of plus or minus Infinity_Bound is absent; Row_Min = Row_Max
+   --  A bound of Infinity_Bound or more in size is absent; Row_Min = Row_Max
    --  makes an equation.
    type Dense_Problem (Num_Vars : Index; Num_Rows : Dimension) is record
       Sense   : Objective_Sense := Minimize;
@@ -172,6 +177,12 @@ is
 
    function Is_Whole (X : Long_Float) return Boolean is
      (Long_Float'Floor (X) = X);
+
+   --  All variables of row I must be whole numbers.
+   function Is_Whole_Row (Model : Mixed_Problem; I : Index) return Boolean is
+     (for all J in 1 .. Model.Num_Vars =>
+        Model.Is_Integer (J) or else Model.Linear.A (I, J) = 0.0)
+   with Pre => I <= Model.Num_Rows;
 
    --  The variables that must be whole numbers are, exactly, and they are
    --  within their bounds without any tolerance.

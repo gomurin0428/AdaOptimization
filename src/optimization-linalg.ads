@@ -11,12 +11,12 @@ with Optimization.Types;
 --  the exact value. The proof takes each operation as rounded on its own:
 --  every project here compiles with -ffp-contract=off, and 32-bit x86 needs
 --  SSE2 arithmetic.
-package Optimization.Linalg
+private package Optimization.Linalg
   with SPARK_Mode, Always_Terminates
 is
    --  These postconditions are proved like all others, but the test build
    --  does not run them: exact arithmetic for every product takes too long.
-   --  tests/certificate_tests.adb runs them for some.
+   --  tests/optimization-linalg_tests.adb runs them for some.
    pragma Assertion_Policy (Post => Ignore);
 
    use Optimization.Types;

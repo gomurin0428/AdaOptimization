@@ -14,7 +14,7 @@ try:
 except ImportError:
     from scipy.optimize._highspy import _core as core
 
-INFINITY = 1e30
+INFINITY = 1e20
 
 
 def _infinite(values):
