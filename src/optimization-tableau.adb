@@ -1078,9 +1078,16 @@ is
      (Model : Dense_Problem; D : in out Dictionary; X : in out Vector)
    is
       Passes : constant := 3;
-      Sum    : Finite_Float;
-      V      : Variable;
-      Moved  : Number;
+
+      --  The known bound for the rounding error of a sum with a term for each
+      --  variable, relative to the sizes of its terms
+      Sum_Noise : constant Small_Number := 2.0
+        * Long_Float'Model_Epsilon * Long_Float (D.Num_Vars + 2);
+
+      Sum, Sizes : Finite_Float;
+      V          : Variable;
+      Error      : Number;
+      Moved      : Number;
    begin
       for Pass in 1 .. Passes loop
          pragma Loop_Invariant (Is_Dictionary (D));
@@ -1092,15 +1099,24 @@ is
             D.Price (J) := 0.0;
             if Is_Row (D, V) then
                Sum := 0.0;
+               Sizes := 0.0;
                for K in 1 .. D.Num_Vars loop
                   if Model.A (V - D.Num_Vars, K) /= 0.0 then
                      Sum := Plus_Wide
                        (Sum, Model.A (V - D.Num_Vars, K), X (K));
+                     Sizes := Plus_Wide
+                       (Sizes, abs Model.A (V - D.Num_Vars, K), abs X (K));
                   end if;
                end loop;
-               D.Price (J) := Clamp
+               Error := Clamp
                  (D.N_Value (J)
                     - Sum * D.Row_Scale (V - D.Num_Vars));
+               if abs Error > Sum_Noise
+                    * Clamp (Sizes * D.Row_Scale (V - D.Num_Vars)
+                             + abs D.N_Value (J))
+               then
+                  D.Price (J) := Error;
+               end if;
             end if;
          end loop;
          for I in 1 .. D.Num_Rows loop

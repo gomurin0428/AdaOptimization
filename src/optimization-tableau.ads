@@ -591,8 +591,9 @@ is
        and then X'First = 1 and then X'Last = Model.Num_Vars;
 
    --  The same, but corrections of the other variables make up for the error
-   --  of T: they bring each row outside the basis back to its value. Uses
-   --  Price for them.
+   --  of T: they bring each row outside the basis back to its value. What a
+   --  row misses by rounding errors alone stays, because a correction for it
+   --  could be more than all of a variable with a small value. Uses Price.
    procedure Get_Point
      (Model : Dense_Problem; D : in out Dictionary; X : in out Vector)
    with

@@ -317,6 +317,93 @@ package body Sample_Problems is
    end Set_Hard;
 
    -----------------
+   -- Set_Control --
+   -----------------
+
+   --  Everything but the objective: no bounds, and the rows. The first step
+   --  starts at zero.
+   procedure Set_Steps
+     (Model : out Quadratic_Problem; A : Matrix; B : Coeff_Vector)
+   is
+      First : Index;
+      State : Index;
+   begin
+      Model.Q := [others => [others => 0.0]];
+      Model.Linear.Sense := Minimize;
+      Model.Linear.Cost := [others => 0.0];
+      Model.Linear.Lower := [others => -No_Bound];
+      Model.Linear.Upper := [others => No_Bound];
+      Model.Linear.A := [others => [others => 0.0]];
+      Model.Linear.Row_Min := [others => 0.0];
+      Model.Linear.Row_Max := [others => 0.0];
+      for I in 1 .. Model.Num_Rows loop
+         First := (I - 1) / 2 * 3 + 1;
+         State := (I - 1) mod 2 + 1;
+         Model.Linear.A (I, First + State - 1) := 1.0;
+         Model.Linear.A (I, First + 2) := -B (State);
+         if First > 1 then
+            Model.Linear.A (I, First - 3) := -A (State, 1);
+            Model.Linear.A (I, First - 2) := -A (State, 2);
+         end if;
+      end loop;
+   end Set_Steps;
+
+   --  From -1.0 to 1.0
+   function Any_Part return Long_Float is (2.0 * Real - 1.0);
+
+   procedure Set_Control (Model : out Quadratic_Problem) is
+      Input_Cost : constant Coeff_Float := 10.0 ** Int (-3, 1);
+      A          : Matrix (1 .. 2, 1 .. 2);
+      B          : Coeff_Vector (1 .. 2);
+      Sizes      : Long_Float;
+   begin
+      --  The sizes in a row of A have a sum of 0.9 at most.
+      for I in 1 .. 2 loop
+         A (I, 1) := Any_Part;
+         A (I, 2) := Any_Part;
+         Sizes := Long_Float'Max (0.1, abs A (I, 1) + abs A (I, 2));
+         A (I, 1) := 0.6 * A (I, 1) / Sizes;
+         A (I, 2) := 0.6 * A (I, 2) / Sizes;
+         A (I, I) := A (I, I) + 0.3;
+         B (I) := Any_Part;
+      end loop;
+      Set_Steps (Model, A, B);
+      for J in 1 .. Model.Num_Vars loop
+         Model.Q (J, J) := (if J mod 3 = 0 then Input_Cost else 1.0);
+      end loop;
+      for I in 1 .. 2 loop
+         Model.Linear.Row_Min (I) := Any_Part;
+         Model.Linear.Row_Max (I) := Model.Linear.Row_Min (I);
+      end loop;
+   end Set_Control;
+
+   procedure Set_Track (Model : out Quadratic_Problem) is
+      Length     : constant := 0.1;  --  of a step
+      Input_Cost : constant Coeff_Float := 10.0 ** Int (-3, 3);
+      Place      : Long_Float := 0.0;
+      Speed      : Long_Float := 0.0;
+   begin
+      Set_Steps (Model, A => [[1.0, Length], [0.0, 1.0]], B => [0.0, 1.0]);
+      for J in 1 .. Model.Num_Vars loop
+         case J mod 3 is
+            when 1      =>
+               Speed := Speed + 0.1 * Any_Part;
+               Place := Place + Length * Speed;
+               Model.Q (J, J) := 1.0;
+               Model.Linear.Cost (J) := -Place - 0.1 * Any_Part;
+            when 0      =>
+               Model.Q (J, J) := Input_Cost;
+            when others =>
+               null;
+         end case;
+      end loop;
+      for I in 1 .. 2 loop
+         Model.Linear.Row_Min (I) := -No_Bound;
+         Model.Linear.Row_Max (I) := No_Bound;
+      end loop;
+   end Set_Track;
+
+   -----------------
    -- Set_Extreme --
    -----------------
 

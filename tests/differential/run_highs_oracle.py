@@ -67,7 +67,8 @@ def is_feasible(p, x):
                 and (high >= problems.INFINITY
                      or value <= high + 1e-6 * max(1, abs(high))))
 
-    rows = [sum(Fraction(c) * v for c, v in zip(row, x)) for row in p["a"]]
+    rows = [sum(Fraction(c) * v for c, v in zip(row, x) if c)
+            for row in p["a"]]
     return (all(map(inside, x, p["lower"], p["upper"]))
             and all(map(inside, rows, p["row_min"], p["row_max"])))
 
@@ -133,8 +134,8 @@ def value_of(p, x):
     if not is_feasible(p, x):
         return None
     x = [Fraction(v) for v in x]
-    slopes = [sum(Fraction(c) * v for c, v in zip(row, x)) / 2 + Fraction(c)
-              for row, c in zip(p["q"], p["cost"])]
+    slopes = [sum(Fraction(q) * v for q, v in zip(row, x) if q) / 2
+              + Fraction(c) for row, c in zip(p["q"], p["cost"])]
     return float(sum(s * v for s, v in zip(slopes, x)))
 
 
