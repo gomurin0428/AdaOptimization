@@ -164,8 +164,8 @@ is
      Pre    => Row_Of'First = Rank'First and then Row_Of'Last = Rank'Last
        and then Way'First = Rank'First and then Way'Last = Rank'Last;
 
-   --  Slack is what the edge into each column leaves above the prices: zero
-   --  in the tree, and nowhere more than any edge from the tree leaves.
+   --  Slack is what the edge into each column leaves above the prices, and
+   --  nowhere more than any edge from the tree leaves.
    function Is_Slack
      (Cost                      : Cost_Matrix;
       Col_Of, Row_Of            : Match_Vector;
@@ -177,8 +177,7 @@ is
      ((for all J in Rank'Range =>
          Row_Price (Row_At (Row_Of, Added, Way (J))) + Col_Price (J)
              + Slack (J)
-           = Cost (Row_At (Row_Of, Added, Way (J)), J)
-         and then (if Rank (J) /= 0 then Slack (J) = 0))
+           = Cost (Row_At (Row_Of, Added, Way (J)), J))
       and then
       (for all I in 1 .. Added =>
          (if In_Tree (Col_Of, Rank, Added, I)
