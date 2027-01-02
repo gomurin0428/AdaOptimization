@@ -252,12 +252,15 @@ package body LP_Tests is
               0.0);
       Expect ("no end, and a bound far away", No_End, Unbounded_Verified);
 
-      --  The best value is larger than any bound can be.
+      --  The best value is larger than any bound can be, or smaller.
       Large.Cost := [1.0];
       Large.Lower := [-No_Bound];
       Large.A := [[1.0E-5]];
       Large.Row_Min := [1.0E16];
       Expect ("a value beyond all bounds", Large, Optimal_Verified, 1.0E21);
+      Large.A := [[-1.0E-5]];
+      Large.Sense := Maximize;
+      Expect ("a value below all bounds", Large, Optimal_Verified, -1.0E21);
 
       --  Costs that are worth 20000 and 0.8
       Small.Sense := Maximize;
