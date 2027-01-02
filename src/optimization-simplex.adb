@@ -170,7 +170,10 @@ is
    end Largest_Cost;
 
    procedure Set_Scales (Model : Dense_Problem; S : in out State)
-   with Global => null, Pre => Same_Size (Model, S)
+   with
+     Global => null,
+     Pre    => Same_Size (Model, S),
+     Post   => Is_Stopped (S) = Is_Stopped (S)'Old
    is
       Largest : Number;
    begin
@@ -395,7 +398,9 @@ is
             else
                S.Row (I) := S.Col_Price (V);
                Size := S.Saved (V);
-               if Pass = Passes and then abs S.Row (I) <= Col_Noise * Size then
+               if Pass = Passes
+                 and then abs S.Row (I) <= S.Col_Noise * Size
+               then
                   --  Just a rounding error of its own terms, but it may be
                   --  more than all the terms of another variable.
                   S.Row (I) := 0.0;
@@ -417,7 +422,7 @@ is
       Set_Column_Prices (Model, S, Phase_One);
       for J in 1 .. S.Num_Vars loop
          if S.Col_Place (J) = Basic
-           or else abs S.Col_Price (J) <= Col_Noise * S.Saved (J)
+           or else abs S.Col_Price (J) <= S.Col_Noise * S.Saved (J)
          then
             S.Col_Price (J) := 0.0;
          end if;
@@ -448,9 +453,11 @@ is
      Global => null,
      Pre    => V <= S.Num_Vars
    is
+      --  As in Optimization.Tableau
       Shift : constant Number := Shift_For
         (S.Shift (V), Own_Price (S, V), Price_Error (S.Sums (V)),
-         Col_Noise * S.Saved (V), X, S.Col_Low (V), S.Col_High (V), Most);
+         S.Col_Noise * S.Saved (V), Clamp (4.0 * S.Col_Noise * S.Saved (V)),
+         X, S.Col_Low (V), S.Col_High (V), Most);
    begin
       if Shift /= S.Shift (V) then
          S.Shift (V) := Shift;
@@ -1007,19 +1014,7 @@ is
       S.Other := S.B_Cost;
       Phase_One := False;
       for I in 1 .. S.Num_Rows loop
-         if Has_Low (S.B_Low (I))
-           and then S.B_Value (I)
-                      < S.B_Low (I) - Margin (S.B_Low (I), Tolerance)
-         then
-            Way := -1.0;
-         elsif Has_High (S.B_High (I))
-           and then S.B_Value (I)
-                      > S.B_High (I) + Margin (S.B_High (I), Tolerance)
-         then
-            Way := 1.0;
-         else
-            Way := 0.0;
-         end if;
+         Way := Way_Out (S.B_Value (I), S.B_Low (I), S.B_High (I), Tolerance);
          S.B_Cost (I) := Plus (Way, Cost_Of (S, Basic_At (S, I), True));
          Phase_One := Phase_One or else Way /= 0.0;
       end loop;
@@ -1235,10 +1230,12 @@ is
       P         : in out Progress;
       Tolerance : Small_Number;
       Gap       : Tolerance_Value;
+      First     : in out Vector;
       Next      : out Action)
    with
      Global => null,
-     Pre    => Same_Size (Model, S),
+     Pre    => Same_Size (Model, S)
+       and then First'First = 1 and then First'Last = S.Num_Vars,
      Post   => P.Q <= Num_All (S) and then P.Stage = P.Stage'Old
        and then (Next = Move) = (P.Q > 0 and then Next /= Give_Up)
        and then P.Is_Fresh = P.Is_Fresh'Old
@@ -1251,11 +1248,9 @@ is
    begin
       P.Q := 0;
       Set_Phase (S, Tolerance, Phase_One);
-      if P.Has_Shifts and then Phase_One /= P.Was_One then
-         --  They were made for the costs of the other phase.
+      if Phase_One /= P.Was_One then
+         --  The shifts were made for the costs of the other phase.
          S.Shift := [others => 0.0];
-         P.Has_Shifts := False;
-         P.Is_Priced := False;
          Set_Phase (S, Tolerance, Phase_One);
       end if;
       if Phase_One and then not P.Was_One then
@@ -1264,6 +1259,9 @@ is
             return;
          end if;
          P.Returns := P.Returns - 1;
+      end if;
+      if P.Was_One and then not Phase_One then
+         Show_Point (Model, S, First);
       end if;
       if P.Is_Priced and then Phase_One = P.Was_One then
          Add_Costs (Model, S);
@@ -1292,7 +1290,6 @@ is
 
       if Is_Changed then
          --  Once more, with these costs
-         P.Has_Shifts := True;
          P.Is_Priced := False;
          Next := Look_Again;
       else
@@ -1379,12 +1376,14 @@ is
       Tolerance      : Small_Number;
       Gap            : Tolerance_Value;
       Max_Iterations : Natural;
+      First          : in out Vector;
       Count          : in out Natural;
       Ending         : out Outcome)
    with
      Global => null,
      Pre    => Same_Size (Model, S) and then Count <= Max_Iterations
-       and then P.Q <= Num_All (S),
+       and then P.Q <= Num_All (S)
+       and then First'First = 1 and then First'Last = S.Num_Vars,
      Post   => Count <= Max_Iterations and then P.Stage = P.Stage'Old
    is
       Next       : Action;
@@ -1400,7 +1399,7 @@ is
 
          Next := Move;
          if P.Q = 0 then
-            Look_Around (Model, S, P, Tolerance, Gap, Next);
+            Look_Around (Model, S, P, Tolerance, Gap, First, Next);
          end if;
          case Next is
             when Give_Up =>
@@ -1446,6 +1445,7 @@ is
       Gap            : Tolerance_Value;
       Use_Dual       : Boolean;
       Max_Iterations : Natural;
+      First          : in out Vector;
       Count          : in out Natural;
       Ending         : out Outcome)
    is
@@ -1492,7 +1492,8 @@ is
                P.Q := 0;
             end if;
             Run_Primal
-              (Model, S, P, Tolerance, Gap, Max_Iterations, Count, Ending);
+              (Model, S, P, Tolerance, Gap, Max_Iterations, First, Count,
+               Ending);
          end if;
       end if;
       if Ending /= Stopped then
@@ -1504,12 +1505,6 @@ is
    -------------
    -- Answers --
    -------------
-
-   function Within_Bounds
-     (Model : Dense_Problem; V : Index; X : Finite_Float) return Finite_Float
-   is
-     (Long_Float'Max (Model.Lower (V), Long_Float'Min (Model.Upper (V), X)))
-   with Global => null, Pre => V <= Model.Num_Vars;
 
    --  Row I of A times X
    function Row_Times

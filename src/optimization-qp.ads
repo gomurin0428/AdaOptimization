@@ -219,6 +219,9 @@ private
       Part         : Tableau.Number_Vector (1 .. Num_Vars) := [others => 0.0];
       X            : Vector (1 .. Num_Vars) := [others => 0.0];
 
+      --  The first feasible point of the last pass
+      First        : Vector (1 .. Num_Vars) := [others => 0.0];
+
       --  What counts as a rounding error: numbers of the point up to this
       --  part of the largest one, and slopes up to this size
       Dust         : Tableau.Small_Number := 0.0;

@@ -47,6 +47,11 @@ is
    --  method goes on from there, in the end with another tolerance and without
    --  the dual method. If the last call stopped, the first pass is what was
    --  left of its last one.
+   --
+   --  A way without an end leads from every feasible point. The one where the
+   --  method found it may be so far away that rounding errors hide whether it
+   --  is one. Then the first point on the way is the proof if that is nearer,
+   --  and if not, the method begins again with the basis of the rows.
    procedure Optimize
      (Model          : Dense_Problem;
       Work           : in out Workspace;
@@ -66,14 +71,15 @@ is
       Ending : Outcome;
       Count  : Natural := 0;
    begin
+      Work.Core.Col_Noise := Col_Noise (Tolerance);
       for Pass in Work.Pass .. Passes loop
          pragma Loop_Invariant (Count <= Max_Iterations);
          Work.Pass := Pass;
          Run
            (Model, Work.Core, Pass_Tolerance (Pass, Tolerance),
             Gap => Tolerance.Gap, Use_Dual => Pass <= 2,
-            Max_Iterations => Max_Iterations, Count => Count,
-            Ending => Ending);
+            Max_Iterations => Max_Iterations, First => Work.First,
+            Count => Count, Ending => Ending);
          Clear (Result, Numerical_Difficulties, Count);
          case Ending is
             when Optimal =>
@@ -100,6 +106,10 @@ is
                if Certificates.Verify_Unbounded (Model, Result, Tolerance) then
                   return;
                end if;
+               Result.X := Work.First;
+               if Certificates.Verify_Unbounded (Model, Result, Tolerance) then
+                  return;
+               end if;
 
             when Stopped =>
                Show_Progress (Model, Work, Result, Tolerance);
@@ -109,7 +119,14 @@ is
                null;
          end case;
          pragma Assert (not Is_Stopped (Work));
-         Refactor (Model, Work.Core);
+         if Ending = Unbounded
+           and then not Certificates.Verify_Feasible
+                          (Model, Work.First, Tolerance.Primal)
+         then
+            Start (Model, Work.Core);
+         else
+            Refactor (Model, Work.Core);
+         end if;
          pragma Assert (not Is_Stopped (Work));
       end loop;
       Clear (Result, Numerical_Difficulties, Count);

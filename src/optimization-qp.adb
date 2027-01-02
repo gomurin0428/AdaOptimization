@@ -363,7 +363,54 @@ is
       end if;
    end Join;
 
-   --  The factor stays right for the columns before Q.
+   --  L and Pivot of N free variables without the one in place K. What it was
+   --  of H, Pivot (K) times two elements of column K of L, goes to those after
+   --  it, one by one. N becomes the number of variables for which L and Pivot
+   --  are right: only those before the next one without curvature. Uses Part
+   --  and the elements of row K of L above the diagonal.
+   procedure Take_Out
+     (L     : in out Number_Matrix;
+      Pivot : in out Number_Vector;
+      K     : Index;
+      N     : in out Dimension;
+      Part  : in out Number_Vector)
+   with
+     Global => null,
+     Pre    => L'First (1) = 1 and then L'First (2) = 1
+       and then Pivot'First = 1 and then Part'First = 1
+       and then K <= N
+       and then N <= L'Last (1) and then N <= L'Last (2)
+       and then N <= Pivot'Last and then N <= Part'Last,
+     Post   => N < N'Old
+   is
+      Share          : Number := Pivot (K);
+      Sum, Rest, Own : Number;
+   begin
+      for I in K + 1 .. N loop
+         pragma Loop_Invariant (N = N'Loop_Entry);
+         if Pivot (I) < Pivot_Limit then
+            N := I - 2;
+            return;
+         end if;
+         for J in 1 .. K - 1 loop
+            L (I - 1, J) := L (I, J);
+         end loop;
+         Sum := L (I, K);
+         for J in K + 1 .. I - 1 loop
+            Sum := Plus_Product (Sum, -Part (J), L (I, J));
+            L (I - 1, J - 1) := Plus_Product (L (I, J), L (K, J), Sum);
+         end loop;
+         Rest := Clamp (Share * Sum);
+         Own := Long_Float'Max
+           (Pivot (I), Plus_Product (Pivot (I), Rest, Sum));
+         Share := Clamp (Share * Clamp (Pivot (I) / Own));
+         Pivot (I - 1) := Own;
+         Part (I) := Sum;
+         L (K, I) := Clamp (Rest / Own);
+      end loop;
+      N := N - 1;
+   end Take_Out;
+
    procedure Drop (Work : in out Workspace; Q : Index)
    with
      Global => null,
@@ -380,7 +427,9 @@ is
                     Work.Free (J) <= Work.Num_Vars);
             end loop;
             Work.Num_Free := Work.Num_Free - 1;
-            Work.Num_Factored := Natural'Min (Work.Num_Factored, K - 1);
+            if K <= Work.Num_Factored then
+               Take_Out (Work.L, Work.Pivot, K, Work.Num_Factored, Work.Part);
+            end if;
             return;
          end if;
       end loop;
@@ -590,7 +639,7 @@ is
       Drop_Dust (Model, Work);
       Set_Costs (Model, Work.X, Work.Core, Size);
       Set_Basic_Costs (Work.Core);
-      Set_Prices (Work.Core, Phase_One => False);
+      Set_Prices (Work.Core);
       Noise := Long_Float'Min (1.0, Size * Part_Of_All);
    end Set_Slopes;
 
@@ -751,6 +800,47 @@ is
       end if;
    end Set_Direction;
 
+   --  How fast the objective falls along the way of the free variables
+   function Fall_Of (Work : Workspace) return Number
+   with
+     Global => null,
+     Pre    => Is_Workspace (Work)
+   is
+      Fall : Number := 0.0;
+   begin
+      for J in 1 .. Work.Num_Vars loop
+         Fall := Plus_Product
+           (Fall, -Work.Core.Price (J), Work.Core.N_Way (J));
+      end loop;
+      return Fall;
+   end Fall_Of;
+
+   --  The curvature along the way, which is Fall_Of (Work) / Reach, could be a
+   --  rounding error of H. It is a sum with elements of the scaled Q, which
+   --  are close to one before Cost_Scale, times the ways of two of the
+   --  variables X each.
+   function Is_Nearly_Flat (Work : Workspace; Reach : Number) return Boolean
+   with
+     Global => null,
+     Pre    => Is_Workspace (Work)
+   is
+      Sizes : Number := 0.0;
+   begin
+      for J in 1 .. Work.Num_Vars loop
+         if not Is_Row (Work.Core, Work.Core.N_Var (J)) then
+            Sizes := Clamp (Sizes + abs Work.Core.N_Way (J));
+         end if;
+      end loop;
+      for I in 1 .. Work.Num_Rows loop
+         if not Is_Row (Work.Core, Work.Core.B_Var (I)) then
+            Sizes := Clamp (Sizes + abs Work.Core.B_Way (I));
+         end if;
+      end loop;
+      return Fall_Of (Work) < Clamp
+        (Reach
+         * Clamp (Least_Curvature * Work.Core.Cost_Scale * Sizes * Sizes));
+   end Is_Nearly_Flat;
+
    --  Reach for a way that Is_Flat: what little curvature there may be comes
    --  from Q itself here, with far smaller errors than that of a pivot. A way
    --  that should have none can still get as much as the square of a rounding
@@ -766,15 +856,12 @@ is
    is
       Part_Of_All             : constant := 1.0E-14;
       Least_Curve             : constant := 1.0E-20;
-      Fall                    : Number := 0.0;
       Curve, Curves           : Finite_Float := 0.0;
       Term, Sum, Sizes, Along : Finite_Float;
       V                       : Variable;
    begin
       for J in 1 .. Work.Num_Vars loop
          V := Work.Core.N_Var (J);
-         Fall := Plus_Product
-           (Fall, -Work.Core.Price (J), Work.Core.N_Way (J));
          if not Is_Row (Work.Core, V) then
             Work.X (V) := Work.Core.N_Way (J) * Work.Core.Col_Scale (V);
          end if;
@@ -805,7 +892,7 @@ is
       Curves := Plus_Wide (0.0, Curves, Work.Core.Cost_Scale);
       Reach :=
         (if Curve > Least_Curve and then Curve > Curves * Part_Of_All
-         then Clamp (Long_Float'Max (0.0, Fall) / Curve)
+         then Clamp (Long_Float'Max (0.0, Fall_Of (Work)) / Curve)
          else Limit);
    end Set_Reach;
 
@@ -933,10 +1020,12 @@ is
       Set_Values (Work.Core);
       Set_Slopes (Model, Work, Noise);
       Factor_Free (Work);
-      Set_Row_Prices (Model.Linear, Work.Core, Phase_One => False);
-      Set_True_Prices (Model.Linear, Work.Core, Phase_One => False);
+      Set_Row_Prices (Model.Linear, Work.Core);
+      Set_True_Prices (Model.Linear, Work.Core);
       Set_Own_Slopes (Work);
-      Set_Direction (Work, 0.0, Is_Flat, Reach);
+      --  No step takes back a slope along a way without curvature. It is a
+      --  rounding error too, and no reason to leave the others as they are.
+      Set_Direction (Work, 1.0, Is_Flat, Reach);
       Set_Basic_Way (Work.Core);
       Choose_Stop
         (Work.Core, False, Tolerance, Unused_R, Unused_K, Unused_Stop, Step);
@@ -980,7 +1069,8 @@ is
    --  are the multipliers. It is Look_Again after Set_Shifts has changed the
    --  costs, and Go if there is a way down after all. Corrections counts the
    --  ways that only the free variables need; what two of them have left is a
-   --  rounding error.
+   --  rounding error. Gap is how much the proof of an optimum may lose,
+   --  relative to the objective.
    procedure Look_Closely
      (Model       : Quadratic_Problem;
       Work        : in out Workspace;
@@ -994,19 +1084,20 @@ is
      Pre    => Same_Size (Model, Work) and then Is_Workspace (Work),
      Post   => Is_Workspace (Work)
    is
+      Objective  : constant Number := Clamp
+        (Certificates.Objective_Of (Model, Work.X) * Work.Core.Cost_Scale);
       Is_Changed : Boolean;
       Is_Done    : Boolean;
    begin
-      Set_Row_Prices (Model.Linear, Work.Core, Phase_One => False);
-      Set_True_Prices (Model.Linear, Work.Core, Phase_One => False);
+      Set_Row_Prices (Model.Linear, Work.Core);
+      Set_True_Prices (Model.Linear, Work.Core);
       Set_Shifts
-        (Work.Core, False, Gap,
-         Clamp (Certificates.Objective_Of (Model, Work.X)
-                * Work.Core.Cost_Scale),
+        (Work.Core,
+         Gap * Long_Float'Max (Work.Core.Cost_Scale, abs Objective),
          Zero, Is_Changed);
       if Is_Changed then
          Set_Basic_Costs (Work.Core);
-         Set_Prices (Work.Core, Phase_One => False);
+         Set_Prices (Work.Core);
          Next := Look_Again;
          return;
       end if;
@@ -1103,7 +1194,7 @@ is
          Look_Closely (Model, Work, Gap, P.Here, Bland, P.Corrections, Next);
          P.Here := 0.0;
       elsif Next = Stop then
-         Set_Row_Prices (Model.Linear, Work.Core, Phase_One => False);
+         Set_Row_Prices (Model.Linear, Work.Core);
       end if;
       P.Is_Chosen := Next = Go;
    end Look_Around;
@@ -1137,6 +1228,7 @@ is
       Factor_Free (Work);
       Set_Direction (Work, P.Here, Is_Flat, Reach);
       Set_Basic_Way (Work.Core);
+      Is_Flat := Is_Flat or else Is_Nearly_Flat (Work, Reach);
       if Is_Flat then
          Set_Reach (Model, Work, Reach);
       end if;
@@ -1156,7 +1248,17 @@ is
       end if;
       P.Idle :=
         (if Step > 1.0E-12 then 0 else Natural'Min (P.Idle, Patience) + 1);
-      Take_Step (Work, Step);
+      if not Is_Flat then
+         Take_Step (Work, Step);
+      else
+         --  What H says of the curvature along this way is a rounding error,
+         --  which a long step would turn into a slope. If Q has no curvature
+         --  there either (Set_Reach), the slopes stay the same.
+         Advance (Work.Core, Step);
+         if Reach < Limit then
+            Set_Slopes (Model, Work, P.Noise);
+         end if;
+      end if;
       End_Step (Model, Work, R, K, Bound, P.Noise, Is_Stuck);
       if Is_Stuck then
          Ending := Failed;
@@ -1208,7 +1310,7 @@ is
 
             when Polish_Values =>
                Polish (Model, Work, Tolerance, P.Noise);
-               Set_Phase (Work.Core, Tolerance, Is_Outside);
+               Set_Distance_Costs (Work.Core, Tolerance, Is_Outside);
                if Is_Outside then
                   Ending := Failed;
                   return;
@@ -1231,10 +1333,9 @@ is
    end Descend;
 
    --  Goes to a feasible point with the simplex method, and from there to the
-   --  best one, or goes on where the last Run stopped. Gap is the one of the
-   --  proof (Set_Shifts). If the end is Optimal, X is the point, and Row_Price
-   --  are the multipliers for it. If it is Unbounded, the way of the values is
-   --  the one that has no end.
+   --  best one, or goes on where the last Run stopped. If the end is Optimal,
+   --  X is the point, and Row_Price are the multipliers for it. If it is
+   --  Unbounded, the way of the values is the one that has no end.
    procedure Run
      (Model          : Quadratic_Problem;
       Work           : in out Workspace;
@@ -1255,20 +1356,18 @@ is
       if P.Stage = At_Start then
          P := (Stage => To_A_Point, others => <>);
          Work.Core.Now := (others => <>);
-         Work.Core.Cost := [others => 0.0];
-         Work.Core.Cost_Size := [others => 0.0];
-         Work.Core.Cost_Sums := [others => 0.0];
       end if;
       Ending := Optimal;
       if P.Stage = To_A_Point then
-         Tableau.Run
-           (Model.Linear, Work.Core, Tolerance, Gap, Max_Iterations, Count,
-            Ending);
+         Find_Point
+           (Model.Linear, Work.Core, Tolerance, Max_Iterations, Count, Ending);
          if Ending = Optimal then
             P :=
               (Stage   => To_The_Best,
                Chances => Work.Num_Vars + Work.Num_Rows,
                others  => <>);
+            Work.Core.Shift := [others => 0.0];
+            Show_Point (Model.Linear, Work.Core, Work.First);
             Load (Model, Work, P.Noise);
          end if;
       end if;
@@ -1310,10 +1409,23 @@ is
       end if;
    end Show_Progress;
 
+   --  The basis of the rows
+   procedure Start (Model : Quadratic_Problem; D : in out Dictionary)
+   with
+     Global => null,
+     Pre    => Same_Size (Model.Linear, D),
+     Post   => Is_Dictionary (D)
+   is
+   begin
+      Set_Scales (Model, D);
+      Tableau.Start (Model.Linear, D);
+   end Start;
+
    --  Optimizes from the dictionary in Work and checks the answer. If that
    --  fails, or if rounding misled the method, the dictionary is computed
    --  again and the method goes on from there with another tolerance. If the
-   --  last call stopped, the first pass is what was left of its last one.
+   --  last call stopped, the first pass is what was left of its last one. For
+   --  a way without an end, see Optimize in Optimization.LP.
    procedure Optimize
      (Model          : Quadratic_Problem;
       Work           : in out Workspace;
@@ -1332,6 +1444,7 @@ is
       Ending : Outcome;
       Count  : Natural := 0;
    begin
+      Work.Core.Col_Noise := Col_Noise (Tolerance);
       for Pass in Work.Pass .. Passes loop
          pragma Loop_Invariant (Is_Workspace (Work));
          pragma Loop_Invariant (Count <= Max_Iterations);
@@ -1375,6 +1488,12 @@ is
                then
                   return;
                end if;
+               Result.X := Work.First;
+               if Certificates.Verify_Unbounded
+                    (Model, Result.X, Result.Ray, Tolerance)
+               then
+                  return;
+               end if;
 
             when Stopped =>
                Show_Progress (Model, Work, Result, Tolerance);
@@ -1383,22 +1502,17 @@ is
             when Failed =>
                null;
          end case;
-         Refactor (Model.Linear, Work.Core);
+         if Ending = Unbounded
+           and then not Certificates.Verify_Feasible
+                          (Model.Linear, Work.First, Tolerance.Primal)
+         then
+            Start (Model, Work.Core);
+         else
+            Refactor (Model.Linear, Work.Core);
+         end if;
       end loop;
       Clear (Result, Numerical_Difficulties, Count);
    end Optimize;
-
-   --  The basis of the rows
-   procedure Start (Model : Quadratic_Problem; D : in out Dictionary)
-   with
-     Global => null,
-     Pre    => Same_Size (Model.Linear, D),
-     Post   => Is_Dictionary (D)
-   is
-   begin
-      Set_Scales (Model, D);
-      Tableau.Start (Model.Linear, D);
-   end Start;
 
    --  From the dictionary in Work, or from that of the rows
    procedure Begin_Anew

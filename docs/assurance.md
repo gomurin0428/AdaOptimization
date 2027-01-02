@@ -61,14 +61,14 @@ With `-XADAOPT_CONTRACT_CHECKS=all`, the others run too, in exact arithmetic whe
 
 `tests/check_footprint.py` checks a build of the solvers under the restrictions in `tests/embedded.adc`, which the compiler enforces: no heap, no secondary stack, no recursion, no exception handlers, no tasking, no dispatching, no finalization, no elaboration code. It then reads the call graph and the object files:
 
-- Every stack frame has a fixed size, and there is no recursion, so the stack that a call needs is known. The limit for every public operation is 4 KiB; the deepest one needs about 2 KiB with GNAT 16.1 on x86-64. This does not depend on the size of the problem.
+- Every stack frame has a fixed size, and there is no recursion, so the stack that a call needs is known. The limit for every public operation is 4 KiB; with GNAT 16.1 on x86-64, those of `MIP` need 3.2 KiB at most, and the others 2.3 KiB. This does not depend on the size of the problem.
 - The code needs `memcpy` and `memset`, the functions behind `'Floor`, `'Ceiling` and `'Rounding`, and the routine that reports a failed check. Nothing else of the runtime is used.
 
 This is measured, not proved, and for one compiler and target; run the script for yours.
 
 The contracts are written with `Ada.Numerics.Big_Numbers`, so the runtime must have these packages for the compiler to read, although the solvers do not contain them. A program that is compiled with `-gnata` does contain them, and so does the shared library for C: with them comes code that uses the heap and finalization, which the solvers do not call.
 
-Every solver ends after a number of steps that the caller sets, but for the one for assignments, which takes one step for each row. The time of a step has a bound that depends on the size of the problem only: for `n` variables and `m` rows, a pivot takes a number of operations in the order of `n · m` at most, and the check at the end one in the order of `n · m` (`n²` more for a quadratic program). In a linear program, a pivot takes up to `m²` operations more, and the factors of the basis, which are computed again after 64 pivots at the latest, take up to `m³`; both are far less if most of the matrix is zero. This gives an upper bound for the time of a call, though not a tight one. For a time limit, the caller looks at a clock between two calls: `Continue` goes on where the last one ended.
+Every solver ends after a number of steps that the caller sets, but for the one for assignments, which takes one step for each row. The time of a step has a bound that depends on the size of the problem only: for `n` variables and `m` rows, a pivot takes a number of operations in the order of `n · m` at most, and the check at the end one in the order of `n · m` (`n²` more for a quadratic program). In a linear program, a pivot takes up to `m²` operations more, and the factors of the basis, which are computed again after 64 pivots at the latest, take up to `m³`; both are far less if most of the matrix is zero. In a quadratic program, a step takes up to `n²` operations more, and after a pivot up to `n³`, for the factors of the curvature in the variables that are not at a bound. This gives an upper bound for the time of a call, though not a tight one. For a time limit, the caller looks at a clock between two calls: `Continue` goes on where the last one ended.
 
 ## Tests
 

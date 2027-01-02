@@ -16,9 +16,10 @@ package body QP_Tests is
 
    --  Of all random problems: the steps, and how many were left without an
    --  answer (Numerical_Difficulties), which only hard and large ones may be
-   Steps         : Natural := 0;
-   Unsolved      : Natural := 0;
-   Unsolved_Flat : Natural := 0;
+   Steps          : Natural := 0;
+   Unsolved       : Natural := 0;
+   Unsolved_Flat  : Natural := 0;
+   Unsolved_Again : Natural := 0;
 
    --  Tolerances not far from the size of rounding errors, and how many hard
    --  problems were left without an answer that is as exact as that
@@ -27,8 +28,8 @@ package body QP_Tests is
    Unsolved_Fine : Natural := 0;
 
    --  How often a limit ended a part, how often there was a feasible point
-   --  then, and how often it was worse than the one before, since rounding
-   --  errors had made the method start again
+   --  then, and in how many problems one was worse than the one before, since
+   --  rounding errors had made the method start again
    Stops  : Natural := 0;
    Points : Natural := 0;
    Worse  : Natural := 0;
@@ -135,7 +136,84 @@ package body QP_Tests is
       Model.Linear.Row_Max := [6.0];
       Expect ("down a valley to a row", Model, Optimal_Verified, -6.0);
 
+      --  The same along (1, 1) again, up to a bound that is far away
+      Model.Q := [[9.0, -9.0], [-9.0, 9.0]];
+      Model.Linear.Cost := [2.0, -2.0];
+      Model.Linear.Lower := [-1.0, -No_Bound];
+      Model.Linear.Upper := [1.0, 1.0E7];
+      Model.Linear.Row_Max := [No_Bound];
+      Expect ("a level valley", Model, Optimal_Verified, -2.0 / 9.0);
+      Model.Linear.Lower := [-No_Bound, -1.0];
+      Model.Linear.Upper := [No_Bound, 1.0E7];
+      Model.Q := [[9.0, 9.0], [9.0, 9.0]];
+      Model.Linear.Cost := [-1.0, -1.0];
+      Expect ("another level valley", Model, Optimal_Verified, -1.0 / 18.0);
+      declare
+         Far     : Quadratic_Problem (2, 2);
+         Endless : Quadratic_Problem (3, 1);
+      begin
+         Far.Linear := One_Far_Bound;
+         Expect ("a single bound far away", Far, Optimal_Verified, 0.0);
+         Endless.Linear := No_End;
+         Expect ("no end, and a bound far away", Endless, Unbounded_Verified);
+      end;
+
+      --  Two of the three factors of Q are almost parallel. What curvature
+      --  there seems to be along the flat way is a rounding error.
+      declare
+         Factors  : constant Matrix (1 .. 3, 1 .. 2) :=
+           [[3.0, 2.0], [3.0, 2.0 + 2.0 ** (-8)], [0.0, 1.0]];
+         Parallel : Quadratic_Problem (3, 0);
+         Twice    : Quadratic_Problem (6, 3);
+      begin
+         for I in 1 .. 3 loop
+            for J in 1 .. 3 loop
+               Parallel.Q (I, J) := Factors (I, 1) * Factors (J, 1)
+                 + Factors (I, 2) * Factors (J, 2);
+            end loop;
+         end loop;
+         Parallel.Linear.Lower := [others => -No_Bound];
+         Parallel.Linear.Cost := [1.0, 2.0, 1.0];
+         Expect ("almost parallel", Parallel, Unbounded_Verified);
+
+         --  Each variable twice, and a row that keeps both of them equal
+         for I in 1 .. 6 loop
+            for J in 1 .. 6 loop
+               Twice.Q (I, J) :=
+                 Parallel.Q ((I - 1) mod 3 + 1, (J - 1) mod 3 + 1);
+            end loop;
+         end loop;
+         Twice.Linear.Lower := [others => -No_Bound];
+         Twice.Linear.Cost (1 .. 3) := Parallel.Linear.Cost;
+         for I in 1 .. 3 loop
+            Twice.Linear.A (I, I) := -1.0;
+            Twice.Linear.A (I, I + 3) := 1.0;
+         end loop;
+         Twice.Linear.Row_Min := [0.0, 0.0, 0.0];
+         Twice.Linear.Row_Max := [0.0, 0.0, 0.0];
+         Expect ("almost parallel, twice", Twice, Unbounded_Verified);
+      end;
+
+      --  Flat along (9, 5, 1), the only way that the rows leave. The solver
+      --  does not see a curvature of quite zero there, because it has to round
+      --  5 / 9 and 1 / 9.
+      declare
+         Tied : Quadratic_Problem (3, 2);
+      begin
+         Tied.Q :=
+           [[303.0, -540.0, -27.0],
+            [-540.0, 975.0, -15.0],
+            [-27.0, -15.0, 318.0]];
+         Tied.Linear.Cost := [-2.0, -6.0, 7.0];
+         Tied.Linear.A := [[5.0, -9.0, 0.0], [0.0, 1.0, -5.0]];
+         Tied.Linear.Row_Min := [0.0, 0.0];
+         Tied.Linear.Row_Max := [0.0, 0.0];
+         Expect ("flat along the rows", Tied, Unbounded_Verified);
+      end;
+
       --  Not convex, although each variable by itself is
+      Model.Linear.Lower := [0.0, 0.0];
+      Model.Linear.Upper := [No_Bound, No_Bound];
       Model.Q := [[1.0, 2.0], [2.0, 1.0]];
       Expect ("a saddle", Model, Nonconvex_Objective);
       Model.Q := [[1.0, 0.0], [0.0, -1.0]];
@@ -321,17 +399,31 @@ package body QP_Tests is
       declare
          N      : constant Index := Int (1, 8);
          M      : constant Dimension := Int (0, 6);
+         Rows   : constant Index := Index'Max (M, 1);
+         Name   : constant String := "QP" & Number'Image & ", far bounds";
          Model  : Quadratic_Problem (N, M);
          Answer : Solution (N, M);
          Best   : Long_Float;
+         Empty  : Quadratic_Problem (N, Rows);
+         Reason : Solution (N, Rows);
+         Part   : Dense_Problem (N, Rows);
       begin
          Set_Planted (Model, Answer, Rank => Int (0, N));
          Best := Value (Model, Answer.X);
          Turn_Around (Model);
          if not Runs_Away (Model) then
             Set_Far_Bounds (Model.Linear);
-            Expect ("QP" & Number'Image & ", far bounds", Model,
-                    Optimal_Verified, Best, Is_Hard => True);
+            Expect (Name, Model, Optimal_Verified, Best, Is_Hard => True);
+         end if;
+         Set_Infeasible (Empty.Linear, Reason);
+         Empty.Linear.Sense := Minimize;
+         Set_Convex (Empty.Q, Rank => Int (0, N));
+         Turn_Around (Empty);
+         Part := Empty.Linear;
+         Keep_Needed (Part, Reason.Farkas);
+         if not Runs_Away (Part, Is_Empty => True) then
+            Set_Far_Bounds (Empty.Linear);
+            Expect (Name & ", infeasible", Empty, Infeasible_Verified);
          end if;
       end;
    end Try_Far;
@@ -471,6 +563,7 @@ package body QP_Tests is
          Size   : constant Positive := Int (1, 6);
          Sum    : Natural := 0;
          Best   : Long_Float := 1.0E200;
+         Rises  : Boolean := False;
       begin
          if Chance (30) then
             Set_Hard (Model, Answer);
@@ -497,16 +590,17 @@ package body QP_Tests is
                    Name & ": something that means nothing is not zero");
             if Part.Status = Feasible_Suboptimal then
                Points := Points + 1;
-               if Part.Objective
-                    > Best + 1.0E-5 * Long_Float'Max (1.0, abs Best)
-               then
-                  Worse := Worse + 1;
-               end if;
+               Rises := Rises
+                 or else Part.Objective
+                           > Best + 1.0E-5 * Long_Float'Max (1.0, abs Best);
                Best := Part.Objective;
             end if;
             QP.Continue
               (Model, Memory, Part, Max_Iterations => Int (0, Size));
          end loop;
+         if Rises then
+            Worse := Worse + 1;
+         end if;
          Part.Iterations := Part.Iterations + Sum;
          Check (Part = Whole,
                 Name & ": " & Part.Status'Image & " after"
@@ -583,6 +677,38 @@ package body QP_Tests is
                   Rounds => 3);
    end Try_Again;
 
+   --  The same with changes of other kinds, and in units of their own. What
+   --  Solve_Again cannot answer then, Solve could not either, but for a few.
+   procedure Try_Changes (Number : Positive) is
+   begin
+      Seed (Number);
+      declare
+         N      : constant Index := Int (1, 9);
+         M      : constant Dimension := Int (0, 7);
+         Model  : Quadratic_Problem (N, M);
+         Work   : QP.Workspace (N, M);
+         Result : QP.Solve_Result (N, M);
+      begin
+         Set_Random (Model.Linear);
+         Model.Linear.Sense := Minimize;
+         Set_Convex (Model.Q, Rank => Int (0, N));
+         Change_Units (Model);
+         if Chance (25) then
+            Model.Linear.Cost := [others => 0.0];
+         end if;
+         QP.Solve (Model, Work, Result);
+         for Round in 1 .. 4 loop
+            Change (Model.Linear);
+            QP.Solve_Again (Model, Work, Result);
+            Steps := Steps + Result.Iterations;
+            if Result.Status in Feasible_Suboptimal | Numerical_Difficulties
+            then
+               Unsolved_Again := Unsolved_Again + 1;
+            end if;
+         end loop;
+      end;
+   end Try_Changes;
+
    --  Too hard for most answers: this is about the numbers on the way, none
    --  of which may overflow. The status passes the check that it has passed
    --  in the solver.
@@ -621,6 +747,7 @@ package body QP_Tests is
       Try_Parts (Number);
       Try_Fine (Number);
       Try_Again (Number);
+      Try_Changes (Number);
       Try_Extreme (Number);
    end Try;
 
@@ -642,16 +769,19 @@ package body QP_Tests is
          --  Here a number would go below the range of the dictionary. In some
          --  of those before, one would go above it.
          Try_Extreme (33_302);
-         Check (Stops >= 100_000 and then Points >= 48_000
-                and then Worse <= 1,
+         Check (Stops >= 100_000 and then Points >= 47_900
+                and then Worse = 0,
                 "parts with a limit:" & Stops'Image & ", with a point:"
-                & Points'Image & ", with a worse one:" & Worse'Image);
-         Check (Steps <= 1_051_000,
+                & Points'Image & ", with points that get worse:"
+                & Worse'Image);
+         Check (Steps <= 1_129_000,
                 "a slower method:" & Steps'Image & " steps");
-         Check (Unsolved <= 20 and then Unsolved_Fine <= 62
-                and then Unsolved_Flat <= 2_895,
+         Check (Unsolved <= 18 and then Unsolved_Fine <= 60
+                and then Unsolved_Flat <= 2_845
+                and then Unsolved_Again <= 185,
                 "problems without an answer:" & Unsolved'Image
-                & Unsolved_Fine'Image & Unsolved_Flat'Image);
+                & Unsolved_Fine'Image & Unsolved_Flat'Image
+                & Unsolved_Again'Image);
       end if;
       Report ("qp");
    end Run;

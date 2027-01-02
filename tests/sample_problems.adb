@@ -487,6 +487,31 @@ package body Sample_Problems is
       end loop;
    end Set_Far_Bounds;
 
+   ------------
+   -- Change --
+   ------------
+
+   procedure Change (Model : in out Dense_Problem) is
+      M : constant Dimension := Model.Num_Rows;
+      J : constant Index := Int (1, Model.Num_Vars);
+      I : constant Dimension := (if M = 0 then 0 else Int (1, M));
+   begin
+      case Int (1, (if M = 0 then 3 else 5)) is
+         when 1      => Model.Cost (J) := Small (-9, 9);
+         when 2      =>
+            Model.Lower (J) := Small (-5, 0);
+            Model.Upper (J) := Small (0, 5);
+         when 3      =>
+            Model.Upper (J) := (if Chance (50) then No_Bound else 1.0E7);
+         when 4      =>
+            Model.Row_Max (I) :=
+              Long_Float'Max (Model.Row_Min (I), Small (-9, 9));
+         when others =>
+            Model.Row_Min (I) :=
+              Long_Float'Min (Model.Row_Max (I), Small (-9, 9));
+      end case;
+   end Change;
+
    ---------------
    -- Runs_Away --
    ---------------
@@ -594,6 +619,50 @@ package body Sample_Problems is
       Model.Row_Max (M) := Small (-5, -1) - Sum;
       Answer.Status := Infeasible_Verified;
    end Set_Infeasible;
+
+   procedure Keep_Needed (Model : in out Dense_Problem; Farkas : Vector) is
+   begin
+      for I in 1 .. Model.Num_Rows loop
+         if Farkas (I) = 0.0 then
+            Model.Row_Max (I) := No_Bound;
+            for J in 1 .. Model.Num_Vars loop
+               Model.A (I, J) := 0.0;
+            end loop;
+         end if;
+      end loop;
+      for J in 1 .. Model.Num_Vars loop
+         if (for all I in 1 .. Model.Num_Rows => Model.A (I, J) = 0.0) then
+            Model.Lower (J) := 0.0;
+            Model.Upper (J) := 0.0;
+         end if;
+      end loop;
+   end Keep_Needed;
+
+   procedure Set_Nearly_Infeasible
+     (Model : out Dense_Problem; Slack : Long_Float)
+   is
+      M      : constant Index := Model.Num_Rows;
+      Answer : Solution (Model.Num_Vars, M);
+      Sum    : Long_Float := 0.0;
+   begin
+      Set_Planted (Model, Answer);
+      for J in 1 .. Model.Num_Vars loop
+         Model.A (M, J) := 0.0;
+         for I in 1 .. M - 1 loop
+            Model.A (M, J) := Model.A (M, J) - Model.A (I, J);
+         end loop;
+      end loop;
+      for I in 1 .. M - 1 loop
+         if not Has_Upper (Model.Row_Max (I)) then
+            Model.Row_Max (I) := Small (0, 40);
+         end if;
+         Model.Row_Max (I) :=
+           Long_Float'Max (Model.Row_Min (I), Model.Row_Max (I));
+         Sum := Sum - Model.Row_Max (I);
+      end loop;
+      Model.Row_Min (M) := -No_Bound;
+      Model.Row_Max (M) := Sum + Slack;
+   end Set_Nearly_Infeasible;
 
    -------------------
    -- Set_Unbounded --
